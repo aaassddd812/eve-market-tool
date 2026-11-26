@@ -486,8 +486,8 @@ class Stats:
             with open(ACT_FILE) as f:
                 for ln in f:
                     parts = ln.rstrip(chr(10)).split("|", 2)
-                    if len(parts) == 3 and float(parts[0]) >= lim:
-                        self.pv_actions.append((float(parts[0]), parts[1], parts[2]))
+                    if len(parts) >= 3 and float(parts[0]) >= lim:
+                        self.pv_actions.append((float(parts[0]), parts[1], parts[2], parts[3] == "1" if len(parts) > 3 else False))
         except Exception:
             pass
 
@@ -709,13 +709,13 @@ class Stats:
             for _ts, _pa in self.pv_paths:
                 pv_cnt[_pa] = pv_cnt.get(_pa, 0) + 1
             recent_act = []
-            for _ts, _pa, _ip in list(self.pv_actions)[-40:][::-1]:
+            for _ts, _pa, _ip, _new in list(self.pv_actions)[-40:][::-1]:
                 if len(recent_act) >= 30: break
                 _rr, _pr = self.realip.info(_ip)
                 recent_act.append({
                     "ip": mask_ip(_ip),
                     "real_ip": mask_ip(_rr) if _rr else None,
-                    "proxied": _pr, "is_new": False,
+                    "proxied": _pr, "is_new": _new,
                     "region": self.region_of(_rr or _ip) or "查询中",
                     "url": _pa[:120], "t": datetime.fromtimestamp(_ts, CST).strftime("%H:%M:%S")})
 
@@ -723,7 +723,7 @@ class Stats:
             while self.pv_actions and self.pv_actions[0][0] < cut:
                 self.pv_actions.popleft()
             act_cnt = {}
-            for _ts, _pa, _ip in self.pv_actions:
+            for _ts, _pa, _ip, _n4 in self.pv_actions:
                 act_cnt[_pa] = act_cnt.get(_pa, 0) + 1
             top_act = sorted(act_cnt.items(), key=lambda x: -x[1])[:15]
 
@@ -892,6 +892,9 @@ class Handler(BaseHTTPRequestHandler):
             first = xff.split(",")[0].strip()
             if first:
                 return first
+        xr = self.headers.get("X-Real-IP")
+        if xr:
+            return xr.strip()
         return self.client_address[0]
 
     def send(self, code, body, ctype, cache="no-cache"):
@@ -923,10 +926,11 @@ class Handler(BaseHTTPRequestHandler):
                         if self.stats is not None:
                             with self.stats.lock:
                                 _cip = self.client_ip()
-                                self.stats.pv_actions.append((time.time(), norm, _cip))
+                                _new = ip_hash(_cip) not in self.stats.known.set
+                                self.stats.pv_actions.append((time.time(), norm, _cip, _new))
                                 try:
                                     with open(ACT_FILE, "a") as f:
-                                        f.write(("%s|%s|%s" + chr(10)) % (time.time(), norm, _cip))
+                                        f.write(("%s|%s|%s|%d" + chr(10)) % (time.time(), norm, _cip, 1 if _new else 0))
                                 except Exception:
                                     pass
 
