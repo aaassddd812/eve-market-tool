@@ -27,7 +27,7 @@ const SORTS = {
   ended: [['ended', '最近结束'], ['price', '价格'], ['value', '估值'], ['ratio', '价格 ÷ 估值']]
 };
 const S = {
-  tab: 'open', type: '', region: 0, q: '', item: '', itemIds: null, sort: '', order: 'desc',
+  tab: 'open', type: '', regions: [], favRegions: [], rpOpen: false, rpQ: '', q: '', item: '', itemIds: null, sort: '', order: 'desc',
   list: [], total: 0, counts: {}, snapshot: null, sold: null, loading: false, error: null, seq: 0,
   esi: new Map(),            // 'me' / 'corp' -> { list } | { error } | { scope: true }
   me: null,                  // { id, corp, alliance }
@@ -43,11 +43,13 @@ export function initContracts(context) {
   const saved = ctx.store.getJSON(KEY, {});
   if (PUBLIC_TABS.some(([k]) => k === saved.tab) || MY_TABS.some(([k]) => k === saved.tab)) S.tab = saved.tab;
   S.type = saved.type || '';
-  S.region = Number(saved.region) || 0;
+  // 星域可多选（空 = 全部星域）；旧版存的是单个 region
+  S.regions = (Array.isArray(saved.regions) ? saved.regions : saved.region ? [saved.region] : []).map(Number).filter(Boolean);
+  S.favRegions = (Array.isArray(saved.fav) ? saved.fav : []).map(Number).filter(Boolean);
   if (!ctx.archive && isPublic()) S.tab = 'me';
   ST.onStandings(renderBody);   // 发起人声望查到后重画
 }
-const save = () => ctx.store.setJSON(KEY, { tab: S.tab, type: S.type, region: S.region });
+const save = () => ctx.store.setJSON(KEY, { tab: S.tab, type: S.type, regions: S.regions, fav: S.favRegions });
 const isPublic = (tab = S.tab) => PUBLIC_TABS.some(([k]) => k === tab);
 
 // ---------------- 小工具
@@ -124,7 +126,7 @@ async function loadPublic(more) {
   renderBody();
   const p = new URLSearchParams({ status: S.tab, limit: PAGE, offset: more ? S.list.length : 0 });
   if (S.type) p.set('type', S.type);
-  if (S.region) p.set('region', S.region);
+  if (S.regions.length) p.set('region', S.regions.join(','));
   if (S.q) p.set('q', S.q);
   if (S.itemIds) p.set('item', S.itemIds.join(','));
   if (S.sort) p.set('sort', S.sort);
@@ -270,12 +272,78 @@ function renderTabs() {
     <div class="segmented ct-tabs" role="tablist" aria-label="我的合同">${MY_TABS.map(([k, l]) => `<button type="button" role="tab" data-ct-tab="${k}" class="${S.tab === k ? 'active' : ''}">${esc(l)}</button>`).join('')}</div>`;
 }
 
-function regionOptions() {
-  const hubs = ctx.regions.map((r) => [r.id, r.name]);
-  const others = (ctx.marketRegions() || []).filter((r) => !ctx.regions.some((h) => h.id === r.id)).map((r) => [r.id, r.name]);
-  const opt = ([id, n]) => `<option value="${id}"${id === S.region ? ' selected' : ''}>${esc(n)}</option>`;
-  return `<option value="0"${!S.region ? ' selected' : ''}>全部星域</option><optgroup label="交易中心星域">${hubs.map(opt).join('')}</optgroup>` +
-    (others.length ? `<optgroup label="其他星域">${others.map(opt).join('')}</optgroup>` : '');
+// ---------------- 星域：能搜索、能收藏、能多选（合同在任一选中的星域就显示；一个不选 = 全部星域）
+const STAR = '<svg viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>';
+const sep = () => (window.I18N?.lang === 'en' ? ', ' : '、');
+// 全部星域（交易中心星域在前），名称用地图数据里的（英文界面已换成英文名）
+function regionList() {
+  const all = ctx.marketRegions() || [];
+  const byId = new Map(all.map((r) => [r.id, r.name]));
+  const hubs = ctx.regions.map((r) => ({ id: r.id, name: byId.get(r.id) || (window.I18N?.lang === 'en' ? r.en : r.name) || r.name }));
+  return { hubs, others: all.filter((r) => !ctx.regions.some((h) => h.id === r.id)) };
+}
+function regionName(id) {
+  const { hubs, others } = regionList();
+  return (hubs.find((r) => r.id === id) || others.find((r) => r.id === id))?.name || String(id);
+}
+function regionLabel() {
+  const n = S.regions.length;
+  if (!n) return '全部星域';
+  if (n <= 2) return S.regions.map(regionName).join(sep());
+  return `${regionName(S.regions[0])} 等 ${n} 个星域`;
+}
+function regionRows() {
+  const { hubs, others } = regionList();
+  const q = S.rpQ.trim().toLowerCase();
+  const fav = new Set(S.favRegions), on = new Set(S.regions);
+  const row = (r) => `<div class="ct-rp-row${on.has(r.id) ? ' on' : ''}"><button type="button" class="ct-rp-pick" data-ct-rp-pick="${r.id}" aria-pressed="${on.has(r.id)}"><i class="ct-rp-check"></i><span>${esc(r.name)}</span></button>` +
+    `<button type="button" class="ct-rp-star${fav.has(r.id) ? ' on' : ''}" data-ct-rp-fav="${r.id}" title="${fav.has(r.id) ? '取消收藏' : '收藏星域'}" aria-pressed="${fav.has(r.id)}" aria-label="收藏星域">${STAR}</button></div>`;
+  const group = (title, list, extra = '') => (list.length ? `<div class="ct-rp-group"><div class="ct-rp-title"><span>${title}</span>${extra}</div>${list.map(row).join('')}</div>` : '');
+  if (q) {
+    const hit = [...hubs, ...others].filter((r) => r.name.toLowerCase().includes(q));
+    return hit.length ? group('搜索结果', hit) : '<p class="ct-rp-empty">没有匹配的星域</p>';
+  }
+  const favList = S.favRegions.map((id) => hubs.find((r) => r.id === id) || others.find((r) => r.id === id)).filter(Boolean);
+  return group('收藏的星域', favList, favList.length > 1 ? '<button type="button" class="link-btn" data-ct-rp-favall>全选</button>' : '') + group('交易中心星域', hubs) + group('其他星域', others);
+}
+function regionPicker() {
+  return `<div class="ct-rp">
+    <button type="button" class="region-select ct-rp-btn" data-ct-rp aria-haspopup="true" aria-expanded="${S.rpOpen}" aria-label="星域"><span>${esc(regionLabel())}</span></button>
+    ${S.rpOpen ? `<div class="ct-rp-pop" role="dialog" aria-label="星域">
+      <div class="ct-rp-top"><input type="search" class="cr-input" data-ct-rp-q placeholder="搜索星域" value="${esc(S.rpQ)}" autocomplete="off" spellcheck="false" aria-label="搜索星域">
+        <button type="button" class="btn btn-ghost btn-sm" data-ct-rp-clear${S.regions.length ? '' : ' disabled'}>全部星域</button></div>
+      <div class="ct-rp-list">${regionRows()}</div></div>` : ''}
+  </div>`;
+}
+// 只重画按钮文字和列表，搜索框保持焦点
+function refreshPicker() {
+  const btn = document.querySelector('[data-ct-rp] span');
+  if (btn) btn.textContent = regionLabel();
+  const list = document.querySelector('.ct-rp-list');
+  if (list) list.innerHTML = regionRows();
+  const clr = document.querySelector('[data-ct-rp-clear]');
+  if (clr) clr.disabled = !S.regions.length;
+}
+// 弹出框超出屏幕右边（手机上按钮靠右时）就往左挪，留 16px 边距
+function placePop() {
+  const pop = document.querySelector('.ct-rp-pop');
+  if (!pop) return;
+  pop.style.left = '';
+  const r = pop.getBoundingClientRect(), over = r.right - (document.documentElement.clientWidth - 16);
+  if (over > 0) pop.style.left = -Math.min(over, Math.max(0, r.left - 16)) + 'px';
+}
+function closePicker() {
+  if (!S.rpOpen) return;
+  S.rpOpen = false; S.rpQ = '';
+  document.querySelector('.ct-rp-pop')?.remove();
+  document.querySelector('[data-ct-rp]')?.setAttribute('aria-expanded', 'false');
+}
+let rpTimer = 0;
+function setRegions(list) {
+  S.regions = list;
+  save(); refreshPicker();
+  clearTimeout(rpTimer);
+  rpTimer = setTimeout(loadPublic, 400);   // 连着勾几个星域只查一次
 }
 
 function renderFilters() {
@@ -285,7 +353,7 @@ function renderFilters() {
   const sorts = SORTS[S.tab === 'open' ? 'open' : 'ended'];
   box.innerHTML = `
     <label class="select-wrap"><select data-ct-type aria-label="合同类型"><option value="">全部类型</option>${['item_exchange', 'auction', 'courier'].map((t) => `<option value="${t}"${S.type === t ? ' selected' : ''}>${TYPE_ZH[t]}</option>`).join('')}</select></label>
-    ${pub ? `<label class="select-wrap"><select class="region-select" data-ct-region aria-label="星域">${regionOptions()}</select></label>
+    ${pub ? `${regionPicker()}
     <div class="search-box ct-search"><svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
       <input type="search" data-ct-item placeholder="物品名称" value="${esc(S.item)}" autocomplete="off" aria-label="按物品筛选"></div>` : ''}
     <div class="search-box ct-search"><svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
@@ -294,6 +362,7 @@ function renderFilters() {
     <button type="button" class="btn btn-ghost ct-order" data-ct-order title="${S.order === 'asc' ? '从小到大' : '从大到小'}">${S.order === 'asc' ? '↑' : '↓'}</button>` : ''}
     <span class="toolbar-spacer"></span>
     <button type="button" class="btn btn-ghost" data-ct-reload>刷新</button>`;
+  if (S.rpOpen) placePop();
 }
 
 function tableHead(pub) {
@@ -476,7 +545,7 @@ async function renderDetail(d) {
 // 市场物品详情页「在合同中搜索」：公开合同「在售」按这个物品筛选（物品框填上名称，其他筛选清空）
 export function searchItem(id, name) {
   if (!ctx.archive) return false;
-  S.tab = 'open'; S.item = name || ''; S.itemIds = [id]; S.q = ''; S.type = ''; S.region = 0; S.sort = '';
+  S.tab = 'open'; S.item = name || ''; S.itemIds = [id]; S.q = ''; S.type = ''; S.regions = []; S.sort = '';
   save();
   if ($('ctMain')?.dataset.ready) { renderTabs(); renderFilters(); loadPublic(); }
   return true;
@@ -498,6 +567,20 @@ export async function showContracts() {
   renderTabs();
   renderFilters();
   main.addEventListener('click', (e) => {
+    if (e.target.closest('[data-ct-rp]')) {
+      if (S.rpOpen) { closePicker(); return; }
+      S.rpOpen = true; renderFilters();
+      ctx.loadMarketRegions?.().then(refreshPicker).catch(() => {});
+      document.querySelector('[data-ct-rp-q]')?.focus({ preventScroll: true });
+      return;
+    }
+    const pick = e.target.closest('[data-ct-rp-pick]');
+    if (pick) { const id = Number(pick.dataset.ctRpPick); setRegions(S.regions.includes(id) ? S.regions.filter((x) => x !== id) : [...S.regions, id]); return; }
+    const fav = e.target.closest('[data-ct-rp-fav]');
+    if (fav) { const id = Number(fav.dataset.ctRpFav); S.favRegions = S.favRegions.includes(id) ? S.favRegions.filter((x) => x !== id) : [...S.favRegions, id]; save(); refreshPicker(); return; }
+    if (e.target.closest('[data-ct-rp-favall]')) { setRegions([...S.favRegions]); return; }
+    if (e.target.closest('[data-ct-rp-clear]')) { setRegions([]); return; }
+    if (e.target.closest('.ct-rp-pop')) return;
     const tab = e.target.closest('[data-ct-tab]');
     if (tab && !tab.disabled) {
       const was = isPublic();
@@ -516,16 +599,25 @@ export async function showContracts() {
     const er = e.target.closest('[data-ct-esi]');
     if (er) { const c = S.esi.get(S.tab)?.list?.find((x) => x.contract_id === Number(er.dataset.ctEsi)); if (c) openEsi(c); }
   });
-  main.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.closest('.ct-row')) e.target.closest('.ct-row').click(); });
+  main.addEventListener('keydown', (e) => {
+    if (e.target.matches('[data-ct-rp-q]')) {
+      // 搜索框里回车：勾上 / 取消第一个结果；Esc 收起
+      if (e.key === 'Enter') { e.preventDefault(); document.querySelector('.ct-rp-list [data-ct-rp-pick]')?.click(); }
+      else if (e.key === 'Escape') { closePicker(); document.querySelector('[data-ct-rp]')?.focus(); }
+      return;
+    }
+    if (e.key === 'Escape' && S.rpOpen) { closePicker(); return; }
+    if (e.key === 'Enter' && e.target.closest('.ct-row')) e.target.closest('.ct-row').click();
+  });
   main.addEventListener('change', (e) => {
     const t = e.target;
     if (t.matches('[data-ct-type]')) { S.type = t.value; save(); if (isPublic()) loadPublic(); else renderBody(); }
-    else if (t.matches('[data-ct-region]')) { S.region = Number(t.value); save(); loadPublic(); }
     else if (t.matches('[data-ct-sort]')) { S.sort = t.value; loadPublic(); }
   });
   let timer = 0;
   main.addEventListener('input', (e) => {
     const t = e.target;
+    if (t.matches('[data-ct-rp-q]')) { S.rpQ = t.value; refreshPicker(); return; }
     if (!t.matches('[data-ct-q], [data-ct-item]')) return;
     clearTimeout(timer);
     timer = setTimeout(async () => {
@@ -535,5 +627,7 @@ export async function showContracts() {
       loadPublic();
     }, 350);
   });
+  // 点星域选择框以外的地方收起
+  document.addEventListener('click', (e) => { if (S.rpOpen && e.target.isConnected && !e.target.closest?.('.ct-rp')) closePicker(); });   // 列表重画后被点的元素已不在页面里，不算点到外面
   if (isPublic()) loadPublic(); else renderBody();
 }

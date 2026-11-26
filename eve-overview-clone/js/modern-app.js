@@ -213,6 +213,8 @@ const ICONS = {
   close: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>',
   folder: '<svg class="fav-folder-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2.5h8.5A1.5 1.5 0 0 1 21 9v9.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z"/></svg>',
   edit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg>',
+  copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
+  cart: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="20" r="1.5"/><circle cx="18" cy="20" r="1.5"/><path d="M2 3h3l2.7 12.2a2 2 0 0 0 2 1.6h7.8a2 2 0 0 0 2-1.5L21 8H6"/><path d="M13 8v5M10.5 10.5h5"/></svg>',
   chevron: '<svg class="category-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"/></svg>'
 };
 
@@ -1186,7 +1188,7 @@ async function openCourier() {
 // 合同（公开合同存档 + 我的个人 / 军团 / 联盟合同）：首次进入时加载
 let contractsLoading = null;
 function loadContractsModule() {
-  if (!contractsLoading) contractsLoading = import('./contracts.js?v=v13').then((m) => {
+  if (!contractsLoading) contractsLoading = import('./contracts.js?v=v14').then((m) => {
     m.initContracts({
       esc, formatISK, formatPrice, formatNumber, fetchESI, resolveTypeNames, resolveNames, officialName, locationName, loadNpcNames, typeName,
       valuation, valuationCard, store, game: gameActions, regions: REGIONS, marketRegions: () => state.marketRegions, loadMarketRegions,
@@ -2112,6 +2114,16 @@ function onFavClick(event) {
   if ((el = t('[data-fav-to-new]'))) { closeFavMenu(); newFavDir(Number(el.dataset.favToNew)); return; }
   const dir = t('[data-fav-dir]');
   const f = dir && state.favDirs.folders.find((x) => x.id === dir.dataset.favDir);
+  // 文件夹里的物品：复制名称（一行一个，可粘贴到游戏「批量购买」）或全部加入购物车（各 1 个，购物车里再改数量）
+  const inDir = () => state.favorites.filter((id) => favDirOf(id) === f.id && state.typeIndex.has(id));
+  if (f && t('[data-fav-dir-copy]')) {
+    const ids = inDir();
+    navigator.clipboard.writeText(ids.map((id) => state.typeIndex.get(id).type.name).join('\n'))
+      .then(() => showToast(`已复制 ${ids.length} 种物品的名称`, 'success'))
+      .catch(() => manualCopy(ids.map((id) => state.typeIndex.get(id).type.name).join('\n')));
+    return;
+  }
+  if (f && t('[data-fav-dir-cart]')) { addToCart(inDir().map((id) => ({ id, qty: 1 }))); return; }
   if (f && t('[data-fav-dir-rename]')) {
     const name = (prompt('重命名文件夹', f.name) || '').trim().slice(0, 40);
     if (name) { f.name = name; saveFavDirs(); renderFavorites(); }
@@ -2198,8 +2210,8 @@ function renderFavorites() {
   const dirs = folders.map((f) => {
     const ids = state.favorites.filter((id) => favDirOf(id) === f.id);
     return `<div class="fav-dir${f.open ? ' open' : ''}" data-fav-dir="${esc(f.id)}" data-fav-drop="${esc(f.id)}">
-      <div class="category-header fav-dir-head" role="button" tabindex="0" aria-expanded="${f.open}">${ICONS.chevron}${ICONS.folder}<span class="category-name">${esc(f.name)}</span><span class="category-count">${ids.length}</span>
-        <button class="mini-remove" data-fav-dir-rename title="重命名" aria-label="重命名">${ICONS.edit}</button><button class="mini-remove" data-fav-dir-del title="删除文件夹" aria-label="删除文件夹">${ICONS.close}</button></div>
+      <div class="category-header fav-dir-head" role="button" tabindex="0" aria-expanded="${f.open}">${ICONS.chevron}${ICONS.folder}<span class="category-name">${esc(f.name)}</span>
+        <span class="fav-dir-acts">${ids.length ? `<button class="mini-remove" data-fav-dir-copy title="复制物品名称" aria-label="复制物品名称">${ICONS.copy}</button><button class="mini-remove" data-fav-dir-cart title="全部加入购物车" aria-label="全部加入购物车">${ICONS.cart}</button>` : ''}<button class="mini-remove" data-fav-dir-rename title="重命名" aria-label="重命名">${ICONS.edit}</button><button class="mini-remove" data-fav-dir-del title="删除文件夹" aria-label="删除文件夹">${ICONS.close}</button></span><span class="category-count">${ids.length}</span></div>
       ${f.open ? `<div class="fav-dir-items">${ids.map(item).join('') || '<p class="fav-dir-empty">空文件夹，把物品拖到这里</p>'}</div>` : ''}
     </div>`;
   }).join('');

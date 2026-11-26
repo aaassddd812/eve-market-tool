@@ -45,6 +45,7 @@
                                                数据来自 EVE Ref 公开合同快照 https://data.everef.net/public-contracts/（每 30 分钟刷新）
   GET /api/kb/contracts?status=open|done|expired|repost|ended|all&type=&region=&item=&side=want&q=&issuer=&min=&max=&since=&sort=&order=&limit=&offset=
                                               公开合同存档（EVE Ref 每 30 分钟快照逐份比对）：在售 / 推测成交 / 过期 / 撤单重发；item 只查一种物品时附近 30 天成交单价
+                                              region / system / issuer / location 可逗号分隔传多个（任一匹配）
   GET /api/kb/contracts/<id>                  存档合同详情与物品
   GET /api/kb/contracts/status                存档进度与各状态数量
   GET /api/kb/couriers                        全服公开快递合同（同一份快照，字段同 ESI /contracts/public/{region_id}/，另带 region_id、start_system_id）
@@ -5871,10 +5872,12 @@ class ContractArchive:
                 raise ValueError("type 只能是 item_exchange / auction / courier")
             where.append("type=?")
             args.append(q["type"])
+        # 星域 / 星系 / 发起人 / 地点可传多个（逗号分隔，最多 100 个），合同在其中任一个就算
         for key, col in (("region", "region_id"), ("system", "system_id"), ("issuer", "issuer_id"), ("location", "location_id")):
             if q.get(key):
-                where.append(f"{col}=?")
-                args.append(int(q[key]))
+                ids = [int(x) for x in str(q[key]).split(",") if x.strip()][:100]
+                where.append(f"{col}=?" if len(ids) == 1 else f"{col} IN ({','.join('?' * len(ids))})")
+                args += ids
         items = [int(x) for x in (q.get("item") or "").split(",") if x.strip().isdigit()][:200]
         if items:
             want = q.get("side") == "want"
