@@ -29,3 +29,4 @@ screen/*.log
 screen/new_events.jsonl
 screen/cids.json
 screen/cid_new.jsonl
+screen/act_events.jsonl

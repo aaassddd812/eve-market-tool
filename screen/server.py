@@ -22,7 +22,8 @@ DAU_TOTAL = "/opt/eve/stats/dau_total.json"
 KNOWN_IPS = os.path.join(BASE, "known_ips.json")
 NEW_EVENTS = os.path.join(BASE, "new_events.jsonl")
 CID_FILE = os.path.join(BASE, "cids.json")
-CID_NEW_FILE = os.path.join(BASE, "cid_new.jsonl")   # 新用户（cid首次出现）时刻，按小时画图用          # 浏览器匿名ID名册（真实使用人数）   # 新 IP 发现时刻持久化，重启后 new_count_24h 不丢
+CID_NEW_FILE = os.path.join(BASE, "cid_new.jsonl")
+ACT_FILE = os.path.join(BASE, "act_events.jsonl")   # 功能使用事件持久化（重启不清零）   # 新用户（cid首次出现）时刻，按小时画图用          # 浏览器匿名ID名册（真实使用人数）   # 新 IP 发现时刻持久化，重启后 new_count_24h 不丢
 
 BOT = re.compile(r"bot|spider|crawl|curl|wget|python|go-http|httpclient|axios|okhttp|monitor|headless|scrapy|java/|masscan|zgrab|deepseek-harness|skill-learning|eve-codex|eve-industry", re.I)
 LINE = re.compile(r'^(\S+) \S+ \S+ \[([^\]]+)\] "(\S+) (\S+)[^"]*" (\d+) \S+ "([^"]*)" "([^"]*)"')
@@ -480,6 +481,16 @@ class Stats:
         self.recent_pv = deque(maxlen=30)    # 页面打开流（PV）
         self.pv_paths = deque()                # (ts, 文档路径)，PV页面排行用
         self.pv_actions = deque()              # (ts, 功能hash)，功能使用事件
+        try:
+            lim = time.time() - 24 * 3600
+            with open(ACT_FILE) as f:
+                for ln in f:
+                    parts = ln.rstrip(chr(10)).split("|", 2)
+                    if len(parts) == 3 and float(parts[0]) >= lim:
+                        self.pv_actions.append((float(parts[0]), parts[1], parts[2]))
+        except Exception:
+            pass
+
         self.req_times = deque()
         self.req_times_nbz = deque()   # 不含战况轮询(battles/live)的请求时刻
         self.req_nbz = 0
@@ -697,11 +708,22 @@ class Stats:
             pv_cnt = {}
             for _ts, _pa in self.pv_paths:
                 pv_cnt[_pa] = pv_cnt.get(_pa, 0) + 1
+            recent_act = []
+            for _ts, _pa, _ip in list(self.pv_actions)[-40:][::-1]:
+                if len(recent_act) >= 30: break
+                _rr, _pr = self.realip.info(_ip)
+                recent_act.append({
+                    "ip": mask_ip(_ip),
+                    "real_ip": mask_ip(_rr) if _rr else None,
+                    "proxied": _pr, "is_new": False,
+                    "region": self.region_of(_rr or _ip) or "查询中",
+                    "url": _pa[:120], "t": datetime.fromtimestamp(_ts, CST).strftime("%H:%M:%S")})
+
             top_pv = sorted(pv_cnt.items(), key=lambda x: -x[1])[:12]
             while self.pv_actions and self.pv_actions[0][0] < cut:
                 self.pv_actions.popleft()
             act_cnt = {}
-            for _ts, _pa in self.pv_actions:
+            for _ts, _pa, _ip in self.pv_actions:
                 act_cnt[_pa] = act_cnt.get(_pa, 0) + 1
             top_act = sorted(act_cnt.items(), key=lambda x: -x[1])[:15]
 
@@ -747,7 +769,8 @@ class Stats:
                 "recent_nbz": recent_nbz,
                 "recent_pv": recent_pv,
                 "top_pages_pv": [{"path": k, "count": v} for k, v in top_pv],
-                "top_actions": top_act,
+                "recent_act": recent_act,
+                "top_actions": [{"path": k, "count": v} for k, v in top_act],
                 "new_count_24h": self.known.count_since(now - self.WINDOW),
                 "total_users": len(self.known.set),
                 "true_users_24h": self.realip.true_users()[0], "total_true_users": self.realip.true_users()[1],
@@ -898,7 +921,14 @@ class Handler(BaseHTTPRequestHandler):
                         norm = re.sub(r"/\d+(?:/\d+)*", "/*", pa)
                         if self.stats is not None:
                             with self.stats.lock:
-                                self.stats.pv_actions.append((time.time(), norm))
+                                _cip = self.client_ip()
+                                self.stats.pv_actions.append((time.time(), norm, _cip))
+                                try:
+                                    with open(ACT_FILE, "a") as f:
+                                        f.write(("%s|%s|%s" + chr(10)) % (time.time(), norm, _cip))
+                                except Exception:
+                                    pass
+
                 except Exception:
                     pass
             return self.send(200, b'{"ok":true}', "application/json; charset=utf-8")
