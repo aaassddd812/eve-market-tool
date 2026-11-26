@@ -479,6 +479,7 @@ class Stats:
         self.recent_nbz = deque(maxlen=30)   # 不含战况轮询的访问流
         self.recent_pv = deque(maxlen=30)    # 页面打开流（PV）
         self.pv_paths = deque()                # (ts, 文档路径)，PV页面排行用
+        self.pv_actions = deque()              # (ts, 功能hash)，功能使用事件
         self.req_times = deque()
         self.req_times_nbz = deque()   # 不含战况轮询(battles/live)的请求时刻
         self.req_nbz = 0
@@ -697,6 +698,13 @@ class Stats:
             for _ts, _pa in self.pv_paths:
                 pv_cnt[_pa] = pv_cnt.get(_pa, 0) + 1
             top_pv = sorted(pv_cnt.items(), key=lambda x: -x[1])[:12]
+            while self.pv_actions and self.pv_actions[0][0] < cut:
+                self.pv_actions.popleft()
+            act_cnt = {}
+            for _ts, _pa in self.pv_actions:
+                act_cnt[_pa] = act_cnt.get(_pa, 0) + 1
+            top_act = sorted(act_cnt.items(), key=lambda x: -x[1])[:15]
+
 
             today = datetime.fromtimestamp(now, CST).date()
             while self.realip.cid_new_times and self.realip.cid_new_times[0] < now - self.WINDOW:
@@ -739,6 +747,7 @@ class Stats:
                 "recent_nbz": recent_nbz,
                 "recent_pv": recent_pv,
                 "top_pages_pv": [{"path": k, "count": v} for k, v in top_pv],
+                "top_actions": top_act,
                 "new_count_24h": self.known.count_since(now - self.WINDOW),
                 "total_users": len(self.known.set),
                 "true_users_24h": self.realip.true_users()[0], "total_true_users": self.realip.true_users()[1],
@@ -876,7 +885,25 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urllib.parse.urlsplit(self.path).path
+        if path == "/api/pvpage":
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = 0
+            if 0 < length <= 256:
+                try:
+                    data = json.loads(self.rfile.read(length).decode("utf-8", "replace"))
+                    pa = str(data.get("p", ""))[:80]
+                    if pa and re.fullmatch(r"[#/=A-Za-z0-9_-]+", pa):
+                        norm = re.sub(r"/\d+(?:/\d+)*", "/*", pa)
+                        if self.stats is not None:
+                            with self.stats.lock:
+                                self.stats.pv_actions.append((time.time(), norm))
+                except Exception:
+                    pass
+            return self.send(200, b'{"ok":true}', "application/json; charset=utf-8")
         if path == "/api/realip":
+
             try:
                 length = int(self.headers.get("Content-Length") or 0)
             except ValueError:

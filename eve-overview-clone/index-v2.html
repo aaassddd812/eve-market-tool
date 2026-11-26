@@ -29,6 +29,21 @@
   <link rel="icon" href="assets/favicon-32.png?v=1" sizes="32x32" type="image/png">
   <link rel="apple-touch-icon" href="assets/apple-touch-icon.png?v=1">
   <title>EVE 市场总览</title>
+  <!-- EVE-ACT-TRACK：功能使用事件（切页/看击杀等 SPA 内部操作），匿名 sendBeacon 到本站大屏，不涉第三方。
+       注意：必须插在真正的 <title> 后——文件头部 SSO 回调脚本的字符串里有一个假的 </head>，用 </head> 当锚点会插进 JS 字符串把页面弄坏 -->
+  <script>
+    (function () {
+      try {
+        var send = function (h) {
+          try { navigator.sendBeacon('/screen/api/pvpage', JSON.stringify({ p: h || '/' })); } catch (e) {}
+        };
+        send(location.hash || '/');
+        window.addEventListener('hashchange', function () { send(location.hash); });
+        var ps = history.pushState;
+        history.pushState = function () { ps.apply(this, arguments); send(location.hash); };
+      } catch (e) {}
+    })();
+  </script>
   <script>
     // 首帧前确定主题，避免亮/暗闪烁
     (function () {

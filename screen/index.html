@@ -216,7 +216,7 @@ header{display:flex;flex-wrap:wrap;gap:6px 16px;align-items:center;justify-conte
 
   <div class="col">
     <div class="card panel grow"><h2>省份排行 <span class="extra">近24小时访客</span></h2><div id="provBar"></div></div>
-    <div class="card panel"><h2>页面排行（打开次数） <span class="extra">请求数</span></h2><ul class="rows" id="pages"></ul></div>
+    <div class="card panel"><h2>功能使用（24h · 操作次数） <span class="extra">请求数</span></h2><ul class="rows" id="pages"></ul></div>
     <div class="card panel"><h2>服务器分布 <span class="extra">请求 · 占比 · 访客</span></h2><div class="srv" id="srv"></div>
       <h2>新旧域名占比 <span class="extra">按 Referer · 访客</span></h2>
       <div class="split"><i class="a" id="dNewBar"></i><i class="b" id="dOldBar"></i></div>
@@ -451,7 +451,9 @@ header{display:flex;flex-wrap:wrap;gap:6px 16px;align-items:center;justify-conte
     renderProv(d);
 
     // 热门页面
-    var pages = d.top_pages_pv || [];
+    var ACT_LABELS = {'':'首页','#fit':'装配模拟','#sim':'战场模拟','#fly':'驾驶模拟','#kb':'击杀榜','#kb/*':'击杀详情','#watch':'自选行情','#pi':'行星工业','#lp':'LP商店','#bazaar':'角色交易','#ind':'制造','#guide':'教程','#arb':'倒卖比价','#appr':'估价','#abyss':'深渊','#map':'星图','#war':'战争','#sov':'主权','#wh':'虫洞','#plaza':'玩家广场','#contracts':'合同'};
+var actLabel = function(p){ return ACT_LABELS[p] || (ACT_LABELS[p.split('/')[0]] ? ACT_LABELS[p.split('/')[0]] + (p.indexOf('/')>0?'·子页':'') : p); };
+var pages = (d.top_actions && d.top_actions.length ? d.top_actions : d.top_pages_pv || []).map(function(x){ return {path: actLabel(x.path), count: x.count}; });
     var pmax = pages.length ? pages[0].count : 1;
     if ((window._pc = (window._pc || 0) + 1) % 5 === 1) {     // 每秒轮询但列表5秒一更，保留滚动位置
       var _ul = $('pages'), _st = _ul.scrollTop;
