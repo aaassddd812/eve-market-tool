@@ -199,7 +199,7 @@ header{display:flex;flex-wrap:wrap;gap:6px 16px;align-items:center;justify-conte
 
 <section class="main">
   <div class="card panel feed">
-    <h2>实时访问流 <span class="extra">最近 30 条</span></h2>
+    <h2>实时功能使用 <span class="extra">最近 30 条</span></h2>
     <ul id="feed"></ul>
   </div>
 
@@ -419,7 +419,10 @@ header{display:flex;flex-wrap:wrap;gap:6px 16px;align-items:center;justify-conte
 
     // 实时流
     var html = '', nowSeen = {};
-    (d.recent_pv && d.recent_pv.length ? d.recent_pv : d.recent).forEach(function(r){
+    // 热门页面
+    var ACT_LABELS = {'':'首页','#fit':'装配模拟','#sim':'战场模拟','#fly':'驾驶模拟','#kb':'击杀榜','#kb/*':'击杀详情','#watch':'自选行情','#pi':'行星工业','#lp':'LP商店','#bazaar':'角色交易','#ind':'制造','#guide':'教程','#arb':'倒卖比价','#appr':'估价','#abyss':'深渊','#map':'星图','#war':'战争','#sov':'主权','#wh':'虫洞','#plaza':'玩家广场','#contracts':'合同'};
+var actLabel = function(p){ return ACT_LABELS[p] || (ACT_LABELS[p.split('/')[0]] ? ACT_LABELS[p.split('/')[0]] + (p.indexOf('/')>0?'·子页':'') : p); };
+    (d.recent_act && d.recent_act.length ? d.recent_act : (d.recent_pv && d.recent_pv.length ? d.recent_pv : d.recent)).forEach(function(r){
       var isNew = !first && !seen[r.id];
       nowSeen[r.id] = 1;
       var leaked = r.proxied && r.real_ip;
@@ -428,7 +431,7 @@ header{display:flex;flex-wrap:wrap;gap:6px 16px;align-items:center;justify-conte
                   (leaked ? '<i class="pxy" title="代理出口 ' + esc(r.ip) + '">代理</i>' : '');
       var cls = (isNew ? 'new' : '') + (r.is_new ? ' fresh' : '');
       html += '<li' + (cls ? ' class="' + cls.trim() + '"' : '') + '><span class="ip">' + esc(ipShown) + badge + '</span><span class="rg">' + esc(r.region) +
-              '</span><span class="t">' + esc(r.t) + '</span><span class="u" title="' + esc(r.url) + '">' + esc(trunc(r.url, 44)) + '</span></li>';
+              '</span><span class="t">' + esc(r.t) + '</span><span class="u" title="' + esc(r.url) + '">' + esc(trunc(actLabel(r.url), 44)) + '</span></li>';
     });
     seen = nowSeen; first = false;
     var ul = $('feed'); ul.innerHTML = html;
@@ -450,9 +453,6 @@ header{display:flex;flex-wrap:wrap;gap:6px 16px;align-items:center;justify-conte
     // 省份排行
     renderProv(d);
 
-    // 热门页面
-    var ACT_LABELS = {'':'首页','#fit':'装配模拟','#sim':'战场模拟','#fly':'驾驶模拟','#kb':'击杀榜','#kb/*':'击杀详情','#watch':'自选行情','#pi':'行星工业','#lp':'LP商店','#bazaar':'角色交易','#ind':'制造','#guide':'教程','#arb':'倒卖比价','#appr':'估价','#abyss':'深渊','#map':'星图','#war':'战争','#sov':'主权','#wh':'虫洞','#plaza':'玩家广场','#contracts':'合同'};
-var actLabel = function(p){ return ACT_LABELS[p] || (ACT_LABELS[p.split('/')[0]] ? ACT_LABELS[p.split('/')[0]] + (p.indexOf('/')>0?'·子页':'') : p); };
 var pages = (d.top_actions && d.top_actions.length ? d.top_actions : d.top_pages_pv || []).map(function(x){ return {path: actLabel(x.path), count: x.count}; });
     var pmax = pages.length ? pages[0].count : 1;
     if ((window._pc = (window._pc || 0) + 1) % 5 === 1) {     // 每秒轮询但列表5秒一更，保留滚动位置
