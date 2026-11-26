@@ -471,6 +471,7 @@ class Stats:
         self.tot = Bucket()
         self.hour_ips = {}
         self.hour_req = Counter()
+        self.hour_pv = Counter()      # 页面打开（PV）：GET 文档请求（/ 或 .html），不含 API/静态资源
         self.minute_ips = {}           # 分钟 -> 访客集合（用于回放后重算在线峰值，只保留最近 10 分钟）
         self.online_by_min = {}        # 分钟 -> 该分钟观测到的最大在线
         self.last_seen = {}
@@ -505,6 +506,9 @@ class Stats:
             return
         self.hour_ips.setdefault(hidx, set()).add(ip)
         self.hour_req[hidx] += 1
+        _pp = url.split("?")[0]
+        if method == "GET" and (url == "/" or _pp.endswith(".html")) and not _pp.startswith(("/api/", "/screen")):
+            self.hour_pv[hidx] = self.hour_pv.get(hidx, 0) + 1
         if t < now - self.WINDOW:
             return
         path = url.split("?", 1)[0]
@@ -571,6 +575,7 @@ class Stats:
         for h in [h for h in self.hour_ips if h < hcut]:
             del self.hour_ips[h]
             self.hour_req.pop(h, None)
+            self.hour_pv.pop(h, None)
         for k in [k for k in self.online_by_min if k < cut]:
             del self.online_by_min[k]
         lim = now - self.WINDOW
@@ -685,7 +690,7 @@ class Stats:
                 hourly.append({"hour": dt.hour, "date": dt.strftime("%Y-%m-%d"),
                                "day": "today" if dt.date() == today else "yesterday",
                                "users": len(self.hour_ips.get(h, ())), "requests": self.hour_req.get(h, 0),
-                               "newu": nb_h.get(h, 0)})
+                               "newu": nb_h.get(h, 0), "pv": self.hour_pv.get(h, 0)})
             peak, peak_t = self.peak()
             total_srv = sum(tot.srv.values())
             return {
@@ -695,6 +700,7 @@ class Stats:
                 "updated": datetime.fromtimestamp(now, CST).strftime("%Y-%m-%d %H:%M:%S"),
                 "today_users": len(real_req),
                 "today_requests": tot.req,
+                "pv_24h": sum(v for k, v in self.hour_pv.items() if k >= now // 3600 - 23),
                 "req_nbz_24h": self.req_nbz,
                 "proxied_count": self.realip.proxied_count(),
                 "req_per_sec": round(req60 / 60.0, 2),
