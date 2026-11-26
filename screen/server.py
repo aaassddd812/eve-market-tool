@@ -507,7 +507,7 @@ class Stats:
         self.hour_ips.setdefault(hidx, set()).add(ip)
         self.hour_req[hidx] += 1
         _pp = url.split("?")[0]
-        if method == "GET" and (url == "/" or _pp.endswith(".html")) and not _pp.startswith(("/api/", "/screen")):
+        if method == "GET" and (_pp == "/" or _pp.endswith(".html")) and not _pp.startswith(("/api/", "/screen")):
             self.hour_pv[hidx] = self.hour_pv.get(hidx, 0) + 1
         if t < now - self.WINDOW:
             return
