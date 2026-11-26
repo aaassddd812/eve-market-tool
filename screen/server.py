@@ -477,6 +477,8 @@ class Stats:
         self.last_seen = {}
         self.recent = deque(maxlen=30)
         self.recent_nbz = deque(maxlen=30)   # 不含战况轮询的访问流
+        self.recent_pv = deque(maxlen=30)    # 页面打开流（PV）
+        self.pv_paths = deque()                # (ts, 文档路径)，PV页面排行用
         self.req_times = deque()
         self.req_times_nbz = deque()   # 不含战况轮询(battles/live)的请求时刻
         self.req_nbz = 0
@@ -509,6 +511,8 @@ class Stats:
         _pp = url.split("?")[0]
         if method == "GET" and (_pp == "/" or _pp.endswith(".html")) and not _pp.startswith(("/api/", "/screen")):
             self.hour_pv[hidx] = self.hour_pv.get(hidx, 0) + 1
+            self.recent_pv.append((self.seq, ip, _pp, t, is_new))
+            self.pv_paths.append((t, _pp))
         if t < now - self.WINDOW:
             return
         path = url.split("?", 1)[0]
@@ -677,6 +681,23 @@ class Stats:
                 if not (url.startswith("/api/kb/battles") or url.startswith("/api/kb/live")):
 
                     recent_nbz.append(recent[-1])
+            recent_pv = []
+            for s2_, ip2, url2, t2, new2 in reversed(self.recent_pv):
+                rr, pr = self.realip.info(ip2)
+                recent_pv.append({
+                    "id": s2_, "ip": mask_ip(ip2),
+                    "real_ip": mask_ip(rr) if rr else None,
+                    "proxied": pr, "is_new": new2,
+                    "region": self.region_of(rr or ip2) or "查询中",
+                    "url": url2[:120], "t": datetime.fromtimestamp(t2, CST).strftime("%H:%M:%S")})
+            cut = now - self.WINDOW
+            while self.pv_paths and self.pv_paths[0][0] < cut:
+                self.pv_paths.popleft()
+            pv_cnt = {}
+            for _ts, _pa in self.pv_paths:
+                pv_cnt[_pa] = pv_cnt.get(_pa, 0) + 1
+            top_pv = sorted(pv_cnt.items(), key=lambda x: -x[1])[:12]
+
             today = datetime.fromtimestamp(now, CST).date()
             while self.realip.cid_new_times and self.realip.cid_new_times[0] < now - self.WINDOW:
                 self.realip.cid_new_times.popleft()
@@ -716,6 +737,8 @@ class Stats:
                 "countries": [{"name": k, "users": v} for k, v in ctry.most_common()],
                 "recent": recent,
                 "recent_nbz": recent_nbz,
+                "recent_pv": recent_pv,
+                "top_pages_pv": [{"path": k, "count": v} for k, v in top_pv],
                 "new_count_24h": self.known.count_since(now - self.WINDOW),
                 "total_users": len(self.known.set),
                 "true_users_24h": self.realip.true_users()[0], "total_true_users": self.realip.true_users()[1],

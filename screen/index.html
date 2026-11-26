@@ -216,7 +216,7 @@ header{display:flex;flex-wrap:wrap;gap:6px 16px;align-items:center;justify-conte
 
   <div class="col">
     <div class="card panel grow"><h2>省份排行 <span class="extra">近24小时访客</span></h2><div id="provBar"></div></div>
-    <div class="card panel"><h2>热门页面 <span class="extra">请求数</span></h2><ul class="rows" id="pages"></ul></div>
+    <div class="card panel"><h2>页面排行（打开次数） <span class="extra">请求数</span></h2><ul class="rows" id="pages"></ul></div>
     <div class="card panel"><h2>服务器分布 <span class="extra">请求 · 占比 · 访客</span></h2><div class="srv" id="srv"></div>
       <h2>新旧域名占比 <span class="extra">按 Referer · 访客</span></h2>
       <div class="split"><i class="a" id="dNewBar"></i><i class="b" id="dOldBar"></i></div>
@@ -419,7 +419,7 @@ header{display:flex;flex-wrap:wrap;gap:6px 16px;align-items:center;justify-conte
 
     // 实时流
     var html = '', nowSeen = {};
-    (BZ && d.recent_nbz && d.recent_nbz.length ? d.recent_nbz : d.recent).forEach(function(r){
+    (d.recent_pv && d.recent_pv.length ? d.recent_pv : d.recent).forEach(function(r){
       var isNew = !first && !seen[r.id];
       nowSeen[r.id] = 1;
       var leaked = r.proxied && r.real_ip;
@@ -451,7 +451,7 @@ header{display:flex;flex-wrap:wrap;gap:6px 16px;align-items:center;justify-conte
     renderProv(d);
 
     // 热门页面
-    var pages = BZ ? d.top_pages.filter(function(p){ return p.path !== "/api/kb/battles" && p.path !== "/api/kb/live"; }) : d.top_pages;
+    var pages = d.top_pages_pv || [];
     var pmax = pages.length ? pages[0].count : 1;
     if ((window._pc = (window._pc || 0) + 1) % 5 === 1) {     // 每秒轮询但列表5秒一更，保留滚动位置
       var _ul = $('pages'), _st = _ul.scrollTop;
