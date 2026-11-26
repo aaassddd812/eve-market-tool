@@ -770,6 +770,7 @@ class Stats:
                 "recent_pv": recent_pv,
                 "top_pages_pv": [{"path": k, "count": v} for k, v in top_pv],
                 "recent_act": recent_act,
+                "act_24h": sum(act_cnt.values()),
                 "top_actions": [{"path": k, "count": v} for k, v in top_act],
                 "new_count_24h": self.known.count_since(now - self.WINDOW),
                 "total_users": len(self.known.set),

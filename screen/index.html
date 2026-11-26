@@ -194,7 +194,7 @@ header{display:flex;flex-wrap:wrap;gap:6px 16px;align-items:center;justify-conte
   <div class="card kpi"><div class="label">每秒请求</div><div class="value num" id="k_rps">–</div><div class="foot">近 60 秒均值</div></div>
   <div class="card kpi"><div class="label">新访客</div><div class="value num" id="k_new">–</div><div class="foot">近24小时首次出现</div></div>
   <div class="card kpi"><div class="label">总用户</div><div class="value num" id="k_total">–</div><div class="foot">历史累计真实用户</div></div>
-  <div class="card kpi"><div class="label">页面打开</div><div class="value num" id="k_pv">–</div><div class="foot">近24小时 PV · 不含API调用</div></div>
+  <div class="card kpi"><div class="label">功能使用</div><div class="value num" id="k_pv">–</div><div class="foot">近24小时 · 页面操作次数</div></div>
 </section>
 
 <section class="main">
@@ -411,7 +411,7 @@ header{display:flex;flex-wrap:wrap;gap:6px 16px;align-items:center;justify-conte
   function render(d){
     last = d;
     tween('k_users', d.true_users_24h); tween('k_req', BZ ? d.req_nbz_24h : d.today_requests); tween('k_online', d.online_now);
-    tween('k_rps', BZ ? d.rps_nbz : d.req_per_sec, 2); tween('k_peak', d.peak_online); tween('k_new', d.new_count_24h || 0); tween('k_total', d.total_true_users); tween('k_pv', d.pv_24h || 0);
+    tween('k_rps', BZ ? d.rps_nbz : d.req_per_sec, 2); tween('k_peak', d.peak_online); tween('k_new', d.new_count_24h || 0); tween('k_total', d.total_true_users); tween('k_pv', d.act_24h || 0);
     $('k_req_f').textContent = d.today_users ? '人均 ' + Math.round(d.today_requests / d.today_users) + ' 次' : ' ';
     $('k_peak_f').textContent = d.peak_time ? '出现于 ' + (d.peak_day === 'yesterday' ? '昨天 ' : '今天 ') + d.peak_time : ' ';
     $('updated').textContent = '更新于 ' + d.updated.slice(11);
