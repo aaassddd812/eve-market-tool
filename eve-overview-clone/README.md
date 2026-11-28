@@ -109,7 +109,7 @@ eve-overview-clone/
 ├── server/build_fit_data.py # 由 SDE 生成 fit-data.json
 ├── fit-data.json        # 模拟装配数据：舰船 / 装备 / 弹药 / 无人机 / 技能 / 植入体的属性与效果
 ├── fit-info.json        # 物品详情用：舰船加成与衍生关系（server/build_fit_info.py 生成，打开详情时才加载）
-├── echoes-data.json     # 手游物品、属性、加成规则；echoes-desc.json 是物品说明（server/build_echoes.py 从 SWEET 数据库生成）
+├── echoes-data.json     # 手游物品、属性、加成规则；echoes-desc.json 是物品说明，echoes-nano.json 是纳米核心词条（server/build_echoes.py 从 SWEET 数据库生成）
 ├── server/kb_service.py # 击杀记录后端服务（含开放 API /api/v1/）
 ├── api.html             # 开放 API 文档（顶部「API」按钮打开）
 ├── server/system_regions.json # 全部星系 → 星域（build_map.mjs 生成）
@@ -1101,10 +1101,15 @@ python3 build_whsites.py <SDE 解压目录> [Wiki 缓存文件]        # 输出 
 
 - **哪些页面留下**：只有「市场」和「装配」，其余菜单、顶栏的购物车 / 预警 / 下载 / API 都藏起来（`hidePcOnly`；手机底栏是 市场 / 装配 / 全部）。`index-v2.html` 开头按 `eve-game` 给 `<html>` 加 `data-game="echoes"`，样式按它藏掉价格卡片、挂单、走势这类端游才有的东西
 - **市场页 = 手游资料库**：目录换成手游的市场分类（另加「技能」），搜索中英文和另一个服的叫法都能搜；物品详情下面直接放装配页同一套物品资料（属性、舰船加成、技能需求、说明；`fitting.js` 的 `typeDetail(id, { inline: true })`），舰船可「在装配页查看」。收藏、最近浏览另存（`eve-echoes-favorites` 等）
-- **装配页**：同一个页面，`fitting.js` 读数据时换成 `js/fit-echoes.js`（对外和 `fit-engine.js` 一样），里面是手游数据和 `js/echoes-engine.js`。槽位是 高 / 中 / 低 / 战斗改装件 / 工程改装件，无人机一架占一格；没有弹药、植入体、突变、ESI、EFT、价格，只有列表视图（手游物品没有图标）。装配、草稿、设置、自定义技能另存（`eve-echoes-fits-v1` 等），分享链接还是 `#fit=…`
+- **装配页**：同一个页面，`fitting.js` 读数据时换成 `js/fit-echoes.js`（对外和 `fit-engine.js` 一样），里面是手游数据和 `js/echoes-engine.js`。槽位是 高 / 中 / 低 / 战斗改装件 / 工程改装件，无人机一架占一格；没有弹药、突变、ESI、EFT、价格，只有列表视图（手游物品没有图标）。装配、草稿、设置、自定义技能另存（`eve-echoes-fits-v1` 等），分享链接还是 `#fit=…`
+- **植入体 / 纳米核心（v811）**：左侧「植入体」页列主植入体和副植入体（战术防御），装配里一个主植入体（再装就换掉，等级沿用）+ 若干副植入体，各自填等级 1–45；
+  植入体下面每 5 级一个元件槽位：通用元件（通用 / 进阶元件）、15 / 30 级分支、45 级升级（只能装指定的几个），副植入体的通用槽装反应植入体元件。点槽位后左侧只列这一格能装的元件，点元件装上并跳到同类的下一个空槽位（也能拖过去）；
+  SWEET 不按植入体等级锁槽位，照搬。植入体标题旁的「角色植入体总等级」是全局护盾 / 装甲加成（SWEET 在角色资料里填，默认 0），记在装配设置里。
+  纳米核心：下拉选这艘船能用的核心，再选主词条（数值取最低一档，同 SWEET）；数据里没有金核和可训练词条，所以只有这两步。词条数据 `echoes-nano.json` 打开手游装配时才加载，加载失败就不显示纳米核心。
+  分享链接里植入体是 `i: [[植入体, 等级, {槽位等级: 元件}]]`，纳米核心是 `nc: [核心, 主词条]`
 - **链接自动切换**：手游物品 ID 是 11 位数（100 亿以上），`#type=` / `#fit=` 链接里的物品属于另一个游戏时自动切过去再打开
 - **数据**：来自开源装配工具 [SWEET](https://github.com/sweet-org/sweet)（MIT 许可）发布的游戏数据库 `https://sweet.meise.blue/game_data/echoes_db.tbz`（SQLite，版本号看 `https://sweet.meise.blue/manup.json` 的 `echoes_version`）。下载解压后运行
-  `python3 server/build_echoes.py echoes.db --out . --version <echoes_version>`，生成 `echoes-data.json`（物品、属性、加成规则）和 `echoes-desc.json`（物品说明，打开详情时才加载）；纳米核心数据 `echoes-nano.json` 装配页还没用到，不放进网站。库里每个名字有英文、国际服中文、国服中文三种，按界面语言和所选服务器显示
+  `python3 server/build_echoes.py echoes.db --out . --version <echoes_version>`，生成 `echoes-data.json`（物品、属性、加成规则）、`echoes-desc.json`（物品说明，打开详情时才加载）和 `echoes-nano.json`（纳米核心与词条，装配页打开手游装配时才加载）。库里每个名字有英文、国际服中文、国服中文三种，按界面语言和所选服务器显示
 - **计算引擎**（`js/echoes-engine.js`）：照 SWEET 的计算代码逐条移植（加成按 changeRange 匹配装备代码、叠加惩罚、技能每级加成等），SWEET 本身的特殊处理原样保留（代码里注明「SWEET 原样」）。没有弹药数据，炮台伤害按炮本身算，和 SWEET 一样
 
 ## 公告与侧栏宽度（v775）

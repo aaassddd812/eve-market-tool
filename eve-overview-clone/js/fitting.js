@@ -46,7 +46,7 @@ const TABS = [
   ['drone', '无人机', [FE.CAT.drone, FE.CAT.fighter]],
   ['implant', '植入体', [FE.CAT.implant]],
   ['skill', '技能', [FE.CAT.skill]]   // 全局「自定义」技能表（技能来源选「自定义」时按它算）
-].filter(([k]) => !ECHOES || ['ship', 'module', 'drone', 'skill'].includes(k));   // 手游：没有弹药、植入体页
+].filter(([k]) => !ECHOES || k !== 'charge');   // 手游：没有弹药页（植入体页列主 / 副植入体，点了植入体的元件槽位后列这一格能装的元件）
 // 手游没有 ESI（esiOn 一律 false），绑定了端游角色也不显示「按 ESI 角色」等
 const esiOn = () => !ECHOES && app.hasEsiToken();
 // 科技 I 里衍生等级 ≥ 1 的是衍生装备（紧凑型、持久型、受限型、聚焦型等），原版衍生等级为 0
@@ -65,13 +65,15 @@ const F = {
   skillMode: 'max', esi: null,
   prices: null,
   fitSrc: new Set(),              // 舰船页顶上的装配来源筛选（多选）：saved 我的装配 / esi 游戏装配 / plaza 广场；一个不选 = 全部舰船
-  shipOpen: new Set()             // 舰船页展开了装配列表的舰船
+  shipOpen: new Set(),            // 舰船页展开了装配列表的舰船
+  unitTarget: null,               // 手游：点过的植入体元件槽位 { i: 第几个植入体, slot: 槽位等级 }，左侧「植入体」页只列这一格能装的元件
+  impTotal: 0                     // 手游：角色植入体总等级（全局护盾 / 装甲加成）
 };
 
 // ---------- 入口 ----------
 export function initFitting(context) {
   app = context;
-  try { Object.assign(F, pick(app.store.getJSON(SETTINGS_KEY, {}), ['skillMode', 'onlyFits', 'tab'])); } catch { /* 默认设置 */ }
+  try { Object.assign(F, pick(app.store.getJSON(SETTINGS_KEY, {}), ['skillMode', 'onlyFits', 'tab', ...(ECHOES ? ['impTotal'] : [])])); } catch { /* 默认设置 */ }
   try { const src = app.store.getJSON(SETTINGS_KEY, {}).fitSrc; if (Array.isArray(src)) F.fitSrc = new Set(src.filter((k) => FIT_SRC[k])); } catch { /* 默认不筛选 */ }
   if (F.skillMode === 'esi' && !esiOn()) F.skillMode = 'max';
   if (!TABS.some(([k]) => k === F.tab)) F.tab = 'ship';
@@ -86,6 +88,8 @@ export function initFitting(context) {
   $('fitMain').addEventListener('change', onMainChange);
   $('fitMain').addEventListener('input', onMainInput);
   $('fitMain').addEventListener('contextmenu', onStateContext);
+  // 手游植入体的元件槽位（role="button" 的 div）：回车 / 空格同点击
+  $('fitMain').addEventListener('keydown', (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target.matches?.('[data-fit-unit]')) { e.preventDefault(); e.target.click(); } });
   $('fitModal').addEventListener('click', (e) => {
     if (e.target.closest('.modal-backdrop, [data-fit-modal-close]')) closeModal();
     if (e.target.closest('[data-fit-import-go]')) importText($('fitImportText').value);
@@ -140,7 +144,7 @@ function pick(obj, keys) {
 }
 
 function saveSettings() {
-  app.store.setJSON(SETTINGS_KEY, { skillMode: F.skillMode, onlyFits: F.onlyFits, tab: F.tab, fitSrc: [...F.fitSrc] });
+  app.store.setJSON(SETTINGS_KEY, { skillMode: F.skillMode, onlyFits: F.onlyFits, tab: F.tab, fitSrc: [...F.fitSrc], ...(ECHOES ? { impTotal: F.impTotal } : {}) });
 }
 
 let toolInit = null;   // 装配数据到了再初始化战场模拟 / 伤害图表（它们需要读取本机装配）
@@ -217,7 +221,7 @@ export async function showPlan(root, restored = false, opt = null) {
 // 手游模式：先换引擎（fit-echoes.js），再读手游数据
 function loadData() {
   if (!ECHOES) return FE.loadFitData(DATA_URL);
-  return import('./fit-echoes.js?v=1').then((m) => { FE = m; return m.loadFitData(); });
+  return import('./fit-echoes.js?v=2').then((m) => { FE = m; m.setImplantTotal(F.impTotal); return m.loadFitData(); });
 }
 async function ensureData() {
   if (F.data) return F.data;
@@ -415,7 +419,8 @@ function normalize(f) {
   Object.assign(fit, { id: f.id || null, name: f.name || '' });
   for (const s of FE.SLOTS) fit.slots[s] = (f.slots?.[s] || []).map((m) => (m && F.data.types.has(m.type) ? { type: m.type, state: m.state || 'online', charge: F.data.types.has(m.charge) ? m.charge : null, ...cleanMut(m.mut, m.abyssal) } : null));
   fit.drones = (f.drones || []).filter((d) => F.data.types.has(d.type)).map((d) => ({ type: d.type, count: d.count || 1, active: d.active || 0 }));
-  fit.implants = (f.implants || []).filter((id) => F.data.types.has(id));
+  fit.implants = ECHOES ? echoesImplants(f.implants) : (f.implants || []).filter((id) => F.data.types.has(id));
+  if (ECHOES && f.nano && F.data.types.has(Number(f.nano.id))) fit.nano = { id: Number(f.nano.id), main: Number(f.nano.main) || 0 };
   if (F.data.modes.get(fit.ship)?.includes(f.mode)) fit.mode = f.mode;   // 舰船模式（战术驱逐舰等），没有就是第一个
   // 这套装配单独设的技能等级（技能来源「自定义」时盖过全局技能表）：{ 技能 id: 等级 }
   const own = f.skills && typeof f.skills === 'object' ? Object.entries(f.skills).filter(([k, v]) => type(Number(k))?.category === FE.CAT.skill && v >= 0 && v <= 5) : [];
@@ -444,6 +449,8 @@ function recompute() {
   F.preview = null;
   // 点过的空槽位装上了东西、换了船：不再作为放置目标
   if (F.target && (!F.fit || F.fit.ship !== F.target.ship || F.fit.slots[F.target.slot]?.[F.target.index])) F.target = null;
+  if (F.unitTarget && !unitTarget()) F.unitTarget = null;
+  if (ECHOES && F.fit) loadNano();
   if (F.fit) {
     F.calc = FE.computeFit(F.data, F.fit, skills());
     F.stats = F.calc ? FE.fitStats(F.calc) : null;
@@ -514,6 +521,7 @@ function bindSidebar() {
     }
     const filter = e.target.closest('[data-fit-only]');
     if (filter) { F.onlyFits = filter.checked; saveSettings(); renderBrowser(); return; }
+    if (e.target.closest('[data-fit-unit-off]')) { F.unitTarget = null; renderFit(); renderBrowser(); return; }
     const item = e.target.closest('[data-fit-type]');
     if (item) useType(Number(item.dataset.fitType));
   });
@@ -637,6 +645,8 @@ function visible(t) {
 }
 
 function tabTypes() {
+  const ut = F.tab === 'implant' && unitTarget();
+  if (ut) return FE.unitChoices(F.data, ut.imp.id, ut.def.slot);
   const cats = TABS.find(([k]) => k === F.tab)[2];
   return [...F.data.types.values()].filter((t) => cats.includes(t.category));
 }
@@ -709,6 +719,13 @@ function renderBrowser() {
     if (cur.length) head.push(`<p class="fit-charge-for">${cur.length === 1 ? `${app.esc(cur[0].name)} 可用的弹药` : `已选 ${cur.length} 种装备可用的弹药`}</p>`);
   }
   if (F.tab === 'ship') { if (!ECHOES) loadFitSources(); buildFitIndex(); head.push(fitSrcBar()); }
+  // 手游植入体页：点了某个元件槽位，顶上写是哪一格，列表只有这一格能装的元件
+  const ut = F.tab === 'implant' && unitTarget();
+  if (ut) {
+    head.push(`<div class="fit-unit-for"><span><b>${app.esc(type(ut.imp.id).name)}</b> <span>${ut.def.slot} 级</span> · <span>${FE.UNIT_KIND[ut.def.kind]}</span></span><button type="button" class="link-btn" data-fit-unit-off>全部植入体</button></div>`);
+    // 分支 / 升级只能装指定的两三个元件（不在市场分组里），直接列出来
+    if (ut.def.allowed && !F.query) { box.innerHTML = head.join('') + `<div class="fit-list">${list.sort(byMeta).map(itemRow).join('')}</div>`; return; }
+  }
   if ((F.tab === 'module' || F.tab === 'drone' || F.tab === 'charge') && !cur.length) {
     head.push(`<label class="fit-only"><input type="checkbox" data-fit-only${F.onlyFits ? ' checked' : ''}>只显示${F.tab === 'charge' ? '已装配武器可用的弹药' : '能装到当前舰船的'}</label>`);
   }
@@ -1265,6 +1282,15 @@ function dropTarget(t, node) {
     const m = F.fit.slots[slot][index];
     return { el, ok: Boolean(m && FE.chargeFits(type(m.type), t)), apply: () => { m.charge = t.id; recompute(); } };
   }
+  // 手游元件：拖到植入体下面的元件槽位
+  if (ECHOES && t.category === FE.CAT.unit) {
+    const el = node.closest('#fitMain [data-fit-unit]');
+    if (!el) return null;
+    const [i, slot] = el.dataset.fitUnit.split(':').map(Number);
+    const imp = F.fit.implants[i];
+    const ok = Boolean(imp && FE.unitChoices(F.data, imp.id, slot).some((u) => u.id === t.id));
+    return { el, ok, apply: () => { F.unitTarget = { i, slot }; fitUnit(t); } };
+  }
   const kind = DROP_KIND[t.category];
   const el = kind && node.closest('#fitMain [data-fit-drop]');
   if (!el) return null;
@@ -1373,7 +1399,8 @@ function useType(id) {
   else if (t.category === FE.CAT.charge) loadCharge(t);
   else if (t.category === FE.CAT.drone) addDrone(t);
   else if (t.category === FE.CAT.fighter) addFighter(t);
-  else if (t.category === FE.CAT.implant) addImplant(t);
+  else if (t.category === FE.CAT.implant) (ECHOES ? addEchoesImplant : addImplant)(t);
+  else if (ECHOES && t.category === FE.CAT.unit) fitUnit(t);
   if (MOBILE()) app.closeDrawer?.();
 }
 
@@ -1386,9 +1413,9 @@ const fitView = () => { if (ECHOES) return 'list'; try { return localStorage.get
 // ---------- 每艘船的草稿 ----------
 // 换船、打开已保存的装配、新建、导入前，把当前装配记为这艘船的草稿（只记有装备且与已保存版本不同的）；
 // 换回这艘船时载入草稿，没有草稿就从空船开始；保存装配后清掉这艘船的草稿
-const fitBody = (f) => JSON.stringify([f.name || '', FE.SLOTS.map((s) => (f.slots[s] || []).filter(Boolean)), f.drones || [], f.implants || [], f.skills || {}]);
+const fitBody = (f) => JSON.stringify([f.name || '', FE.SLOTS.map((s) => (f.slots[s] || []).filter(Boolean)), f.drones || [], f.implants || [], f.skills || {}, f.nano || null]);
 function isUnsaved(f) {
-  if (!f || (!FE.SLOTS.some((s) => f.slots[s].some(Boolean)) && !f.drones.length)) return false;
+  if (!f || (!FE.SLOTS.some((s) => f.slots[s].some(Boolean)) && !f.drones.length && !(ECHOES && (f.implants.length || f.nano)))) return false;
   const saved = f.id && savedFits().find((x) => x.id === f.id);
   return !saved || fitBody(normalize(saved)) !== fitBody(f);
 }
@@ -1611,6 +1638,84 @@ function addImplant(t) {
   recompute();
 }
 
+// ---------- 手游：植入体 / 纳米核心 ----------
+// 植入体 fit.implants [{ id, level, units: { 槽位等级: 元件 } }]：一个主植入体（再装主植入体就换掉它，等级沿用）+ 若干副植入体（同一个不装两次）；
+// 点植入体下面的元件槽位，左侧「植入体」页就只列这一格能装的元件，点元件装进去，再跳到同类的下一个空槽位
+const clampLv = (v) => Math.min(FE.IMPLANT_MAX_LEVEL, Math.max(1, Math.round(Number(v) || 1)));
+function echoesImplants(list) {
+  return (Array.isArray(list) ? list : []).filter((x) => x && FE.implantInfo(x.id)).map((x) => {
+    const slots = FE.implantInfo(x.id).slots;
+    const units = {};
+    for (const [k, u] of Object.entries(x.units || {})) if (slots.some((d) => d.slot === Number(k)) && type(Number(u))?.category === FE.CAT.unit) units[k] = Number(u);
+    return { id: x.id, level: clampLv(x.level), units };
+  });
+}
+function unitTarget() {
+  const t = F.unitTarget;
+  const imp = t && F.fit?.implants?.[t.i];
+  const def = imp && FE.implantInfo(imp.id)?.slots.find((d) => d.slot === t.slot);
+  return def ? { i: t.i, imp, def } : null;
+}
+function addEchoesImplant(t) {
+  const info = FE.implantInfo(t.id);
+  if (!info) return;
+  if (F.fit.implants.some((x) => x.id === t.id)) { app.showToast('这个植入体已经装上了', 'info'); return; }
+  const k = info.slave ? -1 : F.fit.implants.findIndex((x) => !FE.implantInfo(x.id)?.slave);
+  if (k >= 0) F.fit.implants[k] = { id: t.id, level: F.fit.implants[k].level, units: {} };
+  else if (info.slave) F.fit.implants.push({ id: t.id, level: 1, units: {} });
+  else F.fit.implants.unshift({ id: t.id, level: 1, units: {} });
+  F.unitTarget = null;
+  recompute();
+  renderBrowser();
+}
+function fitUnit(t) {
+  const ut = unitTarget();
+  if (!ut) return;
+  ut.imp.units[ut.def.slot] = t.id;
+  const slots = FE.implantInfo(ut.imp.id).slots;
+  const next = slots.find((d) => d.kind === ut.def.kind && d.slot > ut.def.slot && !ut.imp.units[d.slot]) || slots.find((d) => d.kind === ut.def.kind && !ut.imp.units[d.slot]);
+  F.unitTarget = next ? { i: ut.i, slot: next.slot } : null;
+  recompute();
+  renderBrowser();
+}
+// echoes-nano.json 在打开手游装配时加载一次（失败不再重试），到了重算一遍
+function loadNano() {
+  if (F.nanoP || FE.nanoReady()) return;
+  F.nanoP = FE.loadNano(F.data).then(() => { if (F.fit) recompute(); }).catch(() => { /* 没有纳米核心数据：不显示纳米核心 */ });
+}
+function nanoHtml() {
+  if (!FE.nanoReady()) return '';
+  const list = FE.shipNanocores(F.data, F.fit.ship);
+  const cur = F.fit.nano;
+  if (!list.length && !cur) return '';
+  const mains = cur ? FE.nanoMains(cur.id) : [];
+  return `<section class="fit-slots"><h4>纳米核心</h4>
+    <div class="fit-slot fit-nano"><select class="plain-select" data-fit-nano aria-label="纳米核心"><option value="">不装纳米核心</option>${list.map(({ type: t }) => `<option value="${t.id}"${t.id === cur?.id ? ' selected' : ''}>${app.esc(t.name)}</option>`).join('')}</select>${cur ? infoBtn(cur.id) + '<button class="fit-remove" data-fit-nano-remove title="移除" aria-label="移除">×</button>' : ''}</div>
+    ${mains.length ? `<div class="segmented fit-modes fit-nano-mains" role="group" aria-label="主词条">${mains.map((m) => `<button type="button" data-fit-nano-main="${m.id}" class="${m.id === cur.main ? 'active' : ''}" aria-pressed="${m.id === cur.main}"><span>${app.esc(m.name)}</span> <b>${app.esc(m.value)}</b></button>`).join('')}</div>` : ''}
+  </section>`;
+}
+function echoesImplantsHtml() {
+  const ut = unitTarget();
+  const rows = F.fit.implants.map((x, i) => {
+    const t = type(x.id), info = FE.implantInfo(x.id);
+    const units = info.slots.map((d) => {
+      const u = type(x.units[d.slot]);
+      const on = ut && ut.i === i && ut.def.slot === d.slot;
+      return `<div class="fit-slot fit-unit${u ? '' : ' is-empty'}${on ? ' is-target' : ''}" data-fit-unit="${i}:${d.slot}" role="button" tabindex="0">
+        <span class="fit-unit-lv">${d.slot} 级</span>
+        <span class="fit-slot-name">${u ? `<span class="fit-slot-title">${app.esc(u.name)}</span><small>${FE.UNIT_KIND[d.kind]}</small>` : `<span>${on ? (MOBILE() ? '在列表里选择要装进这一格的元件' : '在左侧选择要装进这一格的元件') : FE.UNIT_KIND[d.kind]}</span>`}</span>
+        ${u ? infoBtn(u.id) + `<button class="fit-remove" data-fit-unit-clear="${i}:${d.slot}" title="清空这一格" aria-label="清空这一格">×</button>` : ''}
+      </div>`;
+    }).join('');
+    return `<div class="fit-slot fit-imp"><span class="fit-slot-name"><span class="fit-slot-title">${app.esc(t.name)}</span><small>${info.slave ? '副植入体' : '主植入体'}</small></span>
+        <label class="fit-imp-lv"><span>等级</span><input type="number" min="1" max="${FE.IMPLANT_MAX_LEVEL}" step="1" value="${x.level}" data-fit-imp-level="${i}" aria-label="植入体等级（1–45）"></label>
+        ${infoBtn(x.id)}<button class="fit-remove" data-fit-eimp-remove="${i}" title="移除" aria-label="移除">×</button></div>
+      <div class="fit-units">${units}</div>`;
+  }).join('');
+  return `<section class="fit-slots" data-fit-drop="implant"><h4>植入体<label class="fit-imp-total"><span>角色植入体总等级</span><input type="number" min="0" max="9999" step="1" value="${F.impTotal}" data-fit-imp-total aria-label="角色植入体总等级"></label></h4>
+    ${rows}<div class="fit-slot is-empty" data-fit-empty-implant><span class="fit-slot-icon"></span><span>${MOBILE() ? '点这里从「植入体」中添加' : '从左侧「植入体」中添加'}</span></div></section>`;
+}
+
 // 空装配页的热门舰船宫格（舰船渲染大图），点一下开始装配
 const HOT_SHIPS = [32880, 587, 593, 16240, 626, 621, 24698, 17715, 12005, 638, 645, 29984];
 function shipGrid() {
@@ -1713,7 +1818,7 @@ function renderFit() {
     ${modeHtml()}
     ${fitView() === 'radial' ? radialHtml(shipType, st) : problemsHtml(st.problems) + slotRows}
     ${dronesHtml()}
-    ${ECHOES ? '' : implantsHtml(bound)}
+    ${ECHOES ? nanoHtml() + echoesImplantsHtml() : implantsHtml(bound)}
     ${cloudHtml()}
     ${envHtml()}
     ${fleetHtml()}
@@ -2597,7 +2702,20 @@ async function onMainClick(e) {
     return;
   }
   if (el('[data-fit-empty-drone]')) { setTab('drone'); if (MOBILE()) app.openDrawer?.(); return; }
-  if (el('[data-fit-empty-implant]')) { setTab('implant'); if (MOBILE()) app.openDrawer?.(); return; }
+  if (el('[data-fit-empty-implant]')) { F.unitTarget = null; setTab('implant'); if (MOBILE()) app.openDrawer?.(); return; }
+  if ((x = el('[data-fit-unit-clear]'))) { const [i, sl] = x.dataset.fitUnitClear.split(':').map(Number); delete F.fit.implants[i]?.units[sl]; recompute(); return; }
+  if ((x = el('[data-fit-eimp-remove]'))) { F.fit.implants.splice(Number(x.dataset.fitEimpRemove), 1); F.unitTarget = null; recompute(); renderBrowser(); return; }
+  if ((x = el('[data-fit-unit]')) && !el('button')) {
+    // 点元件槽位：左侧「植入体」页只列这一格能装的元件；再点一次取消
+    const [i, sl] = x.dataset.fitUnit.split(':').map(Number);
+    F.unitTarget = F.unitTarget?.i === i && F.unitTarget.slot === sl ? null : { i, slot: sl };
+    renderFit();
+    if (F.tab === 'implant') renderBrowser(); else setTab('implant');
+    if (F.unitTarget && MOBILE()) app.openDrawer?.();
+    return;
+  }
+  if ((x = el('[data-fit-nano-main]'))) { if (F.fit.nano) F.fit.nano.main = Number(x.dataset.fitNanoMain); recompute(); return; }
+  if (el('[data-fit-nano-remove]')) { delete F.fit.nano; recompute(); return; }
   if ((x = el('[data-fit-mod]')) && !el('button')) {
     const ref = parseRef(x.dataset.fitMod);
     F.selected = F.selected && F.selected.slot === ref.slot && F.selected.index === ref.index ? null : ref;
@@ -2666,6 +2784,17 @@ async function onMainClick(e) {
 }
 
 function onMainChange(e) {
+  if (ECHOES && F.fit) {
+    const lv = e.target.closest('[data-fit-imp-level]');
+    if (lv) { const x = F.fit.implants[Number(lv.dataset.fitImpLevel)]; if (x) { x.level = clampLv(lv.value); recompute(); } return; }
+    if (e.target.closest('[data-fit-imp-total]')) { F.impTotal = Math.max(0, Math.round(Number(e.target.value) || 0)); FE.setImplantTotal(F.impTotal); saveSettings(); recompute(); return; }
+    if (e.target.closest('[data-fit-nano]')) {
+      const id = Number(e.target.value);
+      if (id) F.fit.nano = { id, main: FE.nanoMains(id)[0]?.id || 0 }; else delete F.fit.nano;
+      recompute();
+      return;
+    }
+  }
   const fleet = e.target.closest('[data-fit-fleet-add]');
   if (fleet && fleet.value) { saveFleet([...FE.getFleet(), [Number(fleet.value), 'cs']]); return; }
   const env = e.target.closest('[data-fit-env-add]');
@@ -3510,7 +3639,9 @@ function toCompact(f) {
     s: f.ship, n: f.name || undefined,
     m: Object.fromEntries(FE.SLOTS.filter((s) => f.slots[s].length).map((s) => [s, f.slots[s].map((m) => (m ? [m.type, m.charge || 0, STATE_CODE[m.state], ...(m.mut ? [[m.mut.base, m.mut.mutator, m.mut.attrs]] : [])] : 0))])),
     d: f.drones.length ? f.drones.map((d) => [d.type, d.count, d.active]) : undefined,
-    i: f.implants.length ? f.implants : undefined,
+    // 手游植入体：[植入体, 等级, {槽位等级: 元件}]；纳米核心 nc：[核心, 主词条]
+    i: f.implants.length ? (ECHOES ? f.implants.map((x) => [x.id, x.level, x.units]) : f.implants) : undefined,
+    nc: ECHOES && f.nano ? [f.nano.id, f.nano.main] : undefined,
     o: f.mode || undefined
   }));
 }
@@ -3519,7 +3650,8 @@ function fromCompact(c) {
   fit.name = c.n || '';
   for (const s of FE.SLOTS) fit.slots[s] = (c.m?.[s] || []).map((x) => (x ? { type: x[0], charge: x[1] || null, state: CODE_STATE[x[2]] || 'online', ...(x[3] ? { mut: { base: x[3][0], mutator: x[3][1], attrs: x[3][2] } } : {}) } : null));
   fit.drones = (c.d || []).map(([t, count, active]) => ({ type: t, count, active }));
-  fit.implants = c.i || [];
+  fit.implants = ECHOES ? (c.i || []).map((x) => (Array.isArray(x) ? { id: x[0], level: x[1], units: x[2] || {} } : x)) : c.i || [];
+  if (ECHOES && Array.isArray(c.nc)) fit.nano = { id: c.nc[0], main: c.nc[1] };
   if (c.o) fit.mode = c.o;
   return fit;
 }

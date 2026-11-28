@@ -9,20 +9,23 @@
 //   状态  online（主动装备 = 关闭）→ inactive；active / overload 照传（SWEET 里超载和开启一样，手游装备都不显示超载）；
 //         被动装备手游没有开关，按开启算；离线（offline）手游没有，当作没装
 //   分类  物品分类按 fit-engine.js 的 CAT 编号给（舰船 6、装备 7、无人机 18、技能 16），装配页的标签页、拖放规则不用改
+//   植入体  装配页 fit.implants [{id, level, units: {槽位等级: 元件}}]（一个主植入体 + 若干副植入体）←→ 引擎 implants [{id, level, modules}]
+//   纳米核心  装配页 fit.nano {id, main}（核心 + 主词条）←→ 引擎 nanocore {id, main}；词条数据在 echoes-nano.json，用到时才加载（loadNano）
 // 名称按界面语言取：英文界面英文名，国际服取 zh（国际服中文），国服取 zhcn（国服叫法），国服缺的退回国际服中文。
-// 舰载机、旗舰的机库 / 防御改装件、植入体、纳米核心暂不在装配页里（引擎支持，界面以后再加）。
+// 舰载机、旗舰的机库 / 防御改装件暂不在装配页里（引擎支持，界面以后再加）。
 import * as EE from './echoes-engine.js?v=v1';
 import { ECHOES_SERVER } from './game.js?v=1';
 
 export const ECHOES = true;
 const DATA_URL = './echoes-data.json?v=1';
 const DESC_URL = './echoes-desc.json?v=1';
+const NANO_URL = './echoes-nano.json?v=1';
 
 export const SLOTS = ['high', 'mid', 'low', 'rig', 'eng'];
 const ES = { high: 'high', mid: 'mid', low: 'low', rig: 'combatRig', eng: 'engineeringRig' };
 const SE = Object.fromEntries(Object.entries(ES).map(([k, v]) => [v, k]));
 export const SLOT_NAME = { high: '高槽', mid: '中槽', low: '低槽', rig: '战斗改装件', eng: '工程改装件' };
-export const CAT = { ship: 6, module: 7, charge: 8, skill: 16, drone: 18, implant: 20, subsystem: 32, fighter: 87 };
+export const CAT = { ship: 6, module: 7, charge: 8, skill: 16, drone: 18, implant: 20, subsystem: 32, fighter: 87, unit: 1601 };   // unit：植入体元件（只在点了植入体的元件槽位后列出）
 const A = EE.ATTR;
 // 装配页按属性编号取的几样东西。手游没有的（CPU、校准值、舰载机、弹药组……）给一个物品上没有的负编号，取出来就是空
 const NONE = -1001;
@@ -88,6 +91,8 @@ const highIsGood = (id) => D?.attr[id]?.hi !== 0;
 const catOf = (id) => Math.floor(id / 1e9);
 const groupOf = (id) => Math.floor(id / 1e6);
 const DRONE_ENGINE = new Set(['drone']);
+// 植入体元件的市场分组：通用元件、进阶元件（通用槽可装）/ 反应植入体元件（副植入体的通用槽可装）
+const MG_UNIT = { 2000050: 2, 2000051: 2, 2000052: 5 };
 export async function loadFitData() {
   const r = await fetch(DATA_URL);
   if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -100,6 +105,9 @@ function build(raw) {
   const markets = new Map(Object.entries(raw.mg).map(([id, m]) => [Number(id), { id: Number(id), name: pick(m.n), parent: m.p || 0, children: [], types: [] }]));
   const types = new Map();
   const byName = new Map();
+  // 分支 / 升级槽位指定的元件（不在市场分组里）
+  const fixedUnits = new Set();
+  for (const v of Object.values(raw.imp || {})) for (const f of Object.values(v.fw || {})) if (f[0] === 1 || f[0] === 3) for (const u of f.slice(1)) fixedUnits.add(u);
   for (const [key, it] of Object.entries(raw.it)) {
     const id = Number(key);
     const cat = catOf(id);
@@ -110,6 +118,15 @@ function build(raw) {
     else if (cat === 49) category = CAT.skill;
     else if (SE[es]) { category = CAT.module; slot = SE[es]; }
     else if (DRONE_ENGINE.has(es)) { category = CAT.drone; a.set(DRONE_SLOT, 1); }
+    let pool = 0;   // 元件能装进哪种通用槽（2 通用 / 5 反应），分支 / 升级元件为 0
+    if (cat === 16 && !category) {
+      const k = raw.imp?.[id]?.t;
+      if (k === 0 || k === 4) category = CAT.implant;
+      else {
+        pool = (it.mg && P.mgChain(it.mg).map((g) => MG_UNIT[g]).find(Boolean)) || 0;
+        if (pool || fixedUnits.has(id)) category = CAT.unit;
+      }
+    }
     const name = pick(it.n) || String(id);
     const t = {
       id, name, en: it.n?.[0] || '', alt: [it.n?.[1], it.n?.[2]].filter((x) => x && x !== name), group: groupOf(id), category, market: it.mg || 0,
@@ -119,7 +136,7 @@ function build(raw) {
       // 能开关的：有激活时间（武器、护盾回充增量器等，关了不算伤害、不耗电容）或有开启时的加成代码；改装件没有开关
       activatable: (Boolean(it.act) || (it.a?.[A.activationTime] || 0) > 0) && slot !== 'rig' && slot !== 'eng', overloadable: false,
       skills: (it.pre || []).map((s) => String(s).split('|').map(Number)).filter(([s]) => s).map(([s, l]) => [s, l || 1]),
-      raw: it, ecat: cat
+      raw: it, ecat: cat, pool
     };
     types.set(id, t);
     byName.set(name.toLowerCase(), t);
@@ -167,7 +184,10 @@ function toEngine(data, fit) {
   slots.drone = drones;
   const list = data.modes.get(fit.ship) || [];
   const mode = Boolean(fit.mode && list.length > 1 && fit.mode !== list[0]);
-  return { fit: { ship: fit.ship, slots, mode }, droneAt };
+  const implants = (fit.implants || []).map((i) => ({ id: i.id, level: i.level || 1, modules: i.units || {} }));
+  // 纳米核心：echoes-nano.json 到了才算（没到时引擎只会给「未加载」的提示）
+  const nanocore = NANO && fit.nano?.id ? { id: fit.nano.id, main: fit.nano.main || 0 } : undefined;
+  return { fit: { ship: fit.ship, slots, mode, implants, nanocore }, droneAt };
 }
 
 // 和 fit-engine.js 的 computeFit 一样返回 { data, fit, char, ship, modules, charges, drones, implants }，每项有 .attr(属性) 取修正后的值；
@@ -176,7 +196,7 @@ export function computeFit(data, fit, skills = 'max') {
   const shipType = data.types.get(fit?.ship);
   if (!shipType || shipType.category !== CAT.ship) return null;
   const { fit: ef, droneAt } = toEngine(data, fit);
-  const s = EE.simulate(data.P, ef, { skills: engineSkills(skills) });
+  const s = EE.simulate(data.P, ef, { skills: engineSkills(skills), implantLevels: IMP_TOTAL });
   const r = s.result();
   const val = (target, a) => { const v = s.value(target, a); return Number.isFinite(v) ? v : 0; };
   const errs = new Map(r.errors.map((e) => [e.slot + ':' + e.index, e.reason]));
@@ -292,6 +312,62 @@ export function cannotFit(data, shipType, t) {
 }
 export const chargeFits = () => false;
 export const chargeCount = () => 0;
+
+// ---------- 植入体 ----------
+// 一个主植入体 + 若干副植入体（同一个不能装两次），等级 1–45；每 5 级一个元件槽位（SWEET 不按等级锁槽位，照搬）：
+//   通用槽（2）装通用 / 进阶元件，反应槽（5，副植入体）装反应植入体元件，分支（1，15 / 30 级）和升级（3，45 级）只能装指定的两三个
+export const IMPLANT_MAX_LEVEL = 45;
+export const UNIT_KIND = { 1: '分支', 2: '通用元件', 3: '升级', 5: '反应元件' };
+// 角色植入体总等级（全局护盾 / 装甲加成，SWEET 在角色资料里填，默认 0）
+let IMP_TOTAL = 0;
+export const setImplantTotal = (n) => { IMP_TOTAL = Math.max(0, Math.round(Number(n) || 0)); };
+export function implantInfo(id) {
+  const v = D?.imp?.[id];
+  if (!v || (v.t !== 0 && v.t !== 4)) return null;
+  const fw = v.fw || {};
+  const slots = Object.keys(fw).map(Number).filter((k) => fw[k] && fw[k][0] !== -1).sort((a, b) => a - b)
+    .map((k) => ({ slot: k, kind: fw[k][0], allowed: fw[k][0] === 2 || fw[k][0] === 5 ? null : fw[k].slice(1) }));
+  return { slave: v.t === 4, slots };
+}
+// 某个元件槽位能装的元件
+export function unitChoices(data, implantId, slot) {
+  const def = implantInfo(implantId)?.slots.find((x) => x.slot === slot);
+  if (!def) return [];
+  if (def.allowed) return def.allowed.map((id) => data.types.get(id)).filter(Boolean);
+  if (!POOL.has(def.kind)) POOL.set(def.kind, [...data.types.values()].filter((t) => t.category === CAT.unit && t.pool === def.kind));
+  return POOL.get(def.kind).slice();
+}
+const POOL = new Map();   // 通用槽 / 反应槽 → 能装的元件
+
+// ---------- 纳米核心 ----------
+// echoes-nano.json（6.7 MB，压缩后约 440 KB）在装配页打开手游装配时才加载；加载完挂到引擎上，之后的计算都带纳米核心
+let NANO = null, nanoP = null;
+export const nanoReady = () => Boolean(NANO);
+export function loadNano(data) {
+  if (!nanoP) {
+    nanoP = fetch(NANO_URL).then((r) => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+      .then((n) => { data.P.attachNano(n); NANO = n; return n; })
+      .catch((e) => { nanoP = null; throw e; });
+  }
+  return nanoP;
+}
+// 这艘船能装的纳米核心（库里列了但没有核心数据的不要）：[{ type, fg: 类型（攻击型 / 防御型…） }]
+export function shipNanocores(data, shipId) {
+  if (!NANO) return [];
+  return (NANO.shipNano?.[shipId] || []).filter((id) => NANO.nano[id]).map((id) => ({ type: data.types.get(id), fg: NANO.nano[id].fg || '' })).filter((x) => x.type);
+}
+// 纳米核心的主词条（选一个）：[{ id, name, value: 数值文字 }]，数值取词条最低一档（SWEET 主词条固定第 0 档）
+export function nanoMains(id) {
+  const det = NANO?.nano[id];
+  if (!det) return [];
+  return (det.sel || []).map((aid) => {
+    const it = NANO.it[aid];
+    if (!it) return null;
+    const [k, v] = Object.entries(it.a || {})[0] || [];
+    const txt = k == null ? '' : fmtAttr(Number(k), v);
+    return { id: aid, name: pick(it.n) || String(aid), value: txt && v > 0 && !txt.startsWith('-') ? '+' + txt : txt };
+  }).filter(Boolean);
+}
 
 // ---------- 技能 ----------
 // 技能要求（舰船、装备、无人机的前置技能，连同前置的前置）；手游数据里通常只有技能本身带前置

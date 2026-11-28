@@ -10870,3 +10870,21 @@ html[data-game="echoes"] img[src="data:,"], html[data-game="echoes"] image[href=
 #echoesItem.fi-inline { width: auto; height: auto; margin-top: 16px; padding: 16px; border-radius: var(--radius-lg); background: var(--bg-secondary); }
 #echoesItem .fi-panes { overflow: visible; margin: 0; padding: 0; }
 @media (max-width: 768px) { #echoesItem.fi-inline { padding: 12px; } #echoesItem .fi-grid { grid-template-columns: minmax(0, 1fr); } }
+/* 手游装配：植入体（主 / 副植入体，下面每 5 级一个元件槽位）、纳米核心（核心 + 主词条） */
+.fit-slots h4 .fit-imp-total { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; font-size: 0.75rem; font-weight: 400; color: var(--text-secondary); }
+.fit-slots h4 .fit-imp-total span { margin-left: 0; color: inherit; }
+.fit-imp-total input, .fit-imp-lv input { width: 56px; height: 26px; padding: 0 6px; border: 0; border-radius: 6px; background: var(--bg-tertiary); color: var(--text-primary); font: inherit; font-size: 0.8125rem; font-variant-numeric: tabular-nums; }
+.fit-imp-lv { display: inline-flex; align-items: center; gap: 6px; font-size: 0.75rem; color: var(--text-secondary); }
+.fit-slot.fit-imp, .fit-slot.fit-nano { cursor: default; }
+.fit-units { margin: 0 0 8px 16px; }
+.fit-slot.fit-unit { min-height: 36px; padding: 4px 10px; }
+.fit-unit-lv { flex: none; min-width: 44px; padding: 2px 6px; border-radius: 6px; background: var(--bg-tertiary); color: var(--text-secondary); font-size: 0.6875rem; text-align: center; font-variant-numeric: tabular-nums; }
+.fit-slot.fit-unit.is-target { border-style: solid; border-color: var(--accent-primary); background: var(--accent-soft); }
+.fit-slot.fit-unit.is-target .fit-slot-name { color: var(--accent-primary); }
+.fit-nano select { flex: 1; min-width: 0; }
+.fit-nano-mains { flex-wrap: wrap; margin-top: 2px; }
+.fit-nano-mains b { font-weight: 600; font-variant-numeric: tabular-nums; }
+.fit-unit-for { display: flex; align-items: center; gap: 8px; margin: 6px 10px 8px; padding: 8px 10px; border-radius: var(--radius-md); background: var(--accent-soft); font-size: 0.8125rem; color: var(--text-primary); }
+.fit-unit-for > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fit-unit-for .link-btn { flex: none; }
+.fit-slot.fit-unit.is-empty .fit-slot-name { color: var(--text-muted); font-size: 0.8125rem; }
