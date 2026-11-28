@@ -5,7 +5,7 @@
 import { skCards, skRows, skTopCards, skBoard, skSummary, skEntityHead, skTitle, skToolbar } from './skeleton.js?v=v18';
 import { initBr, renderBr } from './kb-br.js?v=v56';
 import { gankSystemHtml, GANK_NOTE } from './kb-gank.js?v=v1';
-import { initKbCharts, hoursChart, drawHours, monthsChart, drawMonths, heatChart, drawHeat } from './kb-charts.js?v=v3';
+import { initKbCharts, hoursChart, drawHours, monthsChart, drawMonths, heatChart, drawHeat } from './kb-charts.js?v=v4';
 import { exportCsv, exportBtnHtml } from './csv-export.js?v=2';
 import { SERVER, IS_TQ, HUB, eveImage, kbSiteLink } from './server.js?v=s4';
 import * as ST from './standings.js?v=v6';
@@ -25,6 +25,9 @@ const CN_PRICE_NOTE_MID = `单项与总价值按${HUB.hub.name} 最低卖价与�
 const SELL_NOTE = `单项与总价值按${IS_TQ ? '吉他海4' : HUB.hub.name} 最低卖价估算（没有卖单时${IS_TQ ? '取全服公开合同最低价或全服均价' : '取全服均价'}）；较早的击杀还在后台补算卖价，补齐前按中间价。可在右上角个性化设置里切换。`;
 const PRICE_NOTE_MID = !IS_TQ ? CN_PRICE_NOTE_MID : '单项与总价值按吉他海4 最低卖价与最高收购价的中间值估算（缺一侧时取另一侧，均无时取全服均价）；旗舰等吉他没有卖单的物品，按全服公开合同扣除附带物品后的最低价估算。';
 const KIND_ZH = { character: '人物', corporation: '军团', alliance: '联盟' };
+// 舰船 / 地点统计页（顶部搜索打开）：#kb/ship/ID、#kb/system/ID、#kb/constellation/ID、#kb/region/ID
+const SCOPE_ZH = { ship: '舰船', system: '星系', constellation: '星座', region: '星域' };
+const PAGE_RE = /^#kb\/(character|corporation|alliance|ship|system|constellation|region)\/(\d+)/;
 // 子页面顶部的返回按钮，与战场统计页同款
 // 返回按钮：本次在击杀页里是从别的页（人物 / 军团 / 联盟、排行、会战…）点进来的，就退回上一页（浏览器后退，滚动位置等由各页自己处理）；
 // 直接打开链接进来的才回击杀记录首页。trail 是本次在击杀页里走过的地址，trailNames 记人物 / 军团 / 联盟页的名字，按钮上显示「返回 某某」
@@ -147,7 +150,7 @@ function feedRows(kills, { me, pick } = {}) {
       ? (divided = true, `<tr class="kb-divider"><td colspan="${(me ? 6 : 5) + (pick ? 1 : 0)}">以下为 ${keptDays()} 天前的记录（zKillboard）</td></tr>`)
       : '';
     const sys = kb.systemLabel(k.system_id);
-    const side = me ? (v[me.key] === me.id ? 'loss' : 'kill') : null;
+    const side = me ? ((me.loss ? me.loss(k) : v[me.key] === me.id) ? 'loss' : 'kill') : null;
     const on = pick?.has(k.id);
     return `${divider}<tr class="kb-row${on ? ' picked' : ''}" data-kill="${k.id}" tabindex="0">
         ${pick ? `<td class="kb-pick"><input type="checkbox" tabindex="-1" aria-label="选中"${on ? ' checked' : ''}></td>` : ''}
@@ -201,8 +204,7 @@ const PICK_MAX = 1000;
 const pickedList = () => (S.entity ? S.entity.feed : S.feed) || [];
 function redrawPick() {
   const e = S.entity;
-  const key = e && { character: 'character_id', corporation: 'corporation_id', alliance: 'alliance_id' }[e.kind];
-  if (e && $('kbEntityFeed') && e.feed?.length) $('kbEntityFeed').innerHTML = feedTable(e.feed, { me: { key, id: e.id }, notice: e.notice, sort: e.fsort || SORT_DEF, pick: S.pick });
+  if (e && $('kbEntityFeed') && e.feed?.length) $('kbEntityFeed').innerHTML = feedTable(e.feed, { me: entityMe(e), notice: e.notice, sort: e.fsort || SORT_DEF, pick: S.pick });
   else if (!e && $('kbFeed') && S.feed.length) $('kbFeed').innerHTML = feedTable(S.feed, { notice: S.feedNotice, sort: S.feedSort || SORT_DEF, pick: S.pick });
   document.querySelectorAll('#kbMain [data-kb-pick]').forEach((b) => { b.classList.toggle('active', Boolean(S.pick)); b.textContent = S.pick ? '退出多选' : '多选'; });
   pickBar();
@@ -296,7 +298,7 @@ async function renderHome() {
           <h3 class="kb-section-title">全部击杀记录</h3>
           <div class="search-box kb-feed-search">
             <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
-            <input type="search" id="kbFeedSearch" placeholder="筛选舰船 / 星系 / 星座 / 星域" autocomplete="off" spellcheck="false" aria-label="按舰船或地点筛选击杀记录">
+            <input type="search" id="kbFeedSearch" placeholder="筛选舰船 / 地点 / 人物 / 军团 / 联盟" autocomplete="off" spellcheck="false" aria-label="筛选击杀记录">
             <div class="kb-suggest" id="kbFeedSuggest" hidden></div>
           </div>
           <div class="kb-filters" id="kbFilters"></div>
@@ -319,11 +321,10 @@ async function renderHome() {
       </aside>
     </div>`;
   $('kbRefresh').addEventListener('click', () => { loadFeed(true); loadSummary(); });
-  // 击杀记录自己的搜索框：只搜舰船 / 星系 / 星座 / 星域（本地数据），选中就加进下面的筛选
+  // 击杀记录自己的搜索框：舰船 / 地点 / 人物 / 军团 / 联盟都能搜，选中只加进下面的筛选，不换页（顶部搜索才打开统计页）
   const fin = $('kbFeedSearch');
-  const feedSearch = () => { const q = fin.value.trim().toLowerCase(); if (q.length < 1) { renderHistory(true); return; } renderSuggest({ ...localSearch(q), entities: [] }, true); };
-  fin.addEventListener('input', app.debounce(feedSearch, 120));
-  fin.addEventListener('focus', feedSearch);
+  fin.addEventListener('input', app.debounce(() => runSearch(fin.value, true), 200));
+  fin.addEventListener('focus', () => runSearch(fin.value, true));
   fin.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') { fin.value = ''; $('kbFeedSuggest').hidden = true; }
     if (e.key === 'Enter') { if (fin.value.trim()) $('kbFeedSuggest').querySelector('.kb-suggest-item')?.click(); e.preventDefault(); }
@@ -376,14 +377,8 @@ function renderStatus() {
     · <span>实时：${live}</span>${st.backfill && st.backfill !== '完成' ? ' · 历史：' + app.esc(st.backfill) : ''}${since}${site}`;
 }
 
-async function loadTop() {
-  const box = $('kbTop');
-  try {
-    const data = await api('top?days=7&limit=14');
-    absorbNames(data.names);
-    await loadTypes(data.kills.map((k) => k.ship_type_id));
-    if (!$('kbTop')) return;
-    box.innerHTML = data.kills.map((k) => `
+// 最高损失卡片（首页「最近 7 天最高损失」、舰船 / 地点统计页「最近 30 天最高损失」）
+const topCards = (kills) => kills.map((k) => `
       <button class="kb-top-card" data-kill="${k.id}">
         <img src="${IMG(`types/${k.ship_type_id}/render`, document.documentElement.dataset.skin === 'eve' ? 256 : 128)}" alt="" width="72" height="72" loading="lazy">
         <span class="kb-top-text">
@@ -392,7 +387,16 @@ async function loadTop() {
           <small>${app.esc(kb.systemLabel(k.system_id).name)} · ${timeAgo(k.time)}</small>
         </span>
         <b>${app.formatISK(k.value)}</b>
-      </button>`).join('') || '<p class="text-muted kb-empty">暂无数据</p>';
+      </button>`).join('');
+
+async function loadTop() {
+  const box = $('kbTop');
+  try {
+    const data = await api('top?days=7&limit=14');
+    absorbNames(data.names);
+    await loadTypes(data.kills.map((k) => k.ship_type_id));
+    if (!$('kbTop')) return;
+    box.innerHTML = topCards(data.kills) || '<p class="text-muted kb-empty">暂无数据</p>';
   } catch (error) {
     box.innerHTML = '<p class="text-muted kb-empty">读取失败：' + app.esc(error.message) + '</p>';
   }
@@ -597,17 +601,6 @@ function renderFilters() {
 function closeFeedSearch() {
   const fin = $('kbFeedSearch');
   if (fin) { fin.value = ''; $('kbFeedSuggest').hidden = true; }
-}
-// 顶部搜索选了舰船 / 地点：页面不换，滚到下方击杀记录并闪一下，让人知道结果在这里
-function revealFeed() {
-  requestAnimationFrame(() => {
-    const panel = document.querySelector('.kb-feed-panel');
-    if (!panel) return;
-    panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    panel.classList.remove('kb-flash');
-    void panel.offsetWidth;
-    panel.classList.add('kb-flash');
-  });
 }
 function setFilter(key, op, item) {
   const f = S.filters;
@@ -1139,6 +1132,125 @@ async function renderEntity(kind, id) {
   if (kind === 'character') loadPilotBattles(id);
 }
 
+// ---------- 舰船 / 星系 / 星座 / 星域统计页（顶部搜索打开，样子照联盟页）----------
+// 舰船：击杀 = 有玩家开这型船参与，损失 = 这型船被击毁；地点：发生在这里的击杀，不分击杀 / 损失
+const ZK_SCOPE = { ship: 'shipTypeID', system: 'solarSystemID', constellation: 'constellationID', region: 'regionID' };
+const PLACE_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>';
+
+async function scopeData(kind, id) {
+  const [stats, lifetime] = await Promise.all([
+    api(`entity/${kind}/${id}?days=30`),
+    IS_TQ ? kb.fetchZkill(`stats/${ZK_SCOPE[kind]}/${id}/`).catch(() => null) : null
+  ]);
+  absorbNames(stats.names);
+  for (const list of Object.values(stats.parties || {})) for (const p of list) if (p.name) S.names.set(p.id, p.name);
+  const ships = [stats.ships_used, stats.ships_lost, stats.ships_killed, stats.ships_killers, stats.top_losses].flatMap((l) => l || []);
+  await loadTypes([...(kind === 'ship' ? [id] : []), ...ships.map((x) => x.ship_type_id)]);
+  return { stats, lifetime };
+}
+
+function scopeName(kind, id) {
+  return kind === 'ship' ? typeName(id) : placeName(kind, id);
+}
+
+function scopeHead(kind, id) {
+  const name = scopeName(kind, id);
+  let icon, sub = [];
+  if (kind === 'ship') icon = `<img src="${IMG(`types/${id}/render`, 128)}" alt="" width="72" height="72">`;
+  else if (kind === 'system') {
+    const l = kb.systemLabel(id), p = kb.placeInfo('system', id);
+    icon = `<span class="kb-scope-icon kb-scope-sec" style="color:${l.color}">${l.secText}</span>`;
+    sub.push([p.region && entityLink('region', p.region), p.constellation && entityLink('constellation', p.constellation)].filter(Boolean).join(' › '));
+  } else {
+    const p = kb.placeInfo(kind, id);
+    icon = `<span class="kb-scope-icon">${PLACE_SVG}</span>`;
+    if (kind === 'constellation' && p.region) sub.push(entityLink('region', p.region));
+    if (p.constellations) sub.push(app.formatNumber(p.constellations) + ' 个星座');
+    if (p.systems) sub.push(app.formatNumber(p.systems) + ' 个星系');
+  }
+  return `<div class="kb-entity-head">
+      ${icon}
+      <div>
+        <span class="kb-entity-kind">${SCOPE_ZH[kind]}</span>
+        <h2 translate="no">${app.esc(name)}</h2>
+        ${sub.filter(Boolean).length ? `<p>${sub.filter(Boolean).join(' · ')}</p>` : ''}
+      </div>
+      <div class="kb-ext-links">
+        <button class="btn btn-ghost kb-share-btn" data-entity-tofeed title="直接跳到下面的击杀记录">${DOWN_SVG}<span>击杀记录</span></button>
+        ${kind === 'system' ? `<button class="btn btn-ghost" data-battle-map="${id}" title="在星图上打开这个星系">星图</button>` : ''}
+        ${IS_TQ ? `<a class="btn btn-ghost" href="https://zkillboard.com/${kind}/${id}/" target="_blank" rel="noopener">zKillboard ↗</a>` : ''}
+      </div>
+    </div>`;
+}
+
+// 地点：zKillboard 只有在这里被击毁的数量与价值
+function placeLifetime(z) {
+  if (!z || z.shipsDestroyed === undefined) return '';
+  return `<h4 class="info-section-title">历史统计<small>（zKillboard 估值）</small></h4><div class="valuation-grid">
+      ${card('击毁', app.formatNumber(z.shipsDestroyed || 0) + '<span class="unit">艘</span>', '单刷 ' + app.formatNumber(z.soloKills || 0) + ' 次', 'is-sell')}
+      ${card('击毁价值', isk(z.iskDestroyed || 0), '', 'is-sell')}
+      ${card('团战比例', z.gangRatio == null ? '—' : z.gangRatio + '%', z.avgGangSize ? '平均 ' + app.formatNumber(z.avgGangSize) + ' 人一起' : '', 'is-total')}
+    </div>`;
+}
+function placeRecent(stats, gap) {
+  const n = stats.kills;
+  return `<h4 class="info-section-title${gap ? ' section-gap' : ''}">最近 30 天<small>（${valueLabel()}）</small></h4><div class="valuation-grid">
+      ${card('击毁', app.formatNumber(n) + '<span class="unit">艘</span>', '单刷 ' + app.formatNumber(stats.solo_kills) + ' 次', 'is-sell')}
+      ${card('击毁总价值', isk(stats.destroyed), n ? '平均每艘 ' + app.formatISK(stats.destroyed / n) : '', 'is-sell')}
+      ${card('NPC 击杀', app.formatNumber(stats.npc_kills) + '<span class="unit">次</span>', n ? '占全部击毁 ' + (stats.npc_kills / n * 100).toFixed(0) + '%' : '', '')}
+      ${card('参与玩家', app.formatNumber(stats.pilots) + '<span class="unit">人</span>', '', 'is-total')}
+    </div>`;
+}
+
+async function renderScope(kind, id) {
+  const main = $('kbMain');
+  const e = S.entity = { kind, id, side: 'all', feed: [], cursor: null, sort: { key: 'destroyed', dir: 'desc' }, by: kind === 'ship' ? 'character' : 'alliance' };
+  main.innerHTML = entitySkeleton(kind);
+  let d;
+  try {
+    d = await scopeData(kind, id);
+  } catch (error) {
+    if (S.entity === e) main.innerHTML = backLink() + '<p class="text-muted kb-empty">统计读取失败：' + app.esc(error.message) + '</p>';
+    return;
+  }
+  if (S.entity !== e) return;
+  const { stats, lifetime } = d;
+  Object.assign(e, { stats, lifetime });
+  trailNames.set(location.hash, scopeName(kind, id));
+  const place = isPlace(kind);
+  const life = place ? placeLifetime(lifetime) : lifetimeCards(lifetime, '历史统计');
+  const ships = place ? shipList(stats.ships_used, '攻击方常用舰船') + shipList(stats.ships_lost, '被击毁的舰船')
+    : shipList(stats.ships_killed, '击毁最多的舰船') + shipList(stats.ships_killers, '击毁它最多的舰船');
+  const parties = Object.values(stats.parties || {}).some((l) => l.length);
+  main.innerHTML = `
+    ${backLink()}
+    ${scopeHead(kind, id)}
+    ${life}${monthlyHtml(lifetime)}${place ? placeRecent(stats, Boolean(life)) : recentCards(stats, Boolean(life))}
+    ${stats.top_losses?.length ? `<h4 class="info-section-title section-gap">最近 30 天最高损失</h4><div class="kb-top kb-scope-top">${topCards(stats.top_losses)}</div>` : ''}
+    ${parties ? `<h4 class="info-section-title section-gap">${kind === 'ship' ? '驾驶者' : '活跃势力'}<small>（最近 30 天）</small></h4>
+      <div class="segmented kb-party-by" role="group">${[['alliance', '联盟'], ['corporation', '军团'], ['character', '人物']].map(([v, l]) => `<button type="button" data-party-by="${v}" class="${v === e.by ? 'active' : ''}">${l}</button>`).join('')}</div>
+      <div id="kbMembers"></div>` : ''}
+    ${kind === 'system' ? '' : activityHtml(stats)}
+    ${ships ? `<h4 class="info-section-title section-gap">舰船<small>（最近 30 天）</small></h4><div class="kb-mini-grid">${ships}</div>` : ''}
+    <div class="kb-feed-head section-gap" id="kbEntityFeedHead">
+      <h4 class="info-section-title">击杀记录</h4>
+      ${kind === 'ship' ? `<div class="segmented" role="group">
+        ${[['all', '全部'], ['kills', '击杀'], ['losses', '损失']].map(([v, l]) => `<button data-entity-side="${v}" class="${v === 'all' ? 'active' : ''}">${l}</button>`).join('')}
+      </div>` : ''}
+      <button class="btn btn-ghost btn-sm kb-pick-btn" data-kb-pick title="勾选几条击杀，拿它们做战场统计">多选</button>
+      <button class="btn btn-ghost btn-sm kb-feed-refresh" id="kbEntityRefresh" title="重新读取最新的击杀记录"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg><span>刷新</span></button>
+    </div>
+    <div id="kbEntityFeed">${skRows(8)}</div>
+    <button class="btn kb-more" id="kbEntityMore" hidden>加载更多</button>
+    <div class="kb-pickbar" hidden></div>`;
+  mountMonthly(main, lifetime);
+  foldSections(main);
+  if (parties) renderMembers();
+  $('kbEntityMore').addEventListener('click', () => loadEntityFeed(false));
+  $('kbEntityRefresh').addEventListener('click', () => loadEntityFeed(true, true));
+  loadEntityFeed(true);
+}
+
 // 人物 / 军团 / 联盟页的每一节（生涯统计、月度统计、成员、历史军团、会战、舰船…）都能折叠，默认展开；
 // 收起的记在本机（按小节名），下次打开任何人物 / 军团 / 联盟页还是收起的。击杀记录不折叠。
 // 标题 h4 原样放进 summary（会战标题之后还会按 id 更新），标题后面到下一个标题之间的内容放进 details。
@@ -1331,9 +1443,38 @@ export async function charDetail(id) {
   };
 }
 
+const card = (label, value, detail, cls = '') => `<div class="valuation-card ${cls}"><span class="valuation-label">${label}</span><strong class="valuation-value">${value}</strong><span class="valuation-detail">${detail}</span></div>`;
+const isk = (v) => app.formatISK(v) + '<span class="unit">ISK</span>';
+const shipList = (list, title) => list?.length ? `<section class="kb-mini-panel"><h5>${title}</h5>${list.map((s) =>
+  `<div class="kb-mini-row"><img src="${IMG(`types/${s.ship_type_id}/icon`, 32)}" alt="" width="22" height="22" loading="lazy"><span>${app.esc(typeName(s.ship_type_id))}</span><b>${s.count}</b></div>`).join('')}</section>` : '';
+
+// zKillboard 生涯 / 历史统计（人物 / 军团 / 联盟 / 舰船：击杀和损失两边都有）
+function lifetimeCards(lifetime, title) {
+  if (!lifetime || lifetime.shipsDestroyed === undefined) return '';
+  const lEff = (lifetime.iskDestroyed || 0) + (lifetime.iskLost || 0) ? lifetime.iskDestroyed / (lifetime.iskDestroyed + lifetime.iskLost) * 100 : null;
+  return `<h4 class="info-section-title">${title}<small>（zKillboard 估值）</small></h4><div class="valuation-grid">
+      ${card('参与击杀', app.formatNumber(lifetime.shipsDestroyed || 0) + '<span class="unit">艘</span>', '单刷 ' + app.formatNumber(lifetime.soloKills || 0) + ' 次', 'is-buy')}
+      ${card('损失', app.formatNumber(lifetime.shipsLost || 0) + '<span class="unit">艘</span>', '单刷被杀 ' + app.formatNumber(lifetime.soloLosses || 0) + ' 次', 'is-sell')}
+      ${card('击毁价值', isk(lifetime.iskDestroyed || 0), '', 'is-buy')}
+      ${card('损失价值', isk(lifetime.iskLost || 0), '', 'is-sell')}
+      ${card('ISK 效率', lEff == null ? '—' : lEff.toFixed(1) + '%', '危险度 ' + (lifetime.dangerRatio ?? '—') + '% · 团战 ' + (lifetime.gangRatio ?? '—') + '%', 'is-total')}
+    </div>`;
+}
+// 最近 30 天（本站收录）：gap = 上面还有生涯统计
+function recentCards(stats, gap) {
+  const eff = stats.destroyed + stats.lost ? stats.destroyed / (stats.destroyed + stats.lost) * 100 : null;
+  return `<h4 class="info-section-title${gap ? ' section-gap' : ''}">最近 30 天<small>（${valueLabel()}）</small></h4><div class="valuation-grid">
+      ${card('参与击杀', app.formatNumber(stats.kills) + '<span class="unit">次</span>', '单刷 ' + app.formatNumber(stats.solo_kills) + ' 次', 'is-buy')}
+      ${stats.final_blows != null ? card('最后一击', app.formatNumber(stats.final_blows) + '<span class="unit">次</span>', stats.kills ? '占参与击杀 ' + (stats.final_blows / stats.kills * 100).toFixed(0) + '%' : '', 'is-buy') : ''}
+      ${card('损失', app.formatNumber(stats.losses) + '<span class="unit">次</span>', '', 'is-sell')}
+      ${card('击毁总价值', isk(stats.destroyed), '', 'is-buy')}
+      ${card('损失总价值', isk(stats.lost), '', 'is-sell')}
+      ${card('ISK 效率', eff == null ? '—' : eff.toFixed(1) + '%', '', 'is-total')}
+    </div>`;
+}
+
 function entityParts(kind, id, { stats, info, lifetime, history }) {
   const name = info.name || stats.name || partyName(id);
-  const eff = stats.destroyed + stats.lost ? stats.destroyed / (stats.destroyed + stats.lost) * 100 : null;
   const sub = [];
   // 军团 / 联盟：图标 + 名字
   const org = (k, oid) => `<span class="kb-head-org"><img src="${avatar(k, oid, 32)}" alt="" width="20" height="20" loading="lazy">${entityLink(k, oid)}</span>`;
@@ -1348,30 +1489,9 @@ function entityParts(kind, id, { stats, info, lifetime, history }) {
     if (info.date_founded) sub.push('成立于 ' + new Date(info.date_founded).toLocaleDateString('zh-CN'));
   }
 
-  const card = (label, value, detail, cls = '') => `<div class="valuation-card ${cls}"><span class="valuation-label">${label}</span><strong class="valuation-value">${value}</strong><span class="valuation-detail">${detail}</span></div>`;
-  const isk = (v) => app.formatISK(v) + '<span class="unit">ISK</span>';
-  let lifetimeCards = '';
-  if (lifetime && lifetime.shipsDestroyed !== undefined) {
-    const lEff = (lifetime.iskDestroyed || 0) + (lifetime.iskLost || 0) ? lifetime.iskDestroyed / (lifetime.iskDestroyed + lifetime.iskLost) * 100 : null;
-    lifetimeCards = `<h4 class="info-section-title">生涯统计<small>（zKillboard 估值）</small></h4><div class="valuation-grid">
-      ${card('参与击杀', app.formatNumber(lifetime.shipsDestroyed || 0) + '<span class="unit">艘</span>', '单刷 ' + app.formatNumber(lifetime.soloKills || 0) + ' 次', 'is-buy')}
-      ${card('损失', app.formatNumber(lifetime.shipsLost || 0) + '<span class="unit">艘</span>', '单刷被杀 ' + app.formatNumber(lifetime.soloLosses || 0) + ' 次', 'is-sell')}
-      ${card('击毁价值', isk(lifetime.iskDestroyed || 0), '', 'is-buy')}
-      ${card('损失价值', isk(lifetime.iskLost || 0), '', 'is-sell')}
-      ${card('ISK 效率', lEff == null ? '—' : lEff.toFixed(1) + '%', '危险度 ' + (lifetime.dangerRatio ?? '—') + '% · 团战 ' + (lifetime.gangRatio ?? '—') + '%', 'is-total')}
-    </div>`;
-  }
-  const recentCards = `<h4 class="info-section-title${lifetimeCards ? ' section-gap' : ''}">最近 30 天<small>（${valueLabel()}）</small></h4><div class="valuation-grid">
-      ${card('参与击杀', app.formatNumber(stats.kills) + '<span class="unit">次</span>', '单刷 ' + app.formatNumber(stats.solo_kills) + ' 次', 'is-buy')}
-      ${stats.final_blows != null ? card('最后一击', app.formatNumber(stats.final_blows) + '<span class="unit">次</span>', stats.kills ? '占参与击杀 ' + (stats.final_blows / stats.kills * 100).toFixed(0) + '%' : '', 'is-buy') : ''}
-      ${card('损失', app.formatNumber(stats.losses) + '<span class="unit">次</span>', '', 'is-sell')}
-      ${card('击毁总价值', isk(stats.destroyed), '', 'is-buy')}
-      ${card('损失总价值', isk(stats.lost), '', 'is-sell')}
-      ${card('ISK 效率', eff == null ? '—' : eff.toFixed(1) + '%', '', 'is-total')}
-    </div>`;
+  const lifetimeHtml = lifetimeCards(lifetime, '生涯统计');
+  const recentHtml = recentCards(stats, Boolean(lifetimeHtml));
 
-  const shipList = (list, title) => list.length ? `<section class="kb-mini-panel"><h5>${title}</h5>${list.map((s) =>
-    `<div class="kb-mini-row"><img src="${IMG(`types/${s.ship_type_id}/icon`, 32)}" alt="" width="22" height="22" loading="lazy"><span>${app.esc(typeName(s.ship_type_id))}</span><b>${s.count}</b></div>`).join('')}</section>` : '';
   const activity = activityHtml(stats);
   const corpHistory = kind === 'character' ? corpHistoryHtml(history) : '';
 
@@ -1391,18 +1511,20 @@ function entityParts(kind, id, { stats, info, lifetime, history }) {
         ${IS_TQ && kind !== 'character' ? `<a class="btn btn-ghost" href="https://evemaps.dotlan.net/${kind === 'alliance' ? 'alliance' : 'corp'}/${encodeURIComponent(name.replace(/ /g, '_'))}" target="_blank" rel="noopener">dotlan ↗</a>` : ''}
       </div>
     </div>`,
-    lifetime: lifetimeCards, recent: recentCards, activity, corpHistory,
+    lifetime: lifetimeHtml, recent: recentHtml, activity, corpHistory,
     ships: `<div class="kb-mini-grid">${shipList(stats.ships_used, '常用舰船（击杀时）')}${shipList(stats.ships_lost, '损失的舰船')}</div>`
   };
 }
 
 // 最近 30 天活跃地区：星域（占比条）+ 星系（安全等级着色），点击可筛选击杀记录
 // zKillboard 统计：最近 12 个月的击杀 / 损失（柱状，舰船数 / ISK 切换）与活跃时段（星期 × 小时热力图）；图表在 kb-charts.js
+// 星系 / 星座 / 星域统计页：zKillboard 只有在这里被击毁的，月度图只画一种柱子
+const isPlace = (kind) => kind === 'system' || kind === 'constellation' || kind === 'region';
 function monthlyHtml(z) {
   if (!z) return '';
   const months = monthList(z);
   let out = '';
-  if (months.length) out += `<h4 class="info-section-title section-gap">月度统计<small>（zKillboard · 最近 ${months.length} 个月）</small></h4>${monthsChart(months)}`;
+  if (months.length) out += `<h4 class="info-section-title section-gap">月度统计<small>（zKillboard · 最近 ${months.length} 个月）</small></h4>${monthsChart(months, isPlace(S.entity?.kind))}`;
   if (z.activity?.max) out += `<h4 class="info-section-title section-gap">活跃时段<small>（zKillboard 全部记录）</small></h4>${heatChart()}`;
   return out;
 }
@@ -1411,7 +1533,7 @@ const monthList = (z) => Object.values(z?.months || {}).sort((a, b) => (a.year -
 function mountMonthly(root, z) {
   if (!z) return;
   const months = monthList(z);
-  if (months.length) drawMonths(root, months);
+  if (months.length) drawMonths(root, months, isPlace(S.entity?.kind));
   if (z.activity?.max) drawHeat(root, z.activity);
 }
 
@@ -1468,10 +1590,13 @@ function corpHistoryHtml(history) {
 
 const MEMBER_COLS = [['name', '名称'], ['kills', '击杀'], ['destroyed', '击毁价值'], ['losses', '损失'], ['lost', '损失价值'], ['eff', 'ISK 效率']];
 
+// 军团 / 联盟页的成员；舰船 / 地点统计页的人物 / 军团 / 联盟排行（e.by 切换）
 function renderMembers() {
   const e = S.entity;
-  const memberKind = e.kind === 'alliance' ? 'corporation' : 'character';
-  const rows = e.stats.members.map((m) => ({ ...m, name: m.name || partyName(m.id), eff: m.destroyed + m.lost ? m.destroyed / (m.destroyed + m.lost) : -1 }));
+  const memberKind = e.stats.parties ? e.by : e.kind === 'alliance' ? 'corporation' : 'character';
+  const list = e.stats.parties ? e.stats.parties[e.by] || [] : e.stats.members;
+  if (!list.length) { $('kbMembers').innerHTML = '<p class="text-muted kb-empty">暂无数据</p>'; return; }
+  const rows = list.map((m) => ({ ...m, name: m.name || partyName(m.id), eff: m.destroyed + m.lost ? m.destroyed / (m.destroyed + m.lost) : -1 }));
   const { key, dir } = e.sort;
   rows.sort((a, b) => {
     const x = a[key], y = b[key];
@@ -1490,6 +1615,19 @@ function renderMembers() {
     </tr>`).join('')}</tbody></table></div>`;
 }
 
+// 统计页下面击杀记录的查询条件：人物 / 军团 / 联盟按全部 / 击杀 / 损失；舰船按 ship_side（all / kills / losses）；地点不分方向
+function entityQuery(e) {
+  if (e.kind === 'ship') return { ship: e.id, ship_side: e.side };
+  if (SCOPE_ZH[e.kind]) return { [e.kind]: e.id };
+  return { [e.kind]: e.id, side: e.side };
+}
+// 列表「类型」一栏（损失 / 击杀）怎么判断；地点统计页没有这一栏
+function entityMe(e) {
+  if (e.kind === 'ship') return { loss: (k) => k.ship_type_id === e.id };
+  if (SCOPE_ZH[e.kind]) return null;
+  return { key: { character: 'character_id', corporation: 'corporation_id', alliance: 'alliance_id' }[e.kind], id: e.id };
+}
+
 // 加载更多期间重复点击会被忽略；切换全部 / 击杀 / 损失时旧请求作废
 async function loadEntityFeed(reset, fresh = false) {
   const e = S.entity;
@@ -1500,7 +1638,7 @@ async function loadEntityFeed(reset, fresh = false) {
   e.busy = true;
   const box = $('kbEntityFeed');
   if (reset) { e.feed = []; e.cursor = null; box.innerHTML = skRows(10); }
-  const q = sortParams(new URLSearchParams({ [e.kind]: e.id, side: e.side, limit: 50 }), e.fsort);
+  const q = sortParams(new URLSearchParams({ ...entityQuery(e), limit: 50 }), e.fsort);
   if (e.cursor) q.set('cursor', e.cursor);
   setMoreBusy($('kbEntityMore'), true, e.cursor);
   try {
@@ -1511,9 +1649,8 @@ async function loadEntityFeed(reset, fresh = false) {
     if (S.entity !== e || seq !== e.seq) return;
     e.feed = e.feed.concat(data.kills);
     e.cursor = data.cursor;
-    const key = { character: 'character_id', corporation: 'corporation_id', alliance: 'alliance_id' }[e.kind];
     e.notice = data.notice;
-    box.innerHTML = feedTable(e.feed, { me: { key, id: e.id }, notice: data.notice, sort: e.fsort || SORT_DEF, pick: S.pick });
+    box.innerHTML = feedTable(e.feed, { me: entityMe(e), notice: data.notice, sort: e.fsort || SORT_DEF, pick: S.pick });
     $('kbEntityMore').hidden = !e.cursor;
   } catch (error) {
     if (S.entity === e && seq === e.seq) box.innerHTML = '<p class="text-muted kb-empty">读取失败：' + app.esc(error.message) + '</p>';
@@ -1528,31 +1665,50 @@ async function loadEntityFeed(reset, fresh = false) {
 }
 
 // ---------- 搜索：人物 / 军团 / 联盟（服务端）+ 舰船 / 星系 / 星座 / 星域（本地）----------
-let searchSeq = 0;
-async function runSearch(text) {
-  const box = $('kbSuggest');
+// 两个搜索框分工：顶部的（feed = false）选中就打开统计页；「全部击杀记录」上的（feed = true）选中只加筛选。
+// 下面那个一个字就先列舰船和地点，人物 / 军团 / 联盟和顶部一样要两个字才向服务端查
+const searchSeq = { top: 0, feed: 0 };
+async function runSearch(text, feed = false) {
+  const k = feed ? 'feed' : 'top';
   const q = text.trim().toLowerCase();
-  if (q.length < 2) { ++searchSeq; renderHistory(); return; }
-  const seq = ++searchSeq;
+  if (q.length < (feed ? 1 : 2)) { ++searchSeq[k]; renderHistory(feed); return; }
+  const seq = ++searchSeq[k];
   const local = localSearch(q);
-  renderSuggest({ ...local, entities: null });
+  if (q.length < 2) { renderSuggest({ ...local, entities: [] }, feed); return; }
+  renderSuggest({ ...local, entities: null }, feed);
   let entities = [];
   try { entities = (await api('search?q=' + encodeURIComponent(q))).results; } catch { /* 服务不可用时只显示本地结果 */ }
-  if (seq !== searchSeq) return;
-  renderSuggest({ ...local, entities });
+  if (seq !== searchSeq[k]) return;
+  renderSuggest({ ...local, entities }, feed);
   // 补上人物所属军团 / 联盟（图标 + 名字提示），查到后再画一次
   const chars = entities.filter((e) => e.category === 'character').slice(0, 6).map((e) => e.id);
   if (!chars.length) return;
   const aff = await ST.affiliation(chars, { sure: true }).catch(() => null);
-  if (!aff || seq !== searchSeq) return;
+  if (!aff || seq !== searchSeq[k]) return;
   const orgs = [...aff.values()].flatMap((a) => [a.corp, a.alliance]).filter((x) => x && !app.officialName(x) && !S.names.has(x));
-  if (orgs.length) { try { const named = await app.resolveNames(orgs); for (const [k, v] of named.names) S.names.set(k, v); } catch { /* 只显示图标 */ } }
-  if (seq !== searchSeq) return;
-  renderSuggest({ ...local, entities, aff });
+  if (orgs.length) { try { const named = await app.resolveNames(orgs); for (const [k2, v] of named.names) S.names.set(k2, v); } catch { /* 只显示图标 */ } }
+  if (seq !== searchSeq[k]) return;
+  renderSuggest({ ...local, entities, aff }, feed);
 }
 
+// 点了建议项（或搜索历史）：顶部的打开统计页，下面的加进击杀记录筛选
+function pickSuggest(it) {
+  const feed = Boolean(it.closest('#kbFeedSuggest'));
+  const d = it.dataset;
+  const [kind, raw] = d.pickShip ? ['ship', d.pickShip] : (d.pickEntity || d.pickLocation).split(':');
+  const id = Number(raw);
+  $('kbSearch').value = '';
+  $('kbSuggest').hidden = true;
+  closeFeedSearch();
+  if (!feed) { navigate(`#kb/${kind}/${id}`); return; }
+  if (kind === 'ship') setFilter('ships', 'add', { id, name: d.name || typeName(id) });
+  else if (d.pickLocation) setFilter('locs', 'add', { kind, id, name: placeName(kind, id) });
+  else setFilter('ents', 'add', { kind, id, name: d.name || partyName(id) });
+}
+const placeName = (kind, id) => (kind === 'system' ? kb.systemLabel(id).name : partyName(id));
+
 // 搜索历史：点过的建议项（人物 / 军团 / 联盟 / 舰船 / 星系 / 星座 / 星域），存在本机，输入框为空时显示。
-// 顶部搜索和下方「全部击杀记录」的搜索框（只有舰船 / 地点）各记各的（feed = 下方那个）
+// 顶部搜索和下方「全部击杀记录」的搜索框各记各的（feed = 下方那个）
 const HIST_KEY = 'eve-kb-search-hist', FEED_HIST_KEY = 'eve-kb-feed-hist', HIST_MAX = 12;
 function loadHistory(feed = false) {
   try { const v = JSON.parse(localStorage.getItem(feed ? FEED_HIST_KEY : HIST_KEY) || '[]'); return Array.isArray(v) ? v : []; } catch { return []; }
@@ -1564,7 +1720,7 @@ function pushHistory(attr, value, name, feed = false) {
   if (!name) return;
   saveHistory([{ a: attr, v: value, n: name }, ...loadHistory(feed).filter((h) => !(h.a === attr && h.v === value))], feed);
 }
-// 建议框里的点击：删除 / 清空历史就地处理（返回 true），点了建议项就记进历史（随后照常由击杀页总的点击处理筛选）
+// 建议框里的点击：删除 / 清空历史就地处理（返回 true），点了建议项就记进历史（随后由击杀页总的点击处理交给 pickSuggest）
 function historyClick(e, feed, input) {
   const del = e.target.closest('[data-hist-del]');
   if (del || e.target.closest('[data-hist-clear]')) {
@@ -1574,12 +1730,12 @@ function historyClick(e, feed, input) {
     input.focus();
     return true;
   }
-  const it = e.target.closest('[data-pick-entity], [data-add-entity], [data-pick-ship], [data-pick-location]');
+  const it = e.target.closest('[data-pick-entity], [data-pick-ship], [data-pick-location]');
   if (!it) return false;
   const name = it.dataset.name || it.querySelector('span')?.firstChild?.textContent.trim();
   if (it.dataset.pickShip) pushHistory('ship', it.dataset.pickShip, name, feed);
   else if (it.dataset.pickLocation) pushHistory('loc', it.dataset.pickLocation, name, feed);
-  else if (!feed) pushHistory('entity', it.dataset.pickEntity || it.dataset.addEntity, name);
+  else pushHistory('entity', it.dataset.pickEntity, name, feed);
   return false;
 }
 function renderHistory(feed = false) {
@@ -1597,7 +1753,7 @@ function renderHistory(feed = false) {
       else tag = kind === 'region' ? '星域' : '星座';
     }
     const data = h.a === 'entity' ? `data-pick-entity="${app.esc(h.v)}"` : h.a === 'ship' ? `data-pick-ship="${app.esc(h.v)}"` : `data-pick-location="${app.esc(h.v)}"`;
-    return `<div class="kb-suggest-row"><button class="kb-suggest-item" ${data}>${icon}<span>${app.esc(h.n)}</span><small>${app.esc(tag)}</small></button>
+    return `<div class="kb-suggest-row"><button class="kb-suggest-item" ${data} data-name="${app.esc(h.n)}">${icon}<span>${app.esc(h.n)}</span><small>${app.esc(tag)}</small></button>
       <button class="kb-hist-del" data-hist-del="${i}" title="从搜索历史删除" aria-label="删除">×</button></div>`;
   };
   box.innerHTML = `<div class="kb-suggest-group kb-hist-head"><span>最近搜索</span><button data-hist-clear>清空</button></div>${list.map(row).join('')}`;
@@ -1621,23 +1777,22 @@ function renderSuggest({ entities, ships, systems, constellations, regions, aff 
   const ents = entities || [];
   const orgIcon = (k, oid) => oid ? `<img class="kb-suggest-org" src="${avatar(k, oid, 32)}" alt="" width="18" height="18" loading="lazy" title="${app.esc((k === 'alliance' ? '联盟：' : '军团：') + partyName(oid))}">` : '';
   const orgsOf = (kind, id) => { const a = kind === 'character' ? aff?.get(id) : null; return a ? orgIcon('corporation', a.corp) + orgIcon('alliance', a.alliance) : ''; };
+  // 顶部的标上「…统计」（点了打开统计页）；下面的只写种类（点了加筛选）
   const byKind = (kind) => ents.filter((e) => e.category === kind).slice(0, 6).map((e) =>
-    `<div class="kb-suggest-row"><button class="kb-suggest-item" data-pick-entity="${kind}:${e.id}"><img src="${avatar(kind, e.id, 32)}" alt="" width="22" height="22" loading="lazy"><span>${app.esc(e.name)}</span>${orgsOf(kind, e.id)}<small>${KIND_ZH[kind]}统计</small></button>
-      <button class="kb-suggest-add" data-add-entity="${kind}:${e.id}" data-name="${app.esc(e.name)}" title="加入击杀列表筛选（可以选多个）">＋ 筛选</button></div>`);
-  const ents2 = feed ? '' : entities === null ? '<div class="kb-suggest-group">人物 / 军团 / 联盟 · 搜索中…</div>' :
+    `<button class="kb-suggest-item" data-pick-entity="${kind}:${e.id}" data-name="${app.esc(e.name)}"><img src="${avatar(kind, e.id, 32)}" alt="" width="22" height="22" loading="lazy"><span>${app.esc(e.name)}</span>${orgsOf(kind, e.id)}<small>${feed ? KIND_ZH[kind] : KIND_ZH[kind] + '统计'}</small></button>`);
+  const ents2 = entities === null ? '<div class="kb-suggest-group">人物 / 军团 / 联盟 · 搜索中…</div>' :
     group('人物', byKind('character')) + group('军团', byKind('corporation')) + group('联盟', byKind('alliance'));
-  const places = group('舰船', ships.map((s) => `<button class="kb-suggest-item" data-pick-ship="${s.id}"><img src="${IMG(`types/${s.id}/icon`, 32)}" alt="" width="22" height="22" loading="lazy"><span>${app.esc(s.name)}</span><small>${feed ? '舰船' : '筛选下方击杀记录'}</small></button>`)) +
+  const places = group('舰船', ships.map((s) => `<button class="kb-suggest-item" data-pick-ship="${s.id}" data-name="${app.esc(s.name)}"><img src="${IMG(`types/${s.id}/icon`, 32)}" alt="" width="22" height="22" loading="lazy"><span>${app.esc(s.name)}</span><small>${feed ? '舰船' : '舰船统计'}</small></button>`)) +
     group('星系', systems.map((s) => { const l = kb.systemLabel(s.id); return `<button class="kb-suggest-item" data-pick-location="system:${s.id}"><i style="background:${l.color}"></i><span>${app.esc(s.name)} <b style="color:${l.color}">${l.secText}</b></span><small>${app.esc(l.region)}</small></button>`; })) +
     group('星座', constellations.map((r) => `<button class="kb-suggest-item" data-pick-location="constellation:${r.id}"><i></i><span>${app.esc(r.name)}</span></button>`)) +
     group('星域', regions.map((r) => `<button class="kb-suggest-item" data-pick-location="region:${r.id}"><i></i><span>${app.esc(r.name)}</span></button>`));
-  // 顶部搜索：人物 / 军团 / 联盟会打开统计页；舰船和地点不换页，只加到下方「全部击杀记录」的筛选里，先说清楚
-  const note = !feed && places ? '<p class="kb-suggest-note"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 5v14M5 12l7 7 7-7"/></svg>舰船、星系、星座、星域不换页，结果显示在下方「全部击杀记录」里</p>' : '';
-  const html = ents2 + note + places;
+  // 下面那个搜索框先列舰船和地点（本地，立刻有），顶部的先列人物 / 军团 / 联盟
+  const html = feed ? places + ents2 : ents2 + places;
   box.innerHTML = html || '<p class="legend-empty">没有找到匹配项</p>';
   box.hidden = false;
 }
 
-// ---------- 路由：#kb、#kb/character/ID、#kb/corporation/ID、#kb/alliance/ID、#kb/br、#kb/rank、#kb/battles ----------
+// ---------- 路由：#kb、#kb/character/ID、#kb/corporation/ID、#kb/alliance/ID、#kb/ship/ID、#kb/system/ID、#kb/constellation/ID、#kb/region/ID、#kb/br、#kb/rank、#kb/battles ----------
 function navigate(hash) {
   if (location.hash !== hash) history.pushState(null, '', hash);
   route();
@@ -1648,14 +1803,14 @@ function route() {
   routed = true;
   S.pick = null;   // 换页面就退出多选
   noteTrail();
-  const m = /^#kb\/(character|corporation|alliance)\/(\d+)/.exec(location.hash);
+  const m = PAGE_RE.exec(location.hash);
   $('kbSuggest').hidden = true;
   document.querySelector('#kbView .kb-scroll')?.scrollTo({ top: 0 });
   if (location.hash.startsWith('#kb/br')) { S.entity = null; renderBr(location.hash); }
   else if (location.hash.startsWith('#kb/local')) { S.entity = null; renderLocalScan(); }
   else if (location.hash.startsWith('#kb/rank')) renderRank(location.hash);
   else if (location.hash.startsWith('#kb/battles')) renderBattleHistory();
-  else if (m) renderEntity(m[1], Number(m[2]));
+  else if (m) (SCOPE_ZH[m[1]] ? renderScope : renderEntity)(m[1], Number(m[2]));
   else {
     renderHome();
     // 击杀分享图片的二维码：#kb/kill/<id> 打开这条击杀，地址换回击杀记录首页
@@ -1717,7 +1872,7 @@ export async function prefetchKbHome() {
 export async function showKbPage(restored = false) {
   if (!started) {
     started = true;
-    const entity = /^#kb\/(character|corporation|alliance)\//.exec(location.hash);
+    const entity = PAGE_RE.exec(location.hash);
     if (!$('kbMain').children.length) $('kbMain').innerHTML = entity ? entitySkeleton(entity[1]) : homeSkeleton();
   }
   await ensureReady();
@@ -1765,20 +1920,21 @@ export function initKbPage(context) {
 
   $('kbView').addEventListener('click', (e) => {
     if (pickClick(e)) return;
-    const addEnt = e.target.closest('[data-add-entity]');
-    if (addEnt) {
-      const [kind, id] = addEnt.dataset.addEntity.split(':');
-      input.value = '';
-      $('kbSuggest').hidden = true;
-      setFilter('ents', 'add', { kind, id: Number(id), name: addEnt.dataset.name });
-      return;
-    }
-    const entity = e.target.closest('[data-entity], [data-pick-entity]');
+    const sug = e.target.closest('#kbSuggest .kb-suggest-item, #kbFeedSuggest .kb-suggest-item');
+    if (sug) { e.preventDefault(); pickSuggest(sug); return; }
+    const entity = e.target.closest('[data-entity]');
     if (entity) {
       e.preventDefault();
-      const [kind, id] = (entity.dataset.entity || entity.dataset.pickEntity).split(':');
+      const [kind, id] = entity.dataset.entity.split(':');
       input.value = '';
       navigate(`#kb/${kind}/${id}`);
+      return;
+    }
+    const by = e.target.closest('[data-party-by]');
+    if (by && S.entity?.stats?.parties) {
+      S.entity.by = by.dataset.partyBy;
+      by.parentElement.querySelectorAll('button').forEach((b) => b.classList.toggle('active', b === by));
+      renderMembers();
       return;
     }
     if (e.target.closest('[data-entity-share]')) { shareEntity(); return; }
@@ -1820,28 +1976,13 @@ export function initKbPage(context) {
     const battleMap = e.target.closest('[data-battle-map]');
     if (battleMap) { app.openMapSystem(Number(battleMap.dataset.battleMap)); return; }
     if (e.target.closest('[data-battle-push]')) { app.openPush(); return; }
-    const loc = e.target.closest('[data-location], [data-pick-location]');
+    // 列表里的星系 / 星域名：击杀记录首页只看这一个地点（setFilter 的 set）
+    const loc = e.target.closest('[data-location]');
     if (loc) {
       e.preventDefault();
-      const [kind, id] = (loc.dataset.location || loc.dataset.pickLocation).split(':');
-      const name = kind === 'system' ? kb.systemLabel(Number(id)).name : partyName(Number(id));
-      const fromTop = Boolean(loc.closest('#kbSuggest'));
-      input.value = '';
-      $('kbSuggest').hidden = true;
+      const [kind, id] = loc.dataset.location.split(':');
       closeFeedSearch();
-      setFilter('locs', loc.dataset.pickLocation ? 'add' : 'set', { kind, id: Number(id), name });
-      if (fromTop) revealFeed();
-      return;
-    }
-    const ship = e.target.closest('[data-pick-ship]');
-    if (ship) {
-      const id = Number(ship.dataset.pickShip);
-      const fromTop = Boolean(ship.closest('#kbSuggest'));
-      input.value = '';
-      $('kbSuggest').hidden = true;
-      closeFeedSearch();
-      setFilter('ships', 'add', { id, name: app.shipTypes().find((s) => s.id === id)?.name || typeName(id) });
-      if (fromTop) revealFeed();
+      setFilter('locs', 'set', { kind, id: Number(id), name: placeName(kind, Number(id)) });
       return;
     }
     const gd = e.target.closest('[data-gank-days]');

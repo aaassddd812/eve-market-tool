@@ -86,15 +86,16 @@ async function loadSystems() {
   if (!mapData) {
     mapData = fetch(SERVER.mapData).then((r) => r.json()).then((d) => {
       const regions = new Map(d.regions.map(([id, name]) => [id, name]));
-      const systems = new Map(d.systems.map((s) => [s[0], { sec: s[5], region: regions.get(s[6]) || '', nbr: [] }]));
+      const systems = new Map(d.systems.map((s) => [s[0], { sec: s[5], region: regions.get(s[6]) || '', regionId: s[6], constId: s[7], nbr: [] }]));
       // 星门连接（gates 为 systems 数组下标对），供战场统计选择邻近星系
       for (const [a, b] of d.gates || []) {
         const sa = d.systems[a]?.[0], sb = d.systems[b]?.[0];
         if (sa && sb) { systems.get(sa).nbr.push(sb); systems.get(sb).nbr.push(sa); }
       }
       const factions = new Map(Object.entries(d.factions).map(([id, f]) => [Number(id), f.name]));
-      return { systems, factions };
-    }).catch(() => ({ systems: new Map(), factions: new Map() }));
+      const consts = new Map((d.constellations || []).map(([id, , region]) => [id, region]));   // 星座 → 星域
+      return { systems, factions, consts };
+    }).catch(() => ({ systems: new Map(), factions: new Map(), consts: new Map() }));
   }
   return mapData;
 }
@@ -103,6 +104,7 @@ const names = new Map();       // 玩家角色/军团/联盟（原名）
 const typeNames = new Map();
 let systemTable = new Map();
 let factionTable = new Map();   // NPC 阵营中文名（攻击者可能是阵营 NPC）
+let constTable = new Map();     // 星座 → 星域
 
 // 为击杀列表准备名称：官方中文（NPC、星系、物品）+ 玩家原名
 export async function prepareKills(kills, { attackers = 'final' } = {}) {
@@ -162,6 +164,20 @@ export async function ensureSystems() {
   const loaded = await loadSystems();
   systemTable = loaded.systems;
   factionTable = loaded.factions;
+  constTable = loaded.consts;
+}
+
+// 击杀记录页的地点统计页：星系所属星座 / 星域，星座所属星域与星系数，星域的星座数与星系数
+export function placeInfo(kind, id) {
+  if (kind === 'system') { const s = systemTable.get(id); return { constellation: s?.constId || null, region: s?.regionId || null }; }
+  let systems = 0, consts = 0;
+  if (kind === 'constellation') {
+    for (const s of systemTable.values()) if (s.constId === id) systems++;
+    return { region: constTable.get(id) || null, systems };
+  }
+  for (const s of systemTable.values()) if (s.regionId === id) systems++;
+  for (const r of constTable.values()) if (r === id) consts++;
+  return { constellations: consts, systems };
 }
 
 // 星门跳数 ≤ maxJumps 的邻近星系（不含自身），按跳数排序：[{ id, jumps }]

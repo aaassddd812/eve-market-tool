@@ -1547,6 +1547,7 @@ class CnWorkers(Workers):
 SUMMARY_COLS = _ByMode("id, time, system_id, region_id, ship_type, value, attackers, solo, npc, v_char, v_corp, v_alliance, f_char, f_corp, f_alliance, f_ship",
                        "id, time, system_id, region_id, ship_type, COALESCE(value_sell, value), attackers, solo, npc, v_char, v_corp, v_alliance, f_char, f_corp, f_alliance, f_ship")
 ENTITY_COL = {"character": ("v_char", "char"), "corporation": ("v_corp", "corp"), "alliance": ("v_alliance", "alliance")}
+SCOPE_KINDS = ("ship", "system", "constellation", "region")   # 舰船 / 地点统计页（Api.scope）
 
 
 # 疑似强爆（高安自杀式攻击）：受害者被玩家击毁，且某个攻击者在同一星系、前后 10 分钟内被 NPC（统合部 CONCORD）击毁。
@@ -1579,6 +1580,8 @@ def zkill_path(q, side, ship_side="losses"):
     # zKillboard 的 kills/ losses/ 前缀对路径里全部实体（含 shipTypeID）一起生效；
     # 舰船要按方向筛（本地 ship 是受害者舰船 / ship_side=kills 是攻击者舰船），人物又要另一个方向时表达不了，只查本地
     if q.get("ship"):
+        if ship_side == "all":   # 不加 kills/ losses 前缀就是两个方向都要；再带人物筛选时方向对不上，只查本地
+            return None if entity else mods
         if entity and side in ("kills", "losses") and side != ship_side:
             return None
         if entity and side not in ("kills", "losses"):
@@ -2284,9 +2287,11 @@ class Api:
         where, args = [], []
         marks = lambda n: ",".join("?" * n)
         ships = id_list(q, "ship")
-        # 舰船筛选的方向：losses（默认）= 这型船被击毁；kills = 有人开这型船参与了击杀（玩家攻击者）
-        ship_side = "kills" if q.get("ship_side") == "kills" else "losses"
-        if ships and ship_side == "kills":
+        # 舰船筛选的方向：losses（默认）= 这型船被击毁；kills = 有人开这型船参与了击杀（玩家攻击者）；all = 两种都算（舰船统计页）
+        ship_side = q.get("ship_side") if q.get("ship_side") in ("kills", "all") else "losses"
+        if ships and ship_side == "all":
+            where.append(f"(ship_type IN ({marks(len(ships))}) OR id IN (SELECT km FROM attackers WHERE ship IN ({marks(len(ships))})))"); args += ships + ships
+        elif ships and ship_side == "kills":
             where.append(f"id IN (SELECT km FROM attackers WHERE ship IN ({marks(len(ships))}))"); args += ships
         elif ships:
             where.append(f"ship_type IN ({marks(len(ships))})"); args += ships
@@ -2767,6 +2772,9 @@ class Api:
 
     # GET /entity/<kind>/<id>
     def entity(self, kind, eid, q):
+        if kind in SCOPE_KINDS:
+            days = min(float(q.get("days", 30)), 60)
+            return self.cached(("entity", kind, eid, days), lambda: self.scope(kind, eid, days))
         if kind not in ENTITY_COL:
             raise KeyError(kind)
         days = min(float(q.get("days", 30)), 60)
@@ -2825,6 +2833,77 @@ class Api:
             result["name"] = self.names_for([eid]).get(eid)
             return result
         return self.cached(("entity", kind, eid, days), run)
+
+    # 舰船 / 星系 / 星座 / 星域的统计页（击杀记录页顶部搜索打开）。
+    # 舰船：击杀 = 有玩家开这型船参与的击杀，损失 = 这型船被击毁；地点：发生在这里的击杀，不分击杀 / 损失
+    def scope(self, kind, eid, days):
+        since = int(time.time() - days * 86400)
+        c = self.store.conn()
+        one = lambda sql, args: c.execute(sql, args).fetchone()
+        rows = lambda sql, args: c.execute(sql, args).fetchall()
+        result = {"kind": kind, "id": eid, "days": days}
+        if kind == "ship":
+            kin = "id IN (SELECT km FROM attackers WHERE ship=? AND time >= ? AND char IS NOT NULL)"
+            kill_w, kill_a = f"time >= ? AND {kin}", [since, eid, since]
+            vic_w, vic_a = "ship_type=? AND time >= ?", [eid, since]
+            att_w, att_a = "a.ship=? AND a.time >= ?", [eid, since]
+            kills, destroyed, solo = one(f"SELECT COUNT(*), COALESCE(SUM({V}),0), COALESCE(SUM(solo),0) FROM killmails WHERE {kill_w}", kill_a)
+            losses, lost = one(f"SELECT COUNT(*), COALESCE(SUM({V}),0) FROM killmails WHERE {vic_w}", vic_a)
+            final = one(f"SELECT COUNT(*) FROM killmails WHERE f_ship=? AND {kill_w}", [eid] + kill_a)[0]
+            result.update(kills=kills, losses=losses, destroyed=round(destroyed, 2), lost=round(lost, 2), solo_kills=solo, final_blows=final)
+            # 它击毁的舰船；击毁它的舰船（玩家攻击者开的船）
+            result["ships_killed"] = [{"ship_type_id": s, "count": n} for s, n in rows(
+                f"SELECT ship_type, COUNT(*) n FROM killmails WHERE {kill_w} GROUP BY ship_type ORDER BY n DESC LIMIT 8", kill_a)]
+            result["ships_killers"] = [{"ship_type_id": s, "count": n} for s, n in rows(
+                f"SELECT ship, COUNT(DISTINCT km) n FROM attackers WHERE km IN (SELECT id FROM killmails WHERE {vic_w}) AND char IS NOT NULL AND ship IS NOT NULL GROUP BY ship ORDER BY n DESC LIMIT 8", vic_a)]
+            both, both_a = f"time >= ? AND (ship_type=? OR {kin})", [since, eid, eid, since]
+            result["regions"] = [{"region_id": r, "count": n} for r, n in rows(
+                f"SELECT region_id, COUNT(*) n FROM killmails WHERE {both} GROUP BY region_id ORDER BY n DESC LIMIT 8", both_a)]
+            result["systems"] = [{"system_id": r, "count": n} for r, n in rows(
+                f"SELECT system_id, COUNT(*) n FROM killmails WHERE {both} GROUP BY system_id ORDER BY n DESC LIMIT 8", both_a)]
+        else:
+            if kind == "region":
+                place, place_a = "region_id=?", [eid]
+            else:
+                systems = [eid] if kind == "system" else (self.constellation_systems(eid) or [0])
+                place, place_a = f"system_id IN ({','.join('?' * len(systems))})", systems
+            vic_w, vic_a = f"time >= ? AND {place}", [since] + place_a
+            att_w, att_a = f"a.km IN (SELECT id FROM killmails WHERE {vic_w})", vic_a
+            kills, destroyed, solo, npc = one(f"SELECT COUNT(*), COALESCE(SUM({V}),0), COALESCE(SUM(solo),0), COALESCE(SUM(npc),0) FROM killmails WHERE {vic_w}", vic_a)
+            pilots = one(f"SELECT COUNT(DISTINCT a.char) FROM attackers a WHERE {att_w} AND a.char IS NOT NULL", att_a)[0]
+            result.update(kills=kills, destroyed=round(destroyed, 2), solo_kills=solo, npc_kills=npc, pilots=pilots)
+            # 攻击方常用舰船；被击毁的舰船
+            result["ships_used"] = [{"ship_type_id": s, "count": n} for s, n in rows(
+                f"SELECT a.ship, COUNT(DISTINCT a.km) n FROM attackers a WHERE {att_w} AND a.char IS NOT NULL AND a.ship IS NOT NULL GROUP BY a.ship ORDER BY n DESC LIMIT 8", att_a)]
+            result["ships_lost"] = [{"ship_type_id": s, "count": n} for s, n in rows(
+                f"SELECT ship_type, COUNT(*) n FROM killmails WHERE {vic_w} GROUP BY ship_type ORDER BY n DESC LIMIT 8", vic_a)]
+            if kind != "system":
+                result["systems"] = [{"system_id": r, "count": n} for r, n in rows(
+                    f"SELECT system_id, COUNT(*) n FROM killmails WHERE {vic_w} GROUP BY system_id ORDER BY n DESC LIMIT 8", vic_a)]
+        # 人物 / 军团 / 联盟排行：击杀按攻击者（舰船页只算开这型船的），损失按受害者；击毁价值、损失价值各取前 15 名合在一起
+        parties, ids = {}, []
+        for pk, (vcol, acol) in ENTITY_COL.items():
+            stats = {}
+            for pid, n, v in rows(f"""SELECT eid, COUNT(*), SUM(value) FROM (
+                      SELECT DISTINCT a.km, a.{acol} AS eid, {KV} AS value FROM attackers a JOIN killmails k ON k.id = a.km
+                      WHERE {att_w} AND a.char IS NOT NULL AND a.{acol} IS NOT NULL)
+                    GROUP BY eid""", att_a):
+                stats[pid] = {"id": pid, "kills": n, "destroyed": round(v or 0, 2), "losses": 0, "lost": 0.0}
+            for pid, n, v in rows(f"SELECT {vcol}, COUNT(*), SUM({V}) FROM killmails WHERE {vic_w} AND {vcol} IS NOT NULL GROUP BY {vcol}", vic_a):
+                s = stats.setdefault(pid, {"id": pid, "kills": 0, "destroyed": 0.0, "losses": 0, "lost": 0.0})
+                s["losses"], s["lost"] = n, round(v or 0, 2)
+            keep = {s["id"] for key in ("destroyed", "lost") for s in sorted(stats.values(), key=lambda s: s[key], reverse=True)[:15] if s[key] > 0}
+            parties[pk] = sorted((stats[i] for i in keep), key=lambda s: s["destroyed"], reverse=True)
+            ids += list(keep)
+        names = self.names_for(ids)
+        for lst in parties.values():
+            for s in lst:
+                s["name"] = names.get(s["id"])
+        result["parties"] = parties
+        # 最贵的损失（舰船：这型船被击毁；地点：在这里被击毁）
+        result["top_losses"] = [row_summary(r) for r in c.execute(f"SELECT {SUMMARY_COLS} FROM killmails WHERE {vic_w} ORDER BY {V} DESC LIMIT 6", vic_a)]
+        result["names"] = self.with_names(result["top_losses"])
+        return result
 
     # GET /api/v1/pilots?ids=1,2,3：本地频道名单分析，每名角色近 30 天的击杀 / 损失、单挑、平均同伙人数、开过的船、常去星系与最近一次击杀
     def pilots(self, q):

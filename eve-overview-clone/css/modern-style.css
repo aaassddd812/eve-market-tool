@@ -2434,14 +2434,10 @@ td.loc {
 }
 .kb-suggest-group { padding: 8px 8px 4px; font-size: 0.6875rem; color: var(--text-muted); }
 /* 顶部搜索里舰船 / 地点的说明：不换页，结果在下方击杀记录 */
-.kb-suggest-note { display: flex; align-items: center; gap: 6px; margin: 6px 2px 2px; padding: 6px 10px; border-radius: var(--radius-sm); background: var(--accent-soft); color: var(--accent-primary); font-size: 0.75rem; }
-.kb-suggest-note svg { width: 14px; height: 14px; flex-shrink: 0; }
 /* 击杀记录自己的搜索框（舰船 / 星系 / 星座 / 星域） */
 .kb-feed-search { position: relative; flex: 0 1 240px; min-width: 180px; height: 32px; background: var(--bg-secondary); }
 .kb-feed-search input { font-size: 0.8125rem; }
 .kb-feed-search .kb-suggest { min-width: 280px; }
-.kb-feed-panel.kb-flash { animation: kbFlash 1.4s ease-out; }
-@keyframes kbFlash { 0%, 30% { box-shadow: 0 0 0 2px var(--accent-primary); } 100% { box-shadow: 0 0 0 2px transparent; } }
 /* 舰船筛选方向：被击毁 / 参与击杀 */
 .kb-seg { display: inline-flex; align-items: center; height: 28px; padding: 2px; border-radius: 999px; background: var(--bg-tertiary); }
 .kb-seg button { height: 24px; padding: 0 10px; border-radius: 999px; font-size: 0.75rem; color: var(--text-secondary); }
@@ -2456,8 +2452,6 @@ td.loc {
 .kb-suggest-item img.kb-suggest-org { border-radius: 3px; margin-left: -4px; }
 .kb-suggest-row { display: flex; align-items: center; gap: 4px; }
 .kb-suggest-row .kb-suggest-item { flex: 1; min-width: 0; }
-.kb-suggest-add { flex: none; padding: 4px 8px; border-radius: var(--radius-sm); font-size: 0.75rem; color: var(--accent-primary); background: var(--accent-soft); white-space: nowrap; }
-.kb-suggest-add:hover { background: var(--accent-primary); color: #fff; }
 .kb-hist-head { display: flex; align-items: center; justify-content: space-between; }
 .kb-hist-head button { font-size: 0.6875rem; color: var(--text-muted); padding: 2px 6px; border-radius: var(--radius-sm); }
 .kb-hist-head button:hover { color: var(--accent-primary); background: var(--bg-hover); }
@@ -2562,6 +2556,11 @@ td.loc {
 /* 人物 / 军团 / 联盟 */
 .kb-entity-head { display: flex; align-items: center; gap: 16px; margin-bottom: var(--spacing-lg); padding: 18px 20px; border: 1px solid var(--border-primary); border-radius: var(--radius-xl); background: var(--bg-secondary); box-shadow: var(--shadow-sm); }
 .kb-entity-head > img { border-radius: 12px; background: #0d1219; flex-shrink: 0; }
+/* 星系 / 星座 / 星域统计页头部：没有图片，星系显示安全等级，星座 / 星域显示图标 */
+.kb-scope-icon { width: 72px; height: 72px; flex-shrink: 0; display: grid; place-items: center; border-radius: 12px; background: var(--bg-tertiary); color: var(--text-secondary); }
+.kb-scope-icon svg { width: 34px; height: 34px; }
+.kb-scope-sec { font-size: 1.5rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+.kb-party-by { margin-bottom: 10px; }
 .kb-entity-head > div { flex: 1; min-width: 0; }
 .kb-entity-kind { font-size: 0.75rem; color: var(--text-muted); }
 .kb-entity-head h2 { font-size: 1.5rem; font-weight: 700; line-height: 1.25; }

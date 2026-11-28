@@ -1465,7 +1465,7 @@ function openKbPage(restored = false) {
 
 let kbPageLoading = null;
 function loadKbPageModule() {
-  if (!kbPageLoading) kbPageLoading = import('./kb-page.js?v=v122').then((m) => {
+  if (!kbPageLoading) kbPageLoading = import('./kb-page.js?v=v123').then((m) => {
     m.initKbPage({
       esiUrl, esc, formatISK, formatNumber, officialName, loadNpcNames, resolveNames, resolveTypeNames,
       fetchESI, debounce, showToast, copyText, loadKillboard, openMapSystem,
@@ -1513,7 +1513,7 @@ async function openKbPageImpl(restored) {
 let killboardModule = null;
 let killboardLoading = null;
 function loadKillboard() {
-  if (!killboardLoading) killboardLoading = import('./killboard.js?v=v62').then((m) => {
+  if (!killboardLoading) killboardLoading = import('./killboard.js?v=v63').then((m) => {
     m.initKillboard({
       esc, formatISK, formatNumber, loadNpcNames, officialName, resolveNames, resolveTypeNames, getMarketPriceMap, openKillFit, valuation, showToast, copyText,
       game: gameActions,
@@ -6175,7 +6175,7 @@ function walletChartHtml(journal) {
   </div>`;
 }
 let kbChartsLoading = null;
-const loadKbCharts = () => (kbChartsLoading ||= import('./kb-charts.js?v=v3').catch((e) => { kbChartsLoading = null; throw e; }));
+const loadKbCharts = () => (kbChartsLoading ||= import('./kb-charts.js?v=v4').catch((e) => { kbChartsLoading = null; throw e; }));
 async function bindWalletChart(box) {
   const plot = box.querySelector('[data-wallet-plot]');
   if (!plot || walletDays.length < 2) return;

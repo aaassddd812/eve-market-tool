@@ -126,12 +126,15 @@ const EN_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep'
 const monthLabel = (m) => (window.I18N?.lang === 'en' ? EN_MONTHS[m.month - 1] : m.month + ' 月');
 let monthMode = (() => { try { return localStorage.getItem(MONTH_KEY) === 'isk' ? 'isk' : 'ships'; } catch { return 'ships'; } })();
 
-export function monthsChart(months) {
+// place：星系 / 星座 / 星域的统计页，zKillboard 只有在这里被击毁的数量，没有损失一说，只画一种柱子
+export function monthsChart(months, place = false) {
   const sum = (k) => months.reduce((s, m) => s + (m[k] || 0), 0);
   const kd = sum('iskDestroyed'), kl = sum('iskLost');
+  const legend = place ? `<span class="k"><i></i>击毁 <b>${app.formatNumber(sum('shipsDestroyed'))}</b> 艘</span>`
+    : `<span class="k"><i></i>击杀 <b>${app.formatNumber(sum('shipsDestroyed'))}</b> 艘</span><span class="l"><i></i>损失 <b>${app.formatNumber(sum('shipsLost'))}</b> 艘</span>${kd + kl ? `<span>ISK 效率 <b>${(kd / (kd + kl) * 100).toFixed(1)}%</b></span>` : ''}`;
   return `<div class="kb-chart kb-months-chart" data-kb-chart="months">
     <div class="kb-br-chart-head">
-      <div class="kb-br-legend"><span class="k"><i></i>击杀 <b>${app.formatNumber(sum('shipsDestroyed'))}</b> 艘</span><span class="l"><i></i>损失 <b>${app.formatNumber(sum('shipsLost'))}</b> 艘</span>${kd + kl ? `<span>ISK 效率 <b>${(kd / (kd + kl) * 100).toFixed(1)}%</b></span>` : ''}</div>
+      <div class="kb-br-legend">${legend}</div>
       <div class="segmented" role="group" aria-label="纵轴">
         <button type="button" data-kb-month-mode="ships" class="${monthMode === 'ships' ? 'active' : ''}">舰船数</button>
         <button type="button" data-kb-month-mode="isk" class="${monthMode === 'isk' ? 'active' : ''}">ISK</button>
@@ -141,7 +144,7 @@ export function monthsChart(months) {
   </div>`;
 }
 
-export function drawMonths(root, months) {
+export function drawMonths(root, months, place = false) {
   const box = root?.querySelector('[data-kb-chart="months"]');
   if (!box) return;
   const plot = box.querySelector('.kb-br-plot');
@@ -171,7 +174,7 @@ export function drawMonths(root, months) {
     for (let v = 0; v <= y.max + 1e-6; v += y.step) g += `<line class="grid${v ? '' : ' base'}" x1="${L}" x2="${L + iw}" y1="${yv(v)}" y2="${yv(v)}"/><text class="ax" x="${L - 8}" y="${yv(v) + 4}" text-anchor="end">${v ? fmt(v) : '0'}</text>`;
     months.forEach((m, i) => {
       const k = m[kk] || 0, l = m[lk] || 0;
-      if (k) g += `<rect class="bar k" x="${(cx(i) - bw - gap / 2).toFixed(1)}" y="${yv(k).toFixed(1)}" width="${bw.toFixed(1)}" height="${(T + ih - yv(k)).toFixed(1)}" rx="2"/>`;
+      if (k) g += `<rect class="bar k" x="${(place ? cx(i) - bw / 2 : cx(i) - bw - gap / 2).toFixed(1)}" y="${yv(k).toFixed(1)}" width="${bw.toFixed(1)}" height="${(T + ih - yv(k)).toFixed(1)}" rx="2"/>`;
       if (l) g += `<rect class="bar l" x="${(cx(i) + gap / 2).toFixed(1)}" y="${yv(l).toFixed(1)}" width="${bw.toFixed(1)}" height="${(T + ih - yv(l)).toFixed(1)}" rx="2"/>`;
       if (slot >= 26 || i % 2 === (n - 1) % 2) g += `<text class="ax" x="${cx(i)}" y="${H - 8}" text-anchor="middle">${monthLabel(m)}</text>`;
       if (m.month === 1 && i) g += `<line class="grid year" x1="${L + i * slot}" x2="${L + i * slot}" y1="${T}" y2="${T + ih}"/><text class="ax yr" x="${L + i * slot + 4}" y="${T + 10}">${m.year}</text>`;
@@ -182,6 +185,8 @@ export function drawMonths(root, months) {
       const m = months[i];
       if (!m) return null;
       const kd = m.iskDestroyed || 0, kl = m.iskLost || 0;
+      if (place) return { x: cx(i) + slot / 2 - 6, mark: { x: L + i * slot + 1, y: T, w: slot - 2, h: ih },
+        html: `<b>${m.year} 年 ${m.month} 月</b><span class="k">击毁 ${app.formatNumber(m.shipsDestroyed || 0)} 艘 · ${app.formatISK(kd)} ISK</span>` };
       return { x: cx(i) + slot / 2 - 6, mark: { x: L + i * slot + 1, y: T, w: slot - 2, h: ih },
         html: `<b>${m.year} 年 ${m.month} 月</b><span class="k">击杀 ${app.formatNumber(m.shipsDestroyed || 0)} 艘 · ${app.formatISK(kd)} ISK</span><span class="l">损失 ${app.formatNumber(m.shipsLost || 0)} 艘 · ${app.formatISK(kl)} ISK</span>${kd + kl ? `<small>ISK 效率 ${(kd / (kd + kl) * 100).toFixed(1)}%</small>` : ''}` };
     });
