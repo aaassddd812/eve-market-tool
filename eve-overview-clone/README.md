@@ -72,7 +72,8 @@ eve-overview-clone/
 ├── js/kb-charts.js      # 击杀记录页统计图表（每小时损失、月度统计、活跃时段，SVG）
 ├── js/fitting.js        # 模拟装配页面（按需加载）
 ├── js/fit-engine.js     # 模拟装配属性计算引擎（dogma）
-├── js/echoes.js         # 手游分区（EVE Echoes / 无烬星河）资料库，装配页在 js/echoes-fit.js，计算引擎 js/echoes-engine.js（都按需加载）
+├── js/game.js           # 端游 / 手游模式（右上角服务器切换里选手游，整站换成手游数据）
+├── js/fit-echoes.js     # 手游装配适配层：装配页在手游模式下用它代替 fit-engine.js，计算引擎 js/echoes-engine.js（都按需加载）
 ├── js/pi-planner.js     # 行星工业规划（按需加载）
 ├── js/industry.js       # 制造：计算器 / 利润排行 / 制造地点 / 我的工业（按需加载）
 ├── js/ind-plan.js       # 制造规划 / 库存可造、解码器对比、发明次数、ME 影响、研究与拷贝
@@ -1094,15 +1095,16 @@ python3 build_whsites.py <SDE 解压目录> [Wiki 缓存文件]        # 输出 
 - **实体页**：人物 / 军团 / 联盟都显示 zKillboard 生涯数据、最近 12 个月击杀 / 损失柱状图与按星期 × UTC 小时的活跃热力图，并链接 zKillboard、EVEWho、dotlan。
 - **其他**：市场详情加「卖单 / 收单前 5% 均价」与「30 天中位价」；星图新增「行星资源」图层（按 P0 资源或行星类型统计每个星系的可用行星），星系详情加 dotlan / zKillboard 链接，跳桥模式也能加途经点；倒卖排行可排除物品（可恢复）、最多加 3 个自定义 NPC 市场（任选星域，可限定星系，浏览器直接读该星域挂单）；个人中心新增「游戏邮件」（只读，需额外权限 `esi-mail.read_mail.v1`，在「额外权限」里勾选并在 CCP 开发者应用里启用该权限）。
 
-## 手游（v809）
+## 手游模式（v810）
 
-顶部导航「手游」（`#echoes`，`js/echoes.js`）：EVE 手游的资料库和装配，国际服 EVE Echoes、国服无烬星河可切换。国服暂时用国际服数据，只换成国服的叫法（页面标「按国际服数据」）；市场价格、制造、行星还没有。
+手游不是单独的页面：右上角服务器切换里，端游（宁静 / 晨曦 / 曙光）下面是手游（国际服 EVE Echoes、国服无烬星河），选了手游**整个网站换成手游模式**（`js/game.js`，本机 `eve-game` = `echoes`、`eve-echoes-server` = `intl` / `cn`，切换后刷新页面；端游的服务器 `eve-server` 不动，切回去还是原来那个服）。国服暂时用国际服数据，只换成国服的叫法；市场价格、制造、行星还没有。
 
+- **哪些页面留下**：只有「市场」和「装配」，其余菜单、顶栏的购物车 / 预警 / 下载 / API 都藏起来（`hidePcOnly`；手机底栏是 市场 / 装配 / 全部）。`index-v2.html` 开头按 `eve-game` 给 `<html>` 加 `data-game="echoes"`，样式按它藏掉价格卡片、挂单、走势这类端游才有的东西
+- **市场页 = 手游资料库**：目录换成手游的市场分类（另加「技能」），搜索中英文和另一个服的叫法都能搜；物品详情下面直接放装配页同一套物品资料（属性、舰船加成、技能需求、说明；`fitting.js` 的 `typeDetail(id, { inline: true })`），舰船可「在装配页查看」。收藏、最近浏览另存（`eve-echoes-favorites` 等）
+- **装配页**：同一个页面，`fitting.js` 读数据时换成 `js/fit-echoes.js`（对外和 `fit-engine.js` 一样），里面是手游数据和 `js/echoes-engine.js`。槽位是 高 / 中 / 低 / 战斗改装件 / 工程改装件，无人机一架占一格；没有弹药、植入体、突变、ESI、EFT、价格，只有列表视图（手游物品没有图标）。装配、草稿、设置、自定义技能另存（`eve-echoes-fits-v1` 等），分享链接还是 `#fit=…`
+- **链接自动切换**：手游物品 ID 是 11 位数（100 亿以上），`#type=` / `#fit=` 链接里的物品属于另一个游戏时自动切过去再打开
 - **数据**：来自开源装配工具 [SWEET](https://github.com/sweet-org/sweet)（MIT 许可）发布的游戏数据库 `https://sweet.meise.blue/game_data/echoes_db.tbz`（SQLite，版本号看 `https://sweet.meise.blue/manup.json` 的 `echoes_version`）。下载解压后运行
   `python3 server/build_echoes.py echoes.db --out . --version <echoes_version>`，生成 `echoes-data.json`（物品、属性、加成规则）和 `echoes-desc.json`（物品说明，打开详情时才加载）；纳米核心数据 `echoes-nano.json` 装配页还没用到，不放进网站。库里每个名字有英文、国际服中文、国服中文三种，按界面语言和所选服务器显示
-- **资料库**：按游戏里的市场分类浏览舰船、装备、改装件、无人机、植入体等，另有技能树；搜索中英文都可以。物品详情有三种名字（点击复制）、说明、槽位、舰船加成（每升一级 / 特有）、技能要求、属性（按基本、装配、武器、防御、电容、锁定、导航等分组）和对应的蓝图 / 产品
-- **装配**（`#echoes/fit`，`js/echoes-fit.js`）：选船后点装备装进空槽；先点某个空槽时左侧只列能装进这个槽的装备。装不上的标红并写明原因（槽位类型、能量栅格、无人机带宽等）。每件装备可切换关闭 / 开启 / 超载，技能可选全 5 / 4 / 3 / 0 级。
-  算出每秒伤害与齐射（炮台 / 导弹 / 无人机分开）、各伤害类型抗性与有效 HP、能量栅格、电容稳定或耗尽时间、维修量、速度与跃迁、扫描分辨率与锁定上限、采矿量。装配可起名保存在本机（`eve-echoes-fits`，最多 100 套），也能复制分享链接（`#echoes/fit/<code>`）
 - **计算引擎**（`js/echoes-engine.js`）：照 SWEET 的计算代码逐条移植（加成按 changeRange 匹配装备代码、叠加惩罚、技能每级加成等），SWEET 本身的特殊处理原样保留（代码里注明「SWEET 原样」）。没有弹药数据，炮台伤害按炮本身算，和 SWEET 一样
 
 ## 公告与侧栏宽度（v775）

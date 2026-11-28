@@ -8,7 +8,7 @@ import { initAlertCenter, openAlertCenter, setTabState } from './alert-center.js
 import * as AH from './alert-host.js?v=v8';
 import * as AP from './alert-push.js?v=v15';
 import * as BN from './back-nav.js?v=v1';
-import { initMobileNav, syncMobileNav } from './mobile-nav.js?v=v7';
+import { initMobileNav, syncMobileNav } from './mobile-nav.js?v=v8';
 import { initMobileProfile, profileEntered } from './mobile-profile.js?v=v1';
 import * as ST from './standings.js?v=v6';
 import * as FF from './float-feed.js?v=v11';
@@ -17,6 +17,7 @@ import { serverExtra, cnTypeImage } from './server-extra.js?v=3';
 import { initItemPop, openItemPop } from './item-pop.js?v=6';
 import * as SR from './side-resize.js?v=v1';
 import * as SND from './alert-sound.js?v=v1';
+import { ECHOES, ECHOES_SERVER, ECHOES_SERVERS, ECHOES_VIEWS, isEchoesId, switchGame } from './game.js?v=1';
 
 // ===== 配置与常量 =====
 const IMAGE_BASE = 'https://images.evetech.net/types';
@@ -46,6 +47,8 @@ const RECENT_LIMIT = 30;
 const MOBILE_QUERY = window.matchMedia('(max-width: 768px)');
 
 // ===== 本地存储（隐私模式下可能抛错，统一兜底）=====
+// 手游模式下另存的本机键（收藏、最近浏览等，物品 ID 和端游不同）：eve-xxx → eve-echoes-xxx
+const GK = (k) => (ECHOES ? k.replace(/^eve-/, 'eve-echoes-') : k);
 const store = {
   get(key, fallback = null) {
     try { const v = localStorage.getItem(key); return v === null ? fallback : v; } catch { return fallback; }
@@ -87,9 +90,9 @@ const state = {
   marketPriceMap: null,
   marketPricePromise: null,
   catalogReady: null,
-  favorites: store.getJSON('eve-favorites', []),
-  favDirs: normFavDirs(store.getJSON('eve-fav-folders', null)),   // 收藏文件夹：{ folders: [{ id, name, open }], of: { typeId: 文件夹 id } }
-  recent: store.getJSON('eve-recent', []),
+  favorites: store.getJSON(GK('eve-favorites'), []),
+  favDirs: normFavDirs(store.getJSON(GK('eve-fav-folders'), null)),   // 收藏文件夹：{ folders: [{ id, name, open }], of: { typeId: 文件夹 id } }
+  recent: store.getJSON(GK('eve-recent'), []),
   orderSort: {
     sell: { key: 'price', dir: 'asc' },
     buy: { key: 'price', dir: 'desc' }
@@ -464,8 +467,8 @@ function initNavigation() {
 // 哪些留在外面、什么顺序可在「个性化设置 → 菜单布局」里拖动调整，记在本机（MENU_KEY）。
 // 下拉悬停即展开（离开稍等再收），点按钮也能开关，Esc / 点外面关闭。面板用 fixed 定位，不被导航栏的横向滚动裁掉。
 // 按钮是原来的元素搬进去的，点击、高亮逻辑不变；手机底栏仍从 .header-nav 里读按钮。
-const NAV_MAIN = ['market', 'arb', 'map', 'kb', 'pilot', 'fit', 'echoes', 'appraisal', 'plaza', 'ai', 'profile'];
-const NAV_MORE = [['交易', ['arb', 'appraisal', 'contracts', 'courier', 'lp', 'abyss', 'bazaar']], ['生产', ['industry', 'pi']], ['宇宙与战斗', ['sim', 'pilot', 'war', 'sov', 'wh']], ['手游', ['echoes']], ['其他', ['plaza', 'guide']]];
+const NAV_MAIN = ['market', 'arb', 'map', 'kb', 'pilot', 'fit', 'appraisal', 'plaza', 'ai', 'profile'];
+const NAV_MORE = [['交易', ['arb', 'appraisal', 'contracts', 'courier', 'lp', 'abyss', 'bazaar']], ['生产', ['industry', 'pi']], ['宇宙与战斗', ['sim', 'pilot', 'war', 'sov', 'wh']], ['其他', ['plaza', 'guide']]];
 // 可调整的小按钮：id → 名称（菜单里显示）；api 是 .api-link
 const ACT_ITEMS = [['cartBtn', '购物车'], ['killAlertBtn', '预警'], ['contactBtn', '联系'], ['desktopDlBtn', '下载'], ['langToggle', '语言'], ['themeToggle', '切换主题'], ['prefsBtn', '个性化设置'], ['shortcutHelpBtn', '快捷键'], ['api', '开放 API 文档']];
 const ACT_TOP = ['cartBtn', 'killAlertBtn', 'contactBtn', 'desktopDlBtn'];
@@ -570,7 +573,7 @@ function initNavMore(header, nav) {
   MENU.box = more.querySelector('.hm-box');
   for (const [id, label] of ACT_ITEMS) {
     const el = id === 'api' ? actions.querySelector('.api-link') : document.getElementById(id);
-    if (!el || (IS_DESKTOP && id === 'desktopDlBtn')) continue;
+    if (!el || (IS_DESKTOP && id === 'desktopDlBtn') || (ECHOES && el.hidden)) continue;
     if (id !== 'langToggle') el.insertAdjacentHTML('beforeend', `<span class="hm-label">${label}</span>`);
     MENU.acts.set(id, el);
   }
@@ -655,8 +658,8 @@ function initMenuLayoutEditor() {
 }
 
 // 各视图在地址栏里的 hash 前缀（市场中心为空或 #type=）
-const VIEW_HASH = { map: '#map', kb: '#kb', sim: '#sim', pilot: '#fly', fit: '#fit', pi: '#pi', industry: '#ind', lp: '#lp', appraisal: '#appr', courier: '#courier', contracts: '#contracts', war: '#war', sov: '#sov', abyss: '#abyss', bazaar: '#bazaar', wh: '#wh', echoes: '#echoes', plaza: '#plaza', guide: '#guide', ai: '#ai' };
-const VIEW_IDS = { market: 'marketView', profile: 'profileView', map: 'mapView', kb: 'kbView', sim: 'simView', pilot: 'pilotView', fit: 'fitView', pi: 'piView', industry: 'industryView', lp: 'lpView', appraisal: 'appraisalView', courier: 'courierView', contracts: 'contractsView', war: 'warView', sov: 'sovView', abyss: 'abyssView', bazaar: 'bazaarView', wh: 'whView', echoes: 'echoesView', plaza: 'plazaView', guide: 'guideView', ai: 'aiView' };
+const VIEW_HASH = { map: '#map', kb: '#kb', sim: '#sim', pilot: '#fly', fit: '#fit', pi: '#pi', industry: '#ind', lp: '#lp', appraisal: '#appr', courier: '#courier', contracts: '#contracts', war: '#war', sov: '#sov', abyss: '#abyss', bazaar: '#bazaar', wh: '#wh', plaza: '#plaza', guide: '#guide', ai: '#ai' };
+const VIEW_IDS = { market: 'marketView', profile: 'profileView', map: 'mapView', kb: 'kbView', sim: 'simView', pilot: 'pilotView', fit: 'fitView', pi: 'piView', industry: 'industryView', lp: 'lpView', appraisal: 'appraisalView', courier: 'courierView', contracts: 'contractsView', war: 'warView', sov: 'sovView', abyss: 'abyssView', bazaar: 'bazaarView', wh: 'whView', plaza: 'plazaView', guide: 'guideView', ai: 'aiView' };
 // 离开视图时记住地址栏 hash 与滚动位置，切回来时恢复，页面保持离开前的样子
 const viewHashes = {};
 const viewScroll = {};
@@ -753,6 +756,7 @@ function initViewHashTracking() {
 }
 
 function switchView(view) {
+  if (ECHOES && !ECHOES_VIEWS.has(view)) view = 'market';
   const documentRoot = document.documentElement;
   if (documentRoot.dataset.nativePilot) documentRoot.classList.toggle('native-pilot-window', view === 'pilot');
   const prev = state.currentView;
@@ -773,7 +777,7 @@ function switchView(view) {
   syncNavActive();
   for (const [v, id] of Object.entries(VIEW_IDS)) $(id).hidden = v !== view;
   $('menuToggle').hidden = !SIDEBARS[view];   // 击杀记录页没有侧栏
-  $('menuToggle').title = { market: '物品目录', profile: '个人中心导航', map: '星图控制', fit: '装配浏览器', industry: '制造导航', lp: 'LP 商店导航', courier: '快递筛选', guide: '教程分类', sov: '主权规划导航', abyss: '深渊装备类型', bazaar: '角色交易筛选', pi: '行星工业导航', echoes: '手游资料库' }[view] || '';
+  $('menuToggle').title = { market: '物品目录', profile: '个人中心导航', map: '星图控制', fit: '装配浏览器', industry: '制造导航', lp: 'LP 商店导航', courier: '快递筛选', guide: '教程分类', sov: '主权规划导航', abyss: '深渊装备类型', bazaar: '角色交易筛选', pi: '行星工业导航' }[view] || '';
   closeDrawer();
   if (prev !== view) {
     restoreScroll(viewScroll[view]);
@@ -800,7 +804,6 @@ function switchView(view) {
   if (view === 'abyss') openAbyss();
   if (view === 'bazaar') openBazaar();
   if (view === 'wh') openWormhole();
-  if (view === 'echoes') openEchoes();
   if (view === 'plaza') openPlaza();
   if (view === 'guide') openGuides();
   if (view === 'ai') openAi();
@@ -864,24 +867,6 @@ async function openWormhole() {
     await m.showWormhole(location.hash.startsWith('#wh') ? location.hash : '#wh');
   } catch (error) {
     showToast('虫洞页加载失败：' + error.message, 'error', 4000);
-  }
-}
-
-// 手游（EVE Echoes 国际服 / 无烬星河 国服）：首次进入时加载
-let echoesLoading = null;
-function loadEchoesModule() {
-  if (!echoesLoading) echoesLoading = import('./echoes.js?v=v1').then((m) => {
-    m.initEchoes({ esc, formatNumber, showToast, store, copyText, closeDrawer: () => { if (MOBILE_QUERY.matches) closeDrawer(); }, openDrawer: () => { if (MOBILE_QUERY.matches) openDrawer(); } });
-    return m;
-  }).catch((error) => { echoesLoading = null; throw error; });
-  return echoesLoading;
-}
-async function openEchoes() {
-  try {
-    const m = await loadEchoesModule();
-    await m.showEchoes(location.hash.startsWith('#echoes') ? location.hash : '#echoes');
-  } catch (error) {
-    showToast('手游页加载失败：' + error.message, 'error', 4000);
   }
 }
 
@@ -1304,7 +1289,7 @@ async function openPi() {
 // 模拟装配：模块与数据（约 450 KB 压缩后）首屏后空闲时预加载，或首次进入时加载
 let fittingLoading = null;
 function loadFittingModule() {
-  if (!fittingLoading) fittingLoading = import('./fitting.js?v=v359').then((m) => {
+  if (!fittingLoading) fittingLoading = import('./fitting.js?v=v360').then((m) => {
     m.initFitting({ addToCart,
       esc, formatNumber, formatISK, showToast, copyText, store, debounce, getMarketPriceMap, getInsurance, valuation, fetchESI,
       getCharacterSkills, getCharacterImplants, getCurrentShip, esiFetch: esiAuthFetch, getEsiToken: ensureEsiToken,
@@ -1412,11 +1397,26 @@ async function openKbSystem(id) {
   kbPageModule?.filterBySystem(id);
 }
 
+// ===== 手游模式：端游才有的页面入口和小按钮收起来 =====
+// 页面入口挪进一个隐藏的容器（顶栏、左侧菜单、手机底栏和「全部」面板都只从 .header-nav 里取按钮，按 id 找按钮的代码照常找得到）；
+// 购物车、预警、下载、开放 API 文档直接隐藏
+function hidePcOnly() {
+  const stash = document.createElement('div');
+  stash.id = 'pcOnlyNav';
+  stash.hidden = true;
+  document.body.appendChild(stash);
+  document.querySelectorAll('.header-nav .nav-btn').forEach((b) => { if (b.hasAttribute('data-arb') || !ECHOES_VIEWS.has(b.dataset.view)) stash.appendChild(b); });
+  for (const id of ['cartBtn', 'killAlertBtn', 'desktopDlBtn']) { const el = $(id); if (el) el.hidden = true; }
+  document.querySelector('.header-actions .api-link')?.setAttribute('hidden', '');
+}
+
 // ===== 服务器切换（顶栏）=====
 function initServerSwitch() {
   const btn = $('serverStatus'), menu = $('serverMenu');
-  $('serverName').textContent = SERVER.name;
-  document.documentElement.dataset.server = SERVER.id;
+  const es = ECHOES ? ECHOES_SERVERS.find((x) => x.id === ECHOES_SERVER) : null;
+  $('serverName').textContent = es ? es.name : SERVER.name;
+  document.documentElement.dataset.server = es ? 'echoes' : SERVER.id;
+  if (es) { $('serverStatusText').textContent = '手游'; btn.title = es.full + ' · 点击切换服务器'; }
   if (!SERVER.kb && !SERVER.kbSite) $$('[data-profile="combat"]').forEach((el) => { el.hidden = true; });   // 没有战斗记录数据也没有外部击杀站
   if (SERVER.tokenProxy) {
     // 网易登录服务器不允许浏览器跨域请求令牌，只能经本站转发，如实说明
@@ -1425,9 +1425,11 @@ function initServerSwitch() {
   }
   // 每行：服务器名 + 说明，当前服务器名字高亮、右侧打勾
   const CHECK = '<svg class="sm-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>';
-  menu.innerHTML = '<div class="server-menu-head">切换服务器</div>' + SERVER_LIST.map((x) =>
-    `<button type="button" role="menuitemradio" aria-checked="${x.id === SERVER.id}" data-switch-server="${x.id}">` +
-      `<span class="sm-text"><b>${esc(x.full)}</b><small>${esc(x.sub)}</small></span>${CHECK}</button>`).join('');
+  // 手游：选了整个网站换成手游模式（js/game.js），端游的服务器记着不动
+  const row = (attr, x, on) => `<button type="button" role="menuitemradio" aria-checked="${on}" ${attr}="${x.id}">` +
+    `<span class="sm-text"><b>${esc(x.full)}</b><small>${esc(x.sub)}</small></span>${CHECK}</button>`;
+  menu.innerHTML = '<div class="server-menu-head">端游</div>' + SERVER_LIST.map((x) => row('data-switch-server', x, !es && x.id === SERVER.id)).join('') +
+    '<div class="server-menu-head">手游</div>' + ECHOES_SERVERS.map((x) => row('data-switch-echoes', x, es?.id === x.id)).join('');
   const toggle = (open) => {
     menu.hidden = !open;
     btn.setAttribute('aria-expanded', String(open));
@@ -1436,10 +1438,12 @@ function initServerSwitch() {
   btn.addEventListener('click', (e) => { e.stopPropagation(); toggle(menu.hidden); });
   document.addEventListener('click', (e) => {
     if (!menu.hidden && !e.target.closest('#serverMenu')) toggle(false);
-    const pick = e.target.closest('[data-switch-server]');
+    const pick = e.target.closest('[data-switch-server], [data-switch-echoes]');
     if (!pick) return;
-    if (pick.dataset.switchServer === SERVER.id) { toggle(false); return; }
-    setServer(pick.dataset.switchServer);
+    if (pick.getAttribute('aria-checked') === 'true') { toggle(false); return; }
+    if (pick.dataset.switchEchoes) switchGame('echoes', pick.dataset.switchEchoes);
+    else if (ECHOES) switchGame('pc', pick.dataset.switchServer);
+    else setServer(pick.dataset.switchServer);
   });
   menu.addEventListener('keydown', (e) => {
     const items = [...menu.querySelectorAll('button')];
@@ -1583,8 +1587,7 @@ const SIDEBARS = {
   sov: { id: 'sovSidebar', reopen: 'sovSidebarReopen', key: 'eve-sov-sidebar-collapsed' },
   abyss: { id: 'abyssSidebar', reopen: 'abyssSidebarReopen', key: 'eve-abyss-sidebar-collapsed' },
   bazaar: { id: 'bazaarSidebar', reopen: 'bazaarSidebarReopen', key: 'eve-bazaar-sidebar-collapsed' },
-  pi: { id: 'piSidebar', reopen: 'piSidebarReopen', key: 'eve-pi-sidebar-collapsed' },
-  echoes: { id: 'echoesSidebar', reopen: 'echoesSidebarReopen', key: 'eve-echoes-sidebar-collapsed' }
+  pi: { id: 'piSidebar', reopen: 'piSidebarReopen', key: 'eve-pi-sidebar-collapsed' }
 };
 
 function currentSidebar() {
@@ -1639,9 +1642,6 @@ function initSidebar() {
   if (store.get('eve-pi-sidebar-collapsed') === '1') setSidebarCollapsed('piSidebar', 'piSidebarReopen', true);
   $('piSidebarCollapse').addEventListener('click', () => toggleSidebar('pi'));
   $('piSidebarReopen').addEventListener('click', () => toggleSidebar('pi'));
-  if (store.get('eve-echoes-sidebar-collapsed') === '1') setSidebarCollapsed('echoesSidebar', 'echoesSidebarReopen', true);
-  $('echoesSidebarCollapse').addEventListener('click', () => toggleSidebar('echoes'));
-  $('echoesSidebarReopen').addEventListener('click', () => toggleSidebar('echoes'));
   $('guideSidebarCollapse').addEventListener('click', () => toggleSidebar('guide'));
   $('guideSidebarReopen').addEventListener('click', () => toggleSidebar('guide'));
   $('courierSidebarCollapse').addEventListener('click', () => toggleSidebar('courier'));
@@ -1833,10 +1833,13 @@ function onTreeKeydown(event) {
 // ===== 目录加载 =====
 async function loadCatalog() {
   try {
-    const response = await fetch('./catalog.json?v=v2r7');
-    if (!response.ok) throw new Error('HTTP ' + response.status);
-    state.catalog = await response.json();
-    mergeServerCatalog((await serverExtra())?.catalog);
+    if (ECHOES) state.catalog = await echoesCatalog();
+    else {
+      const response = await fetch('./catalog.json?v=v2r7');
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      state.catalog = await response.json();
+      mergeServerCatalog((await serverExtra())?.catalog);
+    }
     buildCatalogIndex();
     renderCatalog();
     renderQuickPicks();
@@ -1852,6 +1855,24 @@ async function loadCatalog() {
       loadCatalog();
     });
   }
+}
+
+// 手游的物品目录：游戏里的市场分组（按游戏里的顺序，不按名称排），技能没有市场分组，按技能分组另挂一个「技能」；
+// 每个物品带上另外两种叫法（英文 / 国际服 / 国服），搜索三种都能搜
+async function echoesCatalog() {
+  const { data } = await (await loadFittingModule()).fitData();
+  const groups = [];
+  const alt = (t) => [...new Set([t.en, ...(t.raw?.n || [])].filter((n) => n && n !== t.name))];
+  const item = (t) => ({ id: t.id, name: t.name, alt: alt(t) });
+  for (const m of data.markets.values()) groups.push({ id: m.id, name: m.name, parentId: m.parent || 0, order: m.id, types: m.types.map(item) });
+  const skillRoot = { id: -49, name: '技能', parentId: 0, order: 1e12, types: [] };
+  const byGroup = new Map();
+  for (const t of data.skills) {
+    if (!byGroup.has(t.group)) byGroup.set(t.group, { id: -t.group, name: data.groups.get(t.group)?.name || String(t.group), parentId: -49, order: t.group, types: [] });
+    byGroup.get(t.group).types.push(item(t));
+  }
+  groups.push(skillRoot, ...byGroup.values());
+  return { source: 'echoes', groups };
 }
 
 // 国服独有物品：新的市场分组直接加入；已有分组（merge）只追加物品
@@ -1876,7 +1897,7 @@ function buildCatalogIndex() {
     state.childGroups.get(parent).push(group);
     group.types.forEach((type) => state.typeIndex.set(type.id, { type, groupId: group.id }));
   });
-  state.childGroups.forEach((list) => list.sort(byName));
+  state.childGroups.forEach((list) => list.sort((a, b) => (a.order != null && b.order != null ? a.order - b.order : byName(a, b))));
   // 递归统计每个分类（含子分类）下的物品总数
   const countOf = (group) => {
     if (group.total !== undefined) return group.total;
@@ -2002,12 +2023,12 @@ function renderSearchResults(container) {
   state.catalog.groups.forEach((group) => {
     const groupHit = idQuery === null && catMatch(group);
     group.types.forEach((type) => {
-      const name = type.name.toLowerCase();
+      const names = type.alt?.length ? [type.name, ...type.alt].map((n) => n.toLowerCase()) : [type.name.toLowerCase()];
       let score = -1;
       if (idQuery !== null && type.id === idQuery) score = 0;
-      else if (name === query) score = 1;
-      else if (name.startsWith(query)) score = 2;
-      else if (name.includes(query)) score = 3;
+      else if (names.includes(query)) score = 1;
+      else if (names.some((n) => n.startsWith(query))) score = 2;
+      else if (names.some((n) => n.includes(query))) score = 3;
       else if (groupHit) score = 4;
       if (score >= 0) results.push({ type, group, score });
     });
@@ -2059,7 +2080,7 @@ function toggleFavorite(typeId) {
     state.favorites = [typeId, ...state.favorites];
     showToast('已加入收藏', 'success', 1500);
   }
-  store.setJSON('eve-favorites', state.favorites);
+  store.setJSON(GK('eve-favorites'), state.favorites);
   renderFavorites();
   renderQuickPicks();
   updateFavButton();
@@ -2095,7 +2116,7 @@ function normFavDirs(d) {
   if (d.of && typeof d.of === 'object') for (const [k, v] of Object.entries(d.of)) if (ids.has(String(v))) of[k] = String(v);
   return { folders, of };
 }
-function saveFavDirs() { store.setJSON('eve-fav-folders', state.favDirs); }
+function saveFavDirs() { store.setJSON(GK('eve-fav-folders'), state.favDirs); }
 function favDirOf(typeId) { return state.favDirs.of[typeId] || ''; }
 function moveFav(typeId, dirId) {
   if (dirId) state.favDirs.of[typeId] = dirId; else delete state.favDirs.of[typeId];
@@ -2251,14 +2272,14 @@ function renderRecent() {
     : '<div class="empty-state"><p>还没有浏览记录</p></div>';
   $('clearRecent')?.addEventListener('click', () => {
     state.recent = [];
-    store.setJSON('eve-recent', []);
+    store.setJSON(GK('eve-recent'), []);
     renderRecent();
   });
 }
 
 function pushRecent(typeId) {
   state.recent = [typeId, ...state.recent.filter((id) => id !== typeId)].slice(0, RECENT_LIMIT);
-  store.setJSON('eve-recent', state.recent);
+  store.setJSON(GK('eve-recent'), state.recent);
   if ($('recentPane').classList.contains('active')) renderRecent();
 }
 
@@ -2368,11 +2389,11 @@ async function selectItem(typeId, { updateHash = true } = {}) {
   setDetailVisible(true);
   const icon = $('itemIcon');
   icon.classList.remove('broken');
-  icon.src = typeImg(typeId, 64);
+  icon.src = ECHOES ? 'data:,' : typeImg(typeId, 64);
   icon.alt = entry.type.name;
   $('itemName').textContent = entry.type.name;
   $('itemTypeId').textContent = `Type ${typeId}`;
-  document.title = `${entry.type.name} · EVE 市场总览`;
+  document.title = `${entry.type.name} · ${ECHOES ? 'EVE 手游资料' : 'EVE 市场总览'}`;
   renderBreadcrumb(entry.groupId);
   syncLossesTab(entry.groupId);
   // 舰船可在装配页打开；公开合同存档只有宁静服有
@@ -2387,7 +2408,38 @@ async function selectItem(typeId, { updateHash = true } = {}) {
     if (location.hash !== hash) history.pushState(null, '', hash);
   }
   if (!same) $('mainContent').scrollTo({ top: 0 });
+  if (ECHOES) { await renderEchoesItem(typeId); return; }
   await loadMarketData(typeId);
+}
+
+// 手游物品资料：装配页物品详情（fitting.js typeDetail）的属性 / 加成 / 技能需求 / 描述，直接放在详情头部下面
+// 里面的技能链接在市场目录里打开那个技能，「在装配页查看」打开装配页
+function echoesItemBox() {
+  let box = $('echoesItem');
+  if (box) return box;
+  box = document.createElement('div');
+  box.id = 'echoesItem';
+  box.className = 'fi-pop fi-inline';
+  document.querySelector('#detailView .detail-header').after(box);
+  box.addEventListener('click', (e) => {
+    const tab = e.target.closest('[data-fi-tab]');
+    if (tab) { box.querySelectorAll('[data-fi-tab], [data-fi-pane]').forEach((el) => el.classList.toggle('active', (el.dataset.fiTab || el.dataset.fiPane) === tab.dataset.fiTab)); return; }
+    const link = e.target.closest('[data-fit-info]');
+    if (link) { const id = Number(link.dataset.fitInfo); if (state.typeIndex.has(id)) selectItem(id); return; }
+    const fit = e.target.closest('[data-fi-fit]');
+    if (fit) loadFittingModule().then((m) => m.openShip(Number(fit.dataset.fiFit))).catch((error) => showToast('装配页加载失败：' + error.message, 'error', 3000));
+  });
+  return box;
+}
+async function renderEchoesItem(id) {
+  const box = echoesItemBox();
+  box.innerHTML = skTitle(12) + skRows(6);
+  try {
+    const { html } = await (await loadFittingModule()).typeDetail(id, { inline: true });
+    if (state.selectedItem?.id === id) box.innerHTML = html;
+  } catch (error) {
+    if (state.selectedItem?.id === id) box.innerHTML = '<p class="text-muted kb-empty">物品资料读取失败：' + esc(error.message) + '</p>';
+  }
 }
 
 // ===== 单物品行情窗口（item-pop.js 入口与外壳，item-panel.js 内容在第一次打开时才加载） =====
@@ -2434,6 +2486,7 @@ function skinShip(name) {
   return shipNames.find((t) => name.startsWith(t.name))?.id || 0;
 }
 function treeIconUrl(id, size = 32) {
+  if (ECHOES) return '';
   const e = state.typeIndex.get(Number(id));
   const root = e && rootGroupId(e.groupId);
   if (root === BP_ROOT_GROUP) return `${IMAGE_BASE}/${id}/bp?size=${size}`;
@@ -2443,6 +2496,7 @@ function treeIconUrl(id, size = 32) {
 // 其它地方的物品图标（详情页头部、搜索结果、收藏 / 最近、常用物品、自选看板、物品弹窗、购物车）：和目录一样蓝图用 /bp、涂装用舰船图标；
 // 匹配不到舰船的涂装仍给 /icon（加载失败由各处自己隐藏）
 function typeImg(id, size = 32) {
+  if (ECHOES) return 'data:,';
   return (state.typeIndex.size && treeIconUrl(id, size)) || `${IMAGE_BASE}/${id}/icon?size=${size}`;
 }
 // 物品图标加载失败（蓝图没有 /icon，市场目录里没有的蓝图——LP 商店、合同、资产、击杀里的势力蓝图等——事先不知道是蓝图）：
@@ -2462,7 +2516,7 @@ document.addEventListener('error', (e) => {
 }, true);
 
 // 舰船（市场根分类「舰船」）才显示「近期损失」
-const SHIP_ROOT_GROUP = 4;
+const SHIP_ROOT_GROUP = ECHOES ? 1000 : 4;   // 手游的「舰船」市场分组是 1000
 function rootGroupId(groupId) {
   let group = state.categories.get(groupId);
   while (group?.parentId) group = state.categories.get(group.parentId);
@@ -2593,6 +2647,7 @@ function initItemPrefetch() {
 }
 
 async function loadMarketData(typeId, { force = false } = {}) {
+  if (ECHOES) return;   // 手游没有行情接口
   // 快速切换物品时丢弃过期结果（已发出的请求读完照样进缓存，全宇宙的其余星域不再继续读）
   const seq = ++state.loadSeq;
   const current = () => seq === state.loadSeq;
@@ -3729,7 +3784,9 @@ function renderChart() {
 // ===== 地址栏 hash：#type=34，支持分享链接与浏览器前进后退 =====
 function typeFromHash() {
   const match = location.hash.match(/type=(\d+)/);
-  return match ? Number(match[1]) : null;
+  const id = match ? Number(match[1]) : null;
+  if (id && isEchoesId(id) !== ECHOES) { switchGame(ECHOES ? 'pc' : 'echoes'); return null; }   // 端游 / 手游的物品链接在另一种模式下打开：切过去（刷新后打开）
+  return id;
 }
 
 function initHashRouting() {
@@ -3758,7 +3815,6 @@ function initHashRouting() {
     if (location.hash.startsWith('#abyss')) { if (state.currentView !== 'abyss') switchView('abyss'); else openAbyss(); return; }
     if (location.hash.startsWith('#bazaar')) { if (state.currentView !== 'bazaar') switchView('bazaar'); else openBazaar(); return; }
     if (location.hash.startsWith('#wh')) { if (state.currentView !== 'wh') switchView('wh'); else openWormhole(); return; }
-    if (location.hash.startsWith('#echoes')) { if (state.currentView !== 'echoes') switchView('echoes'); else openEchoes(); return; }
     if (location.hash.startsWith('#plaza')) { if (state.currentView !== 'plaza') switchView('plaza'); else openPlaza(); return; }
     if (location.hash.startsWith('#guide')) { if (state.currentView !== 'guide') switchView('guide'); else openGuides(); return; }
     if (location.hash.startsWith('#ai')) { if (state.currentView !== 'ai') switchView('ai'); return; }
@@ -3855,8 +3911,7 @@ const RAIL_GROUPS = [
   ['common', '常用', ['market', 'appraisal', 'fit', 'map', 'kb', 'plaza', 'ai']],
   ['trade', '交易', ['arb', 'contracts', 'courier', 'lp', 'abyss', 'bazaar']],
   ['make', '生产', ['industry', 'pi']],
-  ['space', '宇宙与战斗', ['sim', 'pilot', 'war', 'sov', 'wh']],
-  ['echoes', '手游', ['echoes']]
+  ['space', '宇宙与战斗', ['sim', 'pilot', 'war', 'sov', 'wh']]
 ];
 // 桌面版左侧菜单：入口分组、每组可折叠（记在本机）；底部「收起 / 展开」整栏只留图标。返回同步当前页高亮的函数
 const RAIL_NARROW = 1100;
@@ -3873,6 +3928,7 @@ function initRail(header, nav) {
     g.innerHTML = `<button type="button" class="rail-group-head" aria-expanded="${!folded[id]}"><span>${name}</span><i class="rail-dot"></i><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button><div class="rail-group-items"></div>`;
     const box = g.lastElementChild;
     for (const k of list) { const b = btns.find((x) => key(x) === k); if (b) box.appendChild(b); }
+    if (!box.children.length) continue;   // 手游模式下整组都收起来了
     g.firstElementChild.addEventListener('click', () => {
       const f = g.classList.toggle('folded');
       g.firstElementChild.setAttribute('aria-expanded', String(!f));
@@ -7385,11 +7441,13 @@ function init() {
   BN.initBackNav({ showToast });   // 要在 initViewHashTracking 之前（它包在 back-nav 的 pushState 外面）
   // 云同步拉到别处改的 ESI 令牌：当前角色的令牌直接换上（其余设置要刷新页面）
   CS.initCloudSync({ esc, showToast, onApplied: (keys) => { if (keys.includes(serverKey('eve-esi-token'))) state.esiToken = readEsiToken(); } });
-  ST.initStandings({ tokenInfo: () => state.esiToken || readEsiToken(), hasScope, fetchPaged: esiAuthFetchPaged });
-  initKillAlerts();
-  initOrderWatchBackground();
-  initWatchBackground();
-  initCharAlerts();
+  if (!ECHOES) {
+    ST.initStandings({ tokenInfo: () => state.esiToken || readEsiToken(), hasScope, fetchPaged: esiAuthFetchPaged });
+    initKillAlerts();
+    initOrderWatchBackground();
+    initWatchBackground();
+    initCharAlerts();
+  } else initCartButton();   // 物品详情、「在装配页查看」按钮也在这里绑定（手游模式下购物车按钮是隐藏的）
   TF.initTradeFees({
     esc, showToast, getCharacterSkills, getCharacterStandings, stationOwner, officialName,
     hasEsiToken: () => Boolean((state.esiToken || readEsiToken())?.access_token),
@@ -7403,15 +7461,16 @@ function init() {
     if (state.characterData && activeProfileTab() === 'assets') renderProfileTab('assets');
   });
   initTheme();
+  if (ECHOES) hidePcOnly();
   initServerSwitch();
-  initBattleWatch();
+  if (!ECHOES) initBattleWatch();
   initNavigation();
   initMobileNav();
   initSidebar();
-  initRegionSelect();
+  if (!ECHOES) initRegionSelect();
   initDetailActions();
   initOrderTables();
-  initContentTabs();
+  if (!ECHOES) initContentTabs();
   initESIModal();
   initHashRouting();
   initShortcuts();
@@ -7437,14 +7496,15 @@ function init() {
   if (location.hash.startsWith('#abyss')) switchView('abyss'); // 深渊市场
   if (location.hash.startsWith('#bazaar')) switchView('bazaar'); // 角色交易
   if (location.hash.startsWith('#wh')) switchView('wh'); // 虫洞
-  if (location.hash.startsWith('#echoes')) switchView('echoes'); // 手游
   if (location.hash.startsWith('#plaza')) switchView('plaza'); // 广场
   if (location.hash.startsWith('#guide')) switchView('guide'); // 教程
   if (location.hash.startsWith('#ai')) switchView('ai'); // AI 助手
   renderFavorites();
   bindPagePreload();
-  loadServerStatus();
-  setInterval(loadServerStatus, 5 * 60 * 1000);
+  if (!ECHOES) {
+    loadServerStatus();
+    setInterval(loadServerStatus, 5 * 60 * 1000);
+  }
 
   // 目录约 1.18 MB，放到首屏绘制之后加载，不阻塞个人中心和基础页面。
   state.catalogReady = new Promise((resolve) => {
@@ -7455,7 +7515,8 @@ function init() {
         if (typeId && state.typeIndex.has(typeId)) selectItem(typeId, { updateHash: false });
         else if (location.hash.startsWith('#arb')) openArb({ updateHash: false });
         else if (location.hash.startsWith('#watch')) openWatch({ updateHash: false });
-        preloadPages();
+        if (ECHOES) whenIdle(() => loadFittingModule().then((m) => m.preloadFitting()).catch(() => {}), 3000);
+        else preloadPages();
       });
     };
     if (typeof window.requestIdleCallback === 'function') {
@@ -7464,7 +7525,7 @@ function init() {
       window.setTimeout(start, 0);
     }
   });
-  loadProfile();
+  if (!ECHOES) loadProfile();
 }
 
 // 首屏与目录加载完后，空闲时依次预取击杀记录页与星图（模块 + 数据），用户点开时直接显示；省流量模式下不预取
@@ -7509,7 +7570,6 @@ const PAGE_PRELOAD = {
   abyss: () => loadAbyssModule().then((m) => m.preload()),
   bazaar: () => loadBazaarModule().then((m) => m.preload()),
   wh: () => loadWormholeModule().then((m) => m.preload()),
-  echoes: () => loadEchoesModule().then((m) => m.preload()),
   plaza: () => loadPlazaModule().then((m) => m.preload()),
   guide: () => loadGuidesModule().then((m) => m.preload()),
   appraisal: () => loadAppraisalModule()

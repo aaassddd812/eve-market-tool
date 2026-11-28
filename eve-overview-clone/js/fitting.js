@@ -3,7 +3,8 @@
 // 技能可选「全部 5 级」或「已绑定角色的技能」；装配保存在本机，支持 EFT 文本导入导出与分享链接，
 // 绑定 ESI 后可读取 / 保存游戏内的装配（esi-fittings.read_fittings.v1 / write_fittings.v1）。
 // 智能装配（fit-auto.js）按目标与约束自动搜索装配；击杀记录装配（fit-kb.js）列出这艘船最近阵亡时的常见装配。
-import * as FE from './fit-engine.js?v=v49';
+// 手游模式（js/game.js）：同一个页面，数据和计算换成手游的（fit-echoes.js，对外和 fit-engine.js 一样），端游才有的功能（弹药、植入体、ESI、EFT、价格、突变、圆盘……）不显示。
+import * as FE_PC from './fit-engine.js?v=v49';
 import * as MU from './fit-mutate.js?v=v4';
 import { initAutoFit, openAutoFit, openImplantAdvisor, counterFit, cancelCounterFit, aiAutoFit } from './fit-auto.js?v=v35';
 import { initKbFits, openKbFits, openPlazaFits, commonFit } from './fit-kb.js?v=v30';
@@ -14,6 +15,9 @@ import { skCards, skRows, skTitle, skPilot } from './skeleton.js?v=v18';
 import { makeFloat, pinBtn, closeBtn } from './float-pop.js?v=3';
 import { SERVER } from './server.js?v=s4';
 import { serverExtra } from './server-extra.js?v=3';
+import { ECHOES, isEchoesId, switchGame } from './game.js?v=1';
+
+let FE = FE_PC;   // 手游模式下读数据时换成 fit-echoes.js
 
 let app;
 const $ = (id) => document.getElementById(id);
@@ -21,16 +25,19 @@ const INFO_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" st
 const infoBtn = (id, tag = 'button') => tag === 'button'
   ? `<button type="button" class="fit-info-btn" data-fit-info="${id}" title="查看详情" aria-label="查看详情">${INFO_ICON}</button>`
   : `<span class="fit-info-btn" data-fit-info="${id}" role="button" title="查看详情" aria-label="查看详情">${INFO_ICON}</span>`;
-const IMG = (id, kind = 'icon', size = 32) => `https://images.evetech.net/types/${id}/${kind}?size=${size}`;
+// 手游物品没有图标（图片服务器只有端游的），给空图，样式里藏掉
+const IMG = (id, kind = 'icon', size = 32) => (ECHOES ? 'data:,' : `https://images.evetech.net/types/${id}/${kind}?size=${size}`);
 const DATA_URL = './fit-data.json?v=v22';
-const SAVE_KEY = 'eve-fits-v1';
-const CURRENT_KEY = 'eve-fit-current';
-const SETTINGS_KEY = 'eve-fit-settings';
+// 手游的装配、草稿、设置、自定义技能另存一份（eve-echoes-…），和端游的互不影响
+const K = (k) => (ECHOES ? k.replace(/^eve-/, 'eve-echoes-') : k);
+const SAVE_KEY = K('eve-fits-v1');
+const CURRENT_KEY = K('eve-fit-current');
+const SETTINGS_KEY = K('eve-fit-settings');
 const CLOUD_KEY = 'eve-fit-cloud-' + SERVER.id;   // 曙光云计算：放进「云」的舰船
 const CLOUD_BW = 100;
 const ENV_KEY = 'eve-fit-env';   // 选中的天象（虫洞、风暴、泰坦天象发生器等）
 const FLEET_KEY = 'eve-fit-fleet';   // 舰队里别人给的指挥脉冲波加成 [[弹药, 强度]]
-const DRAFTS_KEY = 'eve-fit-drafts';   // 每艘船上次没保存的装配（舰船 -> 装配），最多留 30 艘
+const DRAFTS_KEY = K('eve-fit-drafts');   // 每艘船上次没保存的装配（舰船 -> 装配），最多留 30 艘
 
 const TABS = [
   ['ship', '舰船', [FE.CAT.ship]],
@@ -39,9 +46,11 @@ const TABS = [
   ['drone', '无人机', [FE.CAT.drone, FE.CAT.fighter]],
   ['implant', '植入体', [FE.CAT.implant]],
   ['skill', '技能', [FE.CAT.skill]]   // 全局「自定义」技能表（技能来源选「自定义」时按它算）
-];
+].filter(([k]) => !ECHOES || ['ship', 'module', 'drone', 'skill'].includes(k));   // 手游：没有弹药、植入体页
+// 手游没有 ESI（esiOn 一律 false），绑定了端游角色也不显示「按 ESI 角色」等
+const esiOn = () => !ECHOES && app.hasEsiToken();
 // 科技 I 里衍生等级 ≥ 1 的是衍生装备（紧凑型、持久型、受限型、聚焦型等），原版衍生等级为 0
-const metaTag = (t) => META[t.meta] || (t.meta === 1 && t.attrs.get(633) > 0 ? ['衍生', 'derived'] : null);
+const metaTag = (t) => META[t.meta] || (!ECHOES && t.meta === 1 && t.attrs.get(633) > 0 ? ['衍生', 'derived'] : null);
 const META = { 2: ['T2', 't2'], 3: ['故事线', 'story'], 4: ['势力', 'faction'], 5: ['官员', 'officer'], 6: ['死亡空间', 'deadspace'], 14: ['T3', 't3'], 15: ['深渊', 'abyssal'] };
 const STATE_NAME = { offline: '离线', online: '在线', active: '激活', overload: '超载' };
 const IMPLANT_SLOT = 331, BOOSTER_SLOT = 1087;
@@ -64,7 +73,8 @@ export function initFitting(context) {
   app = context;
   try { Object.assign(F, pick(app.store.getJSON(SETTINGS_KEY, {}), ['skillMode', 'onlyFits', 'tab'])); } catch { /* 默认设置 */ }
   try { const src = app.store.getJSON(SETTINGS_KEY, {}).fitSrc; if (Array.isArray(src)) F.fitSrc = new Set(src.filter((k) => FIT_SRC[k])); } catch { /* 默认不筛选 */ }
-  if (F.skillMode === 'esi' && !app.hasEsiToken()) F.skillMode = 'max';
+  if (F.skillMode === 'esi' && !esiOn()) F.skillMode = 'max';
+  if (!TABS.some(([k]) => k === F.tab)) F.tab = 'ship';
   try { FE.setCloud(app.store.getJSON(CLOUD_KEY, [])); } catch { /* 空云 */ }
   try { FE.setEnv(app.store.getJSON(ENV_KEY, [])); } catch { /* 没有天象 */ }
   try { FE.setFleet(app.store.getJSON(FLEET_KEY, [])); } catch { /* 没有舰队加成 */ }
@@ -204,9 +214,14 @@ export async function showPlan(root, restored = false, opt = null) {
   mountPlan(root, restored);
 }
 
+// 手游模式：先换引擎（fit-echoes.js），再读手游数据
+function loadData() {
+  if (!ECHOES) return FE.loadFitData(DATA_URL);
+  return import('./fit-echoes.js?v=1').then((m) => { FE = m; return m.loadFitData(); });
+}
 async function ensureData() {
   if (F.data) return F.data;
-  if (!F.loading) F.loading = FE.loadFitData(DATA_URL);
+  if (!F.loading) F.loading = loadData();
   try { F.data = await F.loading; } catch (error) { F.loading = null; throw error; }
   return F.data;
 }
@@ -218,7 +233,7 @@ export async function fitData() {
 
 // 空闲时预加载装配数据
 export async function preloadFitting() {
-  if (!F.loading) F.loading = FE.loadFitData(DATA_URL);
+  if (!F.loading) F.loading = loadData();
   await F.loading.catch((error) => { F.loading = null; throw error; });
 }
 
@@ -235,10 +250,12 @@ export async function showFitting(restored = false) {
       $('fitMain').innerHTML = '<p class="text-muted kb-empty">装配数据加载失败：' + app.esc(error.message) + '</p>';
       return;
     }
-    app.getMarketPriceMap().then((m) => { F.prices = m; if (F.fit) renderStats(); }).catch(() => {});
-    app.getInsurance?.().then((m) => { F.insurance = m; if (F.fit) renderStats(); }).catch(() => {});
-    // 突变质体数据（约 18 KB 压缩后）：装备行的「突变」按钮在读到后出现
-    MU.loadMuta().then(() => { if (F.fit) recompute(); }).catch(() => {});
+    if (!ECHOES) {   // 手游没有价格、保险、突变
+      app.getMarketPriceMap().then((m) => { F.prices = m; if (F.fit) renderStats(); }).catch(() => {});
+      app.getInsurance?.().then((m) => { F.insurance = m; if (F.fit) renderStats(); }).catch(() => {});
+      // 突变质体数据（约 18 KB 压缩后）：装备行的「突变」按钮在读到后出现
+      MU.loadMuta().then(() => { if (F.fit) recompute(); }).catch(() => {});
+    }
     if (!loadPending() && !loadFromHash()) {
       const saved = app.store.getJSON(CURRENT_KEY, null);
       F.fit = saved && F.data.types.has(saved.ship) ? normalize(saved) : null;
@@ -324,6 +341,7 @@ function pickPreviews() {
   }
 }
 function pickViewOnce() {
+  if (ECHOES) return;   // 手游没有图标，只用列表
   let have = null;
   try { have = localStorage.getItem(VIEW_KEY); } catch { return; }   // 存不了就不弹（每次都会弹）
   if (have || $('fitViewPick') || $('fitView')?.hidden) return;      // 只对第一次进装配页（还没选过视图）的人弹
@@ -375,7 +393,7 @@ function pickViewOnce() {
 // 绑定 / 解绑 ESI 后刷新技能来源
 let lastEsi = null;
 function syncSkillMode(restored = false) {
-  const esi = app.hasEsiToken();
+  const esi = esiOn();
   if (esi !== lastEsi) restored = false;   // 期间绑定 / 解绑了 ESI，需要刷新技能选项
   lastEsi = esi;
   if (!esi) F.esi = null;
@@ -385,7 +403,7 @@ function syncSkillMode(restored = false) {
 
 // ---------- 装配数据结构 ----------
 function emptySlots() {
-  return { high: [], mid: [], low: [], rig: [], sub: [] };
+  return Object.fromEntries(FE.SLOTS.map((s) => [s, []]));   // 端游 high / mid / low / rig / sub，手游 rig 后是 eng（工程改装件）
 }
 
 function newFit(ship) {
@@ -667,7 +685,7 @@ function fuzzyScore(t, q) {
   const qs = SEARCH_ALIAS[q] ? [ex] : ex !== q ? [q, ex] : [q];
   let best = null;
   for (const x of qs) {
-    for (const raw of [t.name, t.en]) {
+    for (const raw of [t.name, t.en, ...(t.alt || [])]) {   // alt：手游另一个服的中文名（国际服 / 国服叫法不同）
       if (!raw) continue;
       const sc = scoreName(raw.toLowerCase(), x);
       if (sc != null && (best == null || sc < best)) best = sc;
@@ -690,7 +708,7 @@ function renderBrowser() {
     if (mods.length) head.push(`<div class="fit-charge-mods">${mods.map(({ t, n }) => `<button type="button" class="fit-cm${on.has(t.id) ? ' active' : ''}" data-fit-charge-for="${t.id}" aria-pressed="${on.has(t.id)}" title="${app.esc(t.name)}${n > 1 ? ' × ' + n : ''}"><img src="${IMG(t.id)}" alt="" width="28" height="28" loading="lazy">${n > 1 ? `<em>${n}</em>` : ''}</button>`).join('')}</div>`);
     if (cur.length) head.push(`<p class="fit-charge-for">${cur.length === 1 ? `${app.esc(cur[0].name)} 可用的弹药` : `已选 ${cur.length} 种装备可用的弹药`}</p>`);
   }
-  if (F.tab === 'ship') { loadFitSources(); buildFitIndex(); head.push(fitSrcBar()); }
+  if (F.tab === 'ship') { if (!ECHOES) loadFitSources(); buildFitIndex(); head.push(fitSrcBar()); }
   if ((F.tab === 'module' || F.tab === 'drone' || F.tab === 'charge') && !cur.length) {
     head.push(`<label class="fit-only"><input type="checkbox" data-fit-only${F.onlyFits ? ' checked' : ''}>只显示${F.tab === 'charge' ? '已装配武器可用的弹药' : '能装到当前舰船的'}</label>`);
   }
@@ -699,8 +717,10 @@ function renderBrowser() {
   if (F.tab === 'module') {
     head.push(`<div class="fit-src-bar fit-slot-tabs" role="group" aria-label="按槽位筛选">${SLOT_FILTERS.map(([s, icon]) => {
       const on = F.slotFilter === s || (s === 'rig' && F.slotFilter === 'sub');
-      const label = s === 'rig' ? '改装件 / 子系统' : FE.SLOT_NAME[s];
-      return `<button type="button" class="fit-src${on ? ' active' : ''}" data-fit-slot-tab="${on ? '' : s}" aria-pressed="${on}" title="${label}" aria-label="${label}"><i class="fit-src-i fit-slot-i" style="-webkit-mask-image:url(${icon});mask-image:url(${icon})"></i></button>`;
+      const label = s === 'rig' && !ECHOES ? '改装件 / 子系统' : FE.SLOT_NAME[s];
+      // 手游的两种改装件共用改装件图标，角上标「战」「工」区分
+      const tag = ECHOES && (s === 'rig' || s === 'eng') ? `<em>${s === 'rig' ? '战' : '工'}</em>` : '';
+      return `<button type="button" class="fit-src${on ? ' active' : ''}" data-fit-slot-tab="${on ? '' : s}" aria-pressed="${on}" title="${label}" aria-label="${label}"><i class="fit-src-i fit-slot-i" style="-webkit-mask-image:url(${icon});mask-image:url(${icon})"></i>${tag}</button>`;
     }).join('')}</div>`);
   }
   if (F.query) {
@@ -720,16 +740,16 @@ function renderBrowser() {
     if (!t.market || !F.data.markets.has(t.market)) { if (t.meta !== 15) noMarket.push(t); continue; }
     for (let m = F.data.markets.get(t.market); m; m = F.data.markets.get(m.parent)) count.set(m.id, (count.get(m.id) || 0) + 1);
   }
-  const roots = [...F.data.markets.values()].filter((m) => !m.parent && count.get(m.id)).sort(byName);
+  const roots = [...F.data.markets.values()].filter((m) => !m.parent && count.get(m.id)).sort(byGroup);
   const typeSet = new Set(list.map((t) => t.id));
   const group = (m, depth) => {
     const key = 'm' + m.id;
     // 舰船页按装配来源筛选时分组全展开（筛出来的船不多）
     const open = F.tab === 'charge' && chargeForTypes().length ? !F.chargeShut.has(key) : F.open.has(key) || (roots.length === 1 && depth === 0) || (F.tab === 'ship' && F.fitSrc.size > 0);
-    const kids = m.children.filter((c) => count.get(c.id)).sort(byName);
+    const kids = m.children.filter((c) => count.get(c.id)).sort(byGroup);
     const items = m.types.filter((t) => typeSet.has(t.id)).sort(byMeta);
     // 和市场目录一样：分类图标 + 计数胶囊 + 子级缩进连接线（个性化设置的「目录图标 / 连接线」开关同样生效）
-    const ic = groupIcon(m);
+    const ic = ECHOES ? 0 : groupIcon(m);
     return `<div class="fit-group${open ? ' open' : ''}">
       <button class="fit-group-head" data-fit-group="${key}"><svg class="category-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"/></svg>${ic ? `<img class="tree-icon tree-cat-icon" src="${IMG(ic)}" alt="" width="20" height="20" loading="lazy" draggable="false">` : ''}<b>${app.esc(m.name)}</b><span>${count.get(m.id)}</span></button>
       ${open ? `<div class="fit-group-kids">${kids.map((c) => group(c, depth + 1)).join('') + (items.length ? `<div class="fit-list">${items.map(rowOf).join('')}</div>` : '')}</div>` : ''}
@@ -749,6 +769,8 @@ function groupIcon(m) {
   return Number.isFinite(v) ? v : 0;
 }
 const byName = (a, b) => a.name.localeCompare(b.name, 'zh');
+// 市场分组的顺序：端游按名称；手游按分组编号（就是游戏里的顺序：护卫舰、驱逐舰、巡洋舰……）
+const byGroup = ECHOES ? (a, b) => a.id - b.id : byName;
 const byMeta = (a, b) => (a.meta || 1) - (b.meta || 1) || a.name.localeCompare(b.name, 'zh');
 
 // ---------- 舰船页：船下面展开这艘船的装配（我的装配 / 游戏装配 / 广场），像游戏装配窗口的「舰船与装配」----------
@@ -760,7 +782,7 @@ const SRC_ICON = {
 };
 const FIT_SRC = { saved: '我的装配', esi: '游戏装配（ESI）', plaza: '广场装配' };
 // 装备页的槽位筛选：游戏装配浏览器的筛选图标（res:/UI/Texture/classes/Fitting/filterIcon*.png），顺序同游戏
-const SLOT_FILTERS = [['low', 'lowslot'], ['mid', 'mediumslot'], ['high', 'highslot'], ['rig', 'rigslot']].map(([s, f]) => [s, `assets/eveui/classes/fitting/filtericon${f}.png`]);
+const SLOT_FILTERS = [['low', 'lowslot'], ['mid', 'mediumslot'], ['high', 'highslot'], ['rig', 'rigslot'], ...(ECHOES ? [['eng', 'rigslot']] : [])].map(([s, f]) => [s, `assets/eveui/classes/fitting/filtericon${f}.png`]);
 const FS = { esi: null, esiBusy: false, esiChar: 0, plaza: null, plazaAt: 0, plazaBusy: false };
 function loadFitSources() {
   // 游戏装配：绑定了 ESI 才读（和「游戏装配」窗口同一份缓存）
@@ -795,8 +817,8 @@ function fitsOf(ship) {
 }
 function fitSrcBar() {
   const n = (k) => { let c = 0; for (const list of fitIdx.values()) if (list.some((x) => x.src === k)) c++; return c; };
-  return `<div class="fit-src-bar" role="group" aria-label="只看有装配的舰船">${Object.entries(FIT_SRC).map(([k, label]) => {
-    const off = k === 'esi' && !app.hasEsiToken();
+  return `<div class="fit-src-bar" role="group" aria-label="只看有装配的舰船">${Object.entries(FIT_SRC).filter(([k]) => !ECHOES || k === 'saved').map(([k, label]) => {
+    const off = k === 'esi' && !esiOn();
     const busy = (k === 'esi' && FS.esiBusy) || (k === 'plaza' && FS.plazaBusy && !FS.plaza);
     const cnt = off || busy ? 0 : n(k);
     return `<button type="button" class="fit-src${F.fitSrc.has(k) ? ' active' : ''}" data-fit-src="${k}" aria-pressed="${F.fitSrc.has(k)}" title="只看有${label}的舰船${off ? '（需要先绑定 ESI）' : busy ? '（读取中）' : `：${cnt} 艘`}" aria-label="${label}"${off ? ' disabled' : ''}>${SRC_ICON[k]}${cnt ? `<em>${cnt}</em>` : ''}</button>`;
@@ -833,7 +855,7 @@ function itemRow(t) {
   return `<button class="fit-item" data-fit-type="${t.id}" title="${app.esc(t.name + (t.en ? '\n' + t.en : ''))}">
     <img src="${IMG(t.id)}" alt="" width="24" height="24" loading="lazy" draggable="false">
     <span class="fit-item-name">${app.esc(t.name)}${fitInfo ? `<small>${fitInfo}</small>` : ''}</span>
-    ${meta ? `<em class="fit-meta is-${meta[1]}">${meta[0]}</em>` : ''}${t.market && t.category !== FE.CAT.ship ? `<span class="fit-item-price" data-fit-price="${t.id}">${priceText(t.id)}</span>` : ''}${infoBtn(t.id, 'span')}
+    ${meta ? `<em class="fit-meta is-${meta[1]}">${meta[0]}</em>` : ''}${!ECHOES && t.market && t.category !== FE.CAT.ship ? `<span class="fit-item-price" data-fit-price="${t.id}">${priceText(t.id)}</span>` : ''}${infoBtn(t.id, 'span')}
   </button>`;
 }
 
@@ -863,6 +885,7 @@ function wantPrices(ids) {
   return p;
 }
 function loadRowPrices() {
+  if (ECHOES) return;
   const els = [...$('fitBrowser').querySelectorAll('[data-fit-price]')];
   const ids = els.filter((el) => !el.textContent).map((el) => Number(el.dataset.fitPrice));
   if (!ids.length) return;
@@ -960,14 +983,14 @@ async function openTypeInfo(id, src = null) {
   if (!t) return;
   const body = $('fitInfoBody');
   const tabNow = body.dataset.open ? body.querySelector('[data-fi-tab].active')?.dataset.fiTab : null;
-  const [names, info] = await Promise.all([dogmaNames(), fitInfo()]);
+  const [names, info] = ECHOES ? [null, {}] : await Promise.all([dogmaNames(), fitInfo()]);   // 手游的属性名、加成在手游数据里
   if (infoFloat.id !== id) return;   // 读数据期间换了别的物品
   body.dataset.id = String(id);
   F.infoSrc = sourceType(src) === id ? src : null;
   body.innerHTML = infoHtml(t, names, info, tabNow, Boolean(F.infoSrc), DRAG_CATS.has(t.category) && !t.ext, true);
   body.dataset.open = '1';
   body.querySelector('.fi-panes').scrollTop = 0;
-  if (t.market) fillInfoPrice(id);
+  if (t.market && !ECHOES) fillInfoPrice(id);
   infoDesc(id).then((text) => {
     const el = $('fitInfoDesc');
     if (el && body.dataset.id === String(id)) el.textContent = text;
@@ -976,6 +999,7 @@ async function openTypeInfo(id, src = null) {
 // 物品描述（ESI，按界面语言）
 function infoDesc(id) {
   const lang = window.I18N?.lang === 'en' ? 'en' : 'zh';
+  if (ECHOES) return FE.describe(id).then((text) => text || (lang === 'en' ? 'No description' : '没有描述')).catch(() => '描述读取失败');   // 手游：echoes-desc.json
   return app.fetchESI(`/universe/types/${id}/`, { headers: { 'Accept-Language': lang } }).then((d) => {
     const text = String(d.description || '').replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, '').trim();
     return text || (lang === 'en' ? 'No description' : '没有描述');
@@ -985,6 +1009,7 @@ function infoDesc(id) {
 const EXT = new Map();   // id -> 物品（与装配数据同样的字段，ext = true）| Promise
 const infoType = (id) => type(id) || (EXT.get(id)?.id ? EXT.get(id) : null);
 function extType(id) {
+  if (ECHOES) return Promise.reject(new Error('没有这个物品的数据'));   // 手游物品都在手游数据里，不查 ESI
   if (EXT.has(id)) return Promise.resolve(EXT.get(id));
   const lang = window.I18N?.lang === 'en' ? 'en' : 'zh';
   const get = (path) => app.fetchESI(path, { headers: { 'Accept-Language': lang } });
@@ -1003,7 +1028,7 @@ function extType(id) {
 // 其他页面（市场物品详情页）打开物品详情悬浮窗
 export async function openInfo(id, anchor = null) {
   await ensureData();
-  if (!type(id)) await extType(id);
+  if (!type(id)) await extType(id);   // 手游没有的物品在这里报错
   infoFloat.open(id, { anchor, pinned: true });
 }
 // 舰船在装配页查看：已在装配页就直接换船，否则记下、切到装配页时载入（有这艘船上次没保存的草稿就载入草稿）
@@ -1035,20 +1060,28 @@ function loadPendingShip() {
 }
 
 // 悬浮窗（float-detail.html）里的物品详情：主页面生成整页内容推过去（描述已填好，没有「替换」）
-export async function typeDetail(id) {
+// opt.inline：手游市场页直接放在物品详情里（modern-app.js renderEchoesItem），不要图标和名称（详情头部已有），舰船留「在装配页查看」
+export async function typeDetail(id, opt = {}) {
   await ensureData();
   const t = type(id) || await extType(id).catch(() => null);
   if (!t) throw new Error('没有这个物品的数据');
-  const [names, info, desc] = await Promise.all([dogmaNames(), fitInfo(), infoDesc(id), t.market ? Promise.race([wantPrices([id]), new Promise((r) => setTimeout(r, 4000))]) : null]);
-  const html = infoHtml(t, names, info, null, false).replace('<div class="pi-loading">读取描述…</div>', app.esc(desc));
-  return { title: t.name, html: `<div class="fi-pop fi-float">${html}</div>` };
+  const [names, info, desc] = ECHOES ? [null, {}, await infoDesc(id)]
+    : await Promise.all([dogmaNames(), fitInfo(), infoDesc(id), t.market ? Promise.race([wantPrices([id]), new Promise((r) => setTimeout(r, 4000))]) : null]);
+  const inline = Boolean(opt.inline);
+  const html = infoHtml(t, names, info, null, false, false, inline, inline).replace('<div class="pi-loading">读取描述…</div>', app.esc(desc));
+  return { title: t.name, html: inline ? html : `<div class="fi-pop fi-float">${html}</div>` };
 }
-function infoHtml(t, names, info, tabNow, canSwap, drag = false, inPage = false) {
+// 手游物品的属性：fit-echoes.js 按编号段分好组、按显示公式换算好单位
+function echoesAttrsHtml(t) {
+  return FE.infoSections(t).map(([label, list]) => `<section class="fi-sec"><h4>${label}</h4><div class="fi-grid">${list.map(([k, v]) => `<div class="fi-attr"><span>${app.esc(k)}</span><b>${app.esc(v)}</b></div>`).join('')}</div></section>`).join('')
+    || '<p class="text-muted">没有可显示的属性</p>';
+}
+function infoHtml(t, names, info, tabNow, canSwap, drag = false, inPage = false, inline = false) {
   const id = t.id;
   const meta = metaTag(t);
   const isShip = t.category === FE.CAT.ship;
   const rows = new Map();
-  for (const [aid, v] of t.attrs) {
+  for (const [aid, v] of ECHOES ? [] : t.attrs) {
     const a = names.attrs[aid];
     if (!a || SKIP_INFO.has(aid) || [119, 129, 136, 140, 142].includes(a[1])) continue;
     rows.set(aid, `<div class="fi-attr"><span>${app.esc(a[0])}</span><b>${infoValue(aid, v, a[1], names.units)}</b></div>`);
@@ -1059,21 +1092,26 @@ function infoHtml(t, names, info, tabNow, canSwap, drag = false, inPage = false)
     return list.length ? `<section class="fi-sec"><h4>${label}</h4><div class="fi-grid">${list.join('')}</div></section>` : '';
   }).join('');
   const rest = [...rows].filter(([x]) => !used.has(x)).map(([, h]) => h);
-  const attrsHtml = sections + (rest.length ? `<section class="fi-sec"><h4>${sections ? '其他' : '属性'}</h4><div class="fi-grid">${rest.join('')}</div></section>` : '') || '<p class="text-muted">没有可显示的属性</p>';
-  const bonus = info.bonus?.[id];
-  const variants = variantsOf(id, info);
+  const attrsHtml = ECHOES ? echoesAttrsHtml(t)
+    : sections + (rest.length ? `<section class="fi-sec"><h4>${sections ? '其他' : '属性'}</h4><div class="fi-grid">${rest.join('')}</div></section>` : '') || '<p class="text-muted">没有可显示的属性</p>';
+  const bonus = ECHOES ? FE.bonusOf(t) : info.bonus?.[id];
+  const variants = ECHOES ? [] : variantsOf(id, info);
   const tabs = [['attrs', '属性'], ...(bonus ? [['bonus', '加成']] : []), ['skills', `技能需求${t.skills.length ? ` ${t.skills.length}` : ''}`], ...(variants.length > 1 ? [['var', `衍生 ${variants.length}`]] : []), ['desc', '描述']];
   // 替换后重新打开新物品时停在原来的标签页
   const first = tabs.some(([k]) => k === tabNow) ? tabNow : bonus && isShip ? 'bonus' : 'attrs';
   const pane = (key, html) => `<div class="fi-pane${key === first ? ' active' : ''}" data-fi-pane="${key}">${html}</div>`;
-  return `<div class="fi-head">
+  const price = !ECHOES && t.market;   // 手游没有价格
+  const fitBtn = inPage && isShip && !t.ext && !(F.fit?.ship === id && fitVisible()) ? `<button type="button" class="btn btn-ghost btn-sm" data-fi-fit="${id}">在装配页查看</button>` : '';
+  // 内嵌（手游市场页）：详情头部已有名称和「在装配页查看」
+  const head = inline ? '' : `<div class="fi-head">
       <img src="${IMG(id, isShip ? 'render' : 'icon', 128)}" alt="" width="72" height="72"${drag ? ` class="fi-drag" data-fit-drag="${id}" draggable="false" title="按住拖到装配的槽位上"` : ''}>
-      <div class="fi-title"><span>${app.esc(F.data.groups.get(t.group)?.name || t.groupName || '')}${meta ? `<em class="fit-meta is-${meta[1]}">${meta[0]}</em>` : ''}${t.attrs.get(633) ? `<small>衍生等级 ${t.attrs.get(633)}</small>` : ''}</span>
+      <div class="fi-title"><span>${app.esc(F.data.groups.get(t.group)?.name || t.groupName || '')}${meta ? `<em class="fit-meta is-${meta[1]}">${meta[0]}</em>` : ''}${!ECHOES && t.attrs.get(633) ? `<small>衍生等级 ${t.attrs.get(633)}</small>` : ''}</span>
         <h4>${app.esc(t.name)}</h4>${t.en && t.en !== t.name ? `<small translate="no">${app.esc(t.en)}</small>` : ''}
-        ${t.market ? `<div class="fi-price" data-fi-price="${id}">${infoPriceHtml(id)}</div>` : ''}</div>
-      <div class="fi-acts">${t.market ? `<button type="button" class="btn btn-ghost btn-sm" data-fi-market="${id}">市场价格</button>` : ''}
-      ${inPage && isShip && !t.ext && !(F.fit?.ship === id && fitVisible()) ? `<button type="button" class="btn btn-ghost btn-sm" data-fi-fit="${id}">在装配页查看</button>` : ''}</div>
-    </div>
+        ${price ? `<div class="fi-price" data-fi-price="${id}">${infoPriceHtml(id)}</div>` : ''}</div>
+      <div class="fi-acts">${price ? `<button type="button" class="btn btn-ghost btn-sm" data-fi-market="${id}">市场价格</button>` : ''}
+      ${fitBtn}</div>
+    </div>`;
+  return `${head}
     <div class="segmented fi-tabs">${tabs.map(([k, l]) => `<button type="button" data-fi-tab="${k}" class="${k === first ? 'active' : ''}">${l}</button>`).join('')}</div>
     <div class="fi-panes">${pane('attrs', attrsHtml)}
     ${bonus ? pane('bonus', bonusHtml(bonus)) : ''}
@@ -1101,7 +1139,8 @@ function bonusText(raw) {
 function bonusLines(list) {
   const en = window.I18N?.lang === 'en';
   return list.map(([v, unit, zh, enText]) => {
-    const val = v == null ? '' : unit === 139 ? '+' + fmt(v) : fmt(v) + (BONUS_UNIT[unit] || '');
+    // 手游的加成数值在 fit-echoes.js 里已经换算成文字（带单位和正负号）
+    const val = v == null ? '' : typeof v === 'string' ? app.esc(v) : unit === 139 ? '+' + fmt(v) : fmt(v) + (BONUS_UNIT[unit] || '');
     return `<li>${val ? `<b class="fi-bonus-val">${val}</b>` : '<b class="fi-bonus-val is-dot">·</b>'}<span>${bonusText(en ? enText : zh)}</span></li>`;
   }).join('');
 }
@@ -1341,7 +1380,8 @@ function useType(id) {
 const MOBILE = () => window.matchMedia('(max-width: 768px)').matches;
 // 装备显示方式：list（按槽位分组的列表）/ radial（圆盘：舰船图在中间，槽位绕成一圈，和游戏装配窗口相似）
 const VIEW_KEY = 'eve-fit-view';
-const fitView = () => { try { return localStorage.getItem(VIEW_KEY) === 'radial' ? 'radial' : 'list'; } catch { return 'list'; } };
+// 手游没有物品图标，圆盘上看不出装了什么，只用列表
+const fitView = () => { if (ECHOES) return 'list'; try { return localStorage.getItem(VIEW_KEY) === 'radial' ? 'radial' : 'list'; } catch { return 'list'; } };
 
 // ---------- 每艘船的草稿 ----------
 // 换船、打开已保存的装配、新建、导入前，把当前装配记为这艘船的草稿（只记有装备且与已保存版本不同的）；
@@ -1476,7 +1516,7 @@ function addDrone(t) {
   const d = F.fit.drones.find((x) => x.type === t.id);
   const bay = F.stats.resources.droneBay;
   const vol = t.attrs.get(FE.AT.volume) || 0;
-  if (vol && bay.used + vol > bay.total + 1e-6) { app.showToast('无人机挂舱容量不足', 'error'); return; }
+  if (vol && bay.used + vol > bay.total + 1e-6) { app.showToast(ECHOES ? '无人机格位已满' : '无人机挂舱容量不足', 'error'); return; }
   if (d) d.count += 1;
   else F.fit.drones.push({ type: t.id, count: 1, active: 0 });
   autoActivateDrones();
@@ -1509,7 +1549,7 @@ function autoActivateDrones(fit = F.fit) {
 // 一键开 / 关：主动装备全部激活或全部停用（停用 = 在线不激活）；离线的装备开启时恢复在线
 function setAllStates(on) {
   for (const { m, slot } of fittedModules()) {
-    if (slot === 'rig' || slot === 'sub') continue;
+    if (slot === 'rig' || slot === 'sub' || slot === 'eng') continue;
     const t = type(m.type);
     if (on) m.state = t.activatable ? 'active' : 'online';
     else if (t.activatable) m.state = 'online';
@@ -1521,7 +1561,7 @@ function setAllStates(on) {
 function clearModules() {
   if (!fittedModules().some(({ slot }) => slot !== 'sub') && !F.fit.drones.length) return;
   if (!confirm('清空全部装备、弹药和无人机？')) return;
-  for (const s of ['high', 'mid', 'low', 'rig']) F.fit.slots[s] = [];
+  for (const s of FE.SLOTS) if (s !== 'sub') F.fit.slots[s] = [];
   F.fit.drones = [];
   F.selected = null;
   recompute();
@@ -1589,8 +1629,8 @@ function renderFit() {
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M12 2 4 7v10l8 5 8-5V7z"/><path d="M12 22V12M4 7l8 5 8-5"/></svg>
       <h3><span class="desktop-only">从左侧选择一艘舰船开始装配</span><span class="mobile-only">选择一艘舰船开始装配</span></h3>
       <p class="mobile-only"><button class="btn btn-primary drawer-open-btn" data-open-drawer>打开舰船列表</button></p>
-      <p class="fit-empty-tools"><button class="btn btn-ghost" data-fit-sim>战场模拟</button></p>
-      <p>也可以 <button class="link-btn" data-fit-import>导入 EFT 文本</button>${app.hasEsiToken() ? '、<button class="link-btn" data-fit-esi-list>读取游戏内装配</button>、<button class="link-btn" data-fit-cur-ship>导入当前舰船</button>' : ''}${savedFits().length ? ` 或打开 <select class="plain-select" data-fit-open><option value="">我的装配…</option>${savedFits().map((f) => `<option value="${f.id}">${app.esc(f.name || type(f.ship)?.name || '未命名')}</option>`).join('')}</select>` : ''}</p>
+      ${ECHOES ? (savedFits().length ? `<p><select class="plain-select" data-fit-open><option value="">我的装配…</option>${savedFits().map((f) => `<option value="${f.id}">${app.esc(f.name || type(f.ship)?.name || '未命名')}</option>`).join('')}</select></p>` : '') : `<p class="fit-empty-tools"><button class="btn btn-ghost" data-fit-sim>战场模拟</button></p>
+      <p>也可以 <button class="link-btn" data-fit-import>导入 EFT 文本</button>${app.hasEsiToken() ? '、<button class="link-btn" data-fit-esi-list>读取游戏内装配</button>、<button class="link-btn" data-fit-cur-ship>导入当前舰船</button>' : ''}${savedFits().length ? ` 或打开 <select class="plain-select" data-fit-open><option value="">我的装配…</option>${savedFits().map((f) => `<option value="${f.id}">${app.esc(f.name || type(f.ship)?.name || '未命名')}</option>`).join('')}</select>` : ''}</p>`}
       ${shipGrid()}
     </div>`;
     if (MOBILE() && !shipGrid()) app.openDrawer?.();   // 有热门舰船宫格时不自动弹出列表，直接点宫格
@@ -1599,7 +1639,7 @@ function renderFit() {
   const shipType = type(F.fit.ship);
   const st = F.stats;
   const saved = savedFits();
-  const bound = app.hasEsiToken();
+  const bound = esiOn();
   const slotRows = FE.SLOTS.map((s) => {
     const total = st.slots[s] || 0;
     const list = F.fit.slots[s];
@@ -1626,7 +1666,11 @@ function renderFit() {
       <div class="fit-actions">
         <button class="btn btn-primary" data-fit-save>${F.fit.id ? '保存' : '保存装配'}</button>
         <select class="plain-select" data-fit-open aria-label="我的装配"><option value="">我的装配${saved.length ? `（${saved.length}）` : ''}</option>${saved.map((f) => `<option value="${f.id}"${f.id === F.fit.id ? ' selected' : ''}>${app.esc(f.name || type(f.ship)?.name || '未命名')} · ${app.esc(type(f.ship)?.name || '')}</option>`).join('')}</select>
-        <div class="fit-action-row fit-plan-row">
+        ${ECHOES ? `<div class="fit-action-row">
+          <button class="btn btn-ghost" data-fit-new title="新建空装配">新建</button>
+          <button class="btn btn-ghost" data-fit-share title="复制分享链接">分享</button>
+          ${F.fit.id ? '<button class="btn btn-ghost danger" data-fit-delete title="删除已保存的装配">删除</button>' : ''}
+        </div>` : `<div class="fit-action-row fit-plan-row">
           <button class="btn btn-ghost fit-plan-btn" data-fit-auto title="按目标与约束自动装配">智能装配</button>
           <button class="btn btn-ghost fit-plan-btn" data-fit-imp title="装备不动，按目标推荐植入体">智能植入体</button>
           <button class="btn btn-ghost fit-plan-btn" data-fit-kb title="这艘船最近阵亡时的常见装配">击杀记录装配</button>
@@ -1646,7 +1690,7 @@ function renderFit() {
           <button class="btn btn-ghost" data-fit-cur-ship title="${bound ? '读取角色现在开着的船和船上的装配（资产数据最多晚 1 小时）' : '需要先绑定 ESI'}"${bound ? '' : ' disabled'}>当前舰船</button>
           <button class="btn btn-ghost" data-fit-esi-save title="${bound ? '通过 ESI 保存到游戏装配窗口（个人装配）' : '需要先绑定 ESI'}"${bound ? '' : ' disabled'}>存到游戏</button>
           ${F.fit.id ? '<button class="btn btn-ghost danger" data-fit-delete title="删除已保存的装配">删除</button>' : ''}
-        </div>
+        </div>`}
       </div>
     </div>
     <div class="fit-skillbar">
@@ -1654,12 +1698,12 @@ function renderFit() {
       <div class="segmented" role="group" aria-label="技能来源">
         <button data-fit-skill="max" class="${F.skillMode === 'max' ? 'active' : ''}">全部 5 级</button>
         <button data-fit-skill="custom" class="${F.skillMode === 'custom' ? 'active' : ''}" title="按左侧「技能」页设的等级算，也可以只改这套装配">自定义</button>
-        <button data-fit-skill="esi" class="${F.skillMode === 'esi' ? 'active' : ''}"${bound ? '' : ' disabled title="需要先绑定 ESI"'}>${F.esi && F.skillMode === 'esi' ? app.esc(F.esi.name) + ' 的技能' : '按 ESI 角色'}</button>
+        ${ECHOES ? '' : `<button data-fit-skill="esi" class="${F.skillMode === 'esi' ? 'active' : ''}"${bound ? '' : ' disabled title="需要先绑定 ESI"'}>${F.esi && F.skillMode === 'esi' ? app.esc(F.esi.name) + ' 的技能' : '按 ESI 角色'}</button>`}
       </div>
-      <div class="segmented fit-view-seg" role="group" aria-label="装备显示方式">
+      ${ECHOES ? '' : `<div class="segmented fit-view-seg" role="group" aria-label="装备显示方式">
         <button data-fit-view="list" class="${fitView() === 'list' ? 'active' : ''}">列表</button>
         <button data-fit-view="radial" class="${fitView() === 'radial' ? 'active' : ''}">圆盘</button>
-      </div>
+      </div>`}
       <span class="fit-bulk"><button class="link-btn" data-fit-all="on" title="主动装备全部激活">全部开启</button><button class="link-btn" data-fit-all="off" title="主动装备全部停用">全部关闭</button><button class="link-btn danger" data-fit-clear title="清空全部装备、弹药和无人机">清空装备</button></span>
       ${F.skillMode === 'custom' ? `<button type="button" class="btn btn-ghost btn-sm" data-fit-csk-open>设置技能等级${(() => { const lv = customLevels(); const n = [...new Set([...(CIMPACT.set || []), ...requiredLevels().keys()])].filter((id) => (lv.get(id) ?? 5) < 5).length; return n ? `（${n} 项低于 5 级）` : ''; })()}</button>` : ''}
       ${missing.length ? skillPop(missing, `缺少 ${missing.length} 项技能`, '缺少的技能')
@@ -1669,7 +1713,7 @@ function renderFit() {
     ${modeHtml()}
     ${fitView() === 'radial' ? radialHtml(shipType, st) : problemsHtml(st.problems) + slotRows}
     ${dronesHtml()}
-    ${implantsHtml(bound)}
+    ${ECHOES ? '' : implantsHtml(bound)}
     ${cloudHtml()}
     ${envHtml()}
     ${fleetHtml()}
@@ -1699,6 +1743,9 @@ function modeHtml() {
   const list = F.data.modes.get(F.fit.ship) || [];
   if (!list.length) return '';
   const cur = FE.modeOf(F.data, F.fit);
+  // 手游的模式（普通模式 / 工业模式等）没有图标
+  if (ECHOES) return `<section class="fit-slots"><h4>舰船模式</h4>
+    <div class="segmented fit-modes" role="group" aria-label="舰船模式">${list.map((id) => `<button type="button" data-fit-mode="${id}" class="${id === cur ? 'active' : ''}" aria-pressed="${id === cur}">${app.esc(FE.modeLabel(F.data, id))}</button>`).join('')}</div></section>`;
   return `<section class="fit-slots"><h4>舰船模式<span>驾驶时 Shift + 1 / 2 / 3 切换</span></h4>
     <div class="segmented fit-modes" role="group" aria-label="舰船模式">${list.map((id, k) => (id ? `<button type="button" data-fit-mode="${id}" class="${id === cur ? 'active' : ''}" aria-pressed="${id === cur}"><i class="fit-mode-ic is-${MODE_ICON[k]}"></i>${app.esc(FE.modeLabel(F.data, id))}</button>` : '')).join('')}</div></section>`;
 }
@@ -1817,13 +1864,14 @@ function moduleRow(slot, index, m, extra) {
   const item = F.calc.modules.find((x) => x.slot === slot && x.index === index);
   const sel = F.selected && F.selected.slot === slot && F.selected.index === index;
   const ct = m.charge && type(m.charge);
-  const fixed = slot === 'rig' || slot === 'sub';
+  // 改装件、子系统没有开关；手游的被动装备也没有（不能离线）
+  const fixed = slot === 'rig' || slot === 'sub' || slot === 'eng' || (ECHOES && !t.activatable);
   const err = F.stats.problems.some((p) => p.module === item && p.level === 'error');
   const needsCharge = FE.AT.chargeGroups.some((a) => t.attrs.get(a));
   // 状态：主动装备显示 激活 / 已关闭 / 超载，被动装备显示 在线；离线时整行变暗
   const off = t.activatable && m.state === 'online';
   const label = m.state === 'offline' ? '离线' : m.state === 'overload' ? '超载' : m.state === 'active' ? '激活' : off ? '已关闭' : '在线';
-  const stateBtn = fixed ? '' : `<button class="fit-state-pill s-${off ? 'off' : m.state}" data-fit-state="${slot}:${index}" title="点击${t.activatable ? '开启 / 关闭' : '在线 / 离线'} · Shift 点击离线" aria-label="切换状态">${label}</button>`;
+  const stateBtn = fixed ? '' : `<button class="fit-state-pill s-${off ? 'off' : m.state}" data-fit-state="${slot}:${index}" title="${ECHOES ? '点击开启 / 关闭' : `点击${t.activatable ? '开启 / 关闭' : '在线 / 离线'} · Shift 点击离线`}" aria-label="切换状态">${label}</button>`;
   const olBtn = !fixed && t.overloadable ? `<button class="fit-ol-btn${m.state === 'overload' ? ' on' : ''}" data-fit-overload="${slot}:${index}" title="${m.state === 'overload' ? '关闭超载' : '超载'}"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2s5 5 5 10a5 5 0 0 1-10 0c0-2 1-3.5 2-4.5 0 2 1 3 2 3 0-3-1-5 1-8.5z"/></svg>超载</button>` : '';
   return `<div class="fit-slot${sel ? ' is-selected' : ''}${err || extra ? ' is-error' : ''} is-${off ? 'off' : m.state}" data-fit-mod="${slot}:${index}">
     <img src="${IMG(t.id)}" alt="" width="28" height="28" loading="lazy">
@@ -2035,6 +2083,10 @@ async function modTipHtml(ref) {
   if (!t || (t.activatable && m.state !== 'active' && m.state !== 'overload' && !probe)) return '';
   const item = F.calc.modules.find((x) => x.slot === slot && x.index === index);
   if (!item) return '';
+  if (ECHOES) {
+    const w = F.stats.weapons.find((x) => x.module === item);
+    return echoesTipHtml(t, [...(w ? [['DPS', w.dps.toFixed(1)], ['齐射伤害', app.formatNumber(Math.round(w.volley))]] : []), ...FE.tipRows(t, item)]);
+  }
   const names = await dogmaNames();
   if (!t.activatable) return passiveTipHtml(t, m, item, names);
   const rows = [];
@@ -2099,6 +2151,10 @@ async function droneTipHtml(i) {
   const item = F.calc.drones[i];
   const t = d && type(d.type);
   if (!t || !item) return '';
+  if (ECHOES) {
+    const dps = item.infos.reduce((n, x) => n + (x.dps || 0), 0);
+    return echoesTipHtml(t, [...(dps ? [[`激活 ${d.active} 架合计`, dps.toFixed(1) + ' DPS']] : []), ...FE.tipRows(t, item)]);
+  }
   const names = await dogmaNames();
   const fighter = t.category === FE.CAT.fighter;
   const rows = [];
@@ -2126,6 +2182,12 @@ async function droneTipHtml(i) {
   if (!rows.length) return '';
   return `<div class="fit-mtip-head"><img src="${IMG(t.id)}" alt="" width="24" height="24"><b>${app.esc(t.name)}</b></div>
     <dl>${rows.map(([k, v, cls]) => `<dt>${app.esc(k)}</dt><dd${cls ? ` class="${cls}"` : ''}>${v}</dd>`).join('')}</dl>`;
+}
+// 手游装备 / 无人机的悬浮窗：fit-echoes.js 给的属性（已算技能和舰船加成，变好标绿、变差标红）
+function echoesTipHtml(t, rows) {
+  if (!rows.length) return '';
+  return `<div class="fit-mtip-head"><b>${app.esc(t.name)}</b></div>
+    <dl>${rows.map(([k, v, cls]) => `<dt>${app.esc(k)}</dt><dd${cls ? ` class="${cls}"` : ''}>${app.esc(v)}</dd>`).join('')}</dl>`;
 }
 // 被动装备（伤害控制以外的扩展器、伤害增幅、改装件等）的悬浮窗：列出它自己的加成属性（已算技能），跳过装配、元等级这类无关属性
 const PASSIVE_SKIP = new Set([...INFO_GROUPS[0][1], ...SKIP_INFO, 9, 422, 1692, 1768, 1211, 1212, 1271, 1544, 1298, 1299, 1300, 1301, 1872, 1879, 1880, 1881, 2113]);
@@ -2215,7 +2277,9 @@ function dronesHtml() {
   const drones = F.fit.drones.map((d, i) => [d, i]).filter(([d]) => !isFighter(d));
   const fighters = F.fit.drones.map((d, i) => [d, i]).filter(([d]) => isFighter(d));
   if (res.droneBay.total || drones.length) {
-    html += `<section class="fit-slots" data-fit-drop="drone"><h4>无人机<span>挂舱 ${fmt(res.droneBay.used)} / ${fmt(res.droneBay.total)} m³ · 带宽 ${fmt(res.bandwidth.used)} / ${fmt(res.bandwidth.total)}</span></h4>
+    // 手游：一架占一格，带宽是能放的无人机最大尺寸
+    const head = ECHOES ? `${res.droneBay.used} / ${res.droneBay.total} 格 · 带宽 ${fmt(res.bandwidth.total)}` : `挂舱 ${fmt(res.droneBay.used)} / ${fmt(res.droneBay.total)} m³ · 带宽 ${fmt(res.bandwidth.used)} / ${fmt(res.bandwidth.total)}`;
+    html += `<section class="fit-slots" data-fit-drop="drone"><h4>无人机<span>${head}</span></h4>
       ${drones.map(([d, i]) => droneRow(d, i, false)).join('')}${droneGhost(false)}<div class="fit-slot is-empty" data-fit-empty-drone><span class="fit-slot-icon"></span><span>${MOBILE() ? '点这里从「无人机」中添加' : '从左侧「无人机」中添加'}</span></div></section>`;
   }
   if (res.fighterBay.total || fighters.length) {
@@ -2247,7 +2311,7 @@ function renderStats() {
   if (!box) return;
   if (!F.fit || !F.stats) { box.innerHTML = ''; box.hidden = true; return; }
   box.hidden = false;
-  refreshFitValue();
+  if (!ECHOES) refreshFitValue();   // 手游没有价格
   box.innerHTML = statsHtml(F.preview?.stats || F.stats);
   if (F.preview) markStatDiff(box, statsHtml(F.stats));
 }
@@ -2307,10 +2371,10 @@ function statsHtml(s) {
   return `
     <section class="fit-stat-block">
       <h4>装配资源</h4>
-      ${bar(['cpu', 'CPU'], r.cpu, ' tf')}
+      ${ECHOES ? '' : bar(['cpu', 'CPU'], r.cpu, ' tf')}
       ${bar(['power', '能量栅格'], r.power, ' MW')}
       ${r.calibration.total ? bar(['calibration', '校准值'], r.calibration, '', 0) : ''}
-      ${ivs([
+      ${ECHOES ? '' : ivs([
         ['turret', '炮台安装座', `${r.turrets.used} / ${fmt(r.turrets.total)}`, r.turrets.used > r.turrets.total ? 'bad' : ''],
         ['launcher', '发射器安装座', `${r.launchers.used} / ${fmt(r.launchers.total)}`, r.launchers.used > r.launchers.total ? 'bad' : '']
       ])}
@@ -2334,7 +2398,7 @@ function statsHtml(s) {
         s.mining.drones && ['mining', '采矿器', `${s.mining.modules.toFixed(1)} m³/s`],
         ['waste', '残渣', `${s.mining.waste.toFixed(1)} m³/s`, s.mining.waste ? 'bad' : '']
       ])}
-      <p class="fit-hint">含突变属性、晶体、技能、船体和舰队加成（大鱼的采矿脉冲在装配的「舰队加成」里添加），暴击按期望值计入</p>
+      ${ECHOES ? '' : '<p class="fit-hint">含突变属性、晶体、技能、船体和舰队加成（大鱼的采矿脉冲在装配的「舰队加成」里添加），暴击按期望值计入</p>'}
     </section>` : ''}
     <section class="fit-stat-block">
       <h4>防御<b>${app.formatNumber(Math.round(d.ehp))} EHP</b></h4>
@@ -2352,7 +2416,7 @@ function statsHtml(s) {
         d.reps.armor && ['repair', '装甲维修', `${d.reps.armor.toFixed(1)} HP/s · ${d.repsEhp.armor.toFixed(1)} EHP/s`, '', true],
         d.reps.hull && ['hull', '结构维修', `${d.reps.hull.toFixed(1)} HP/s`, '', true]
       ])}
-      <p class="fit-hint">EHP 按四种伤害各 25% 计算</p>
+      ${ECHOES ? '' : '<p class="fit-hint">EHP 按四种伤害各 25% 计算</p>'}
     </section>
     <section class="fit-stat-block">
       <h4>电容<b class="${cap.stable ? 'good' : 'bad'}">${cap.stable ? '稳定 ' + (cap.level * 100).toFixed(1) + '%' : '可维持 ' + duration(cap.lasts)}</b></h4>
@@ -2375,8 +2439,8 @@ function statsHtml(s) {
     <section class="fit-stat-block">
       <h4>锁定</h4>
       ${ivs([
-        ['range', '锁定距离', dist(s.targeting.range)],
-        ['scanres', '扫描分辨率', `${fmt(s.targeting.scanRes)} mm`],
+        !ECHOES && ['range', '锁定距离', dist(s.targeting.range)],   // 手游舰船的锁定距离是占位值（1000 km），不显示
+        ['scanres', '扫描分辨率', `${fmt(s.targeting.scanRes)} ${ECHOES ? 'm' : 'mm'}`],
         ['targets', '最大锁定数', fmt(s.targeting.maxTargets)],
         [SENSOR_ICON[s.targeting.sensorType] || 'radar', `${s.targeting.sensorType}感应强度`, fmt(s.targeting.sensor)],
         (r.droneBay.total || r.bandwidth.total || r.fighterBay.total) && ['drone', '无人机控制距离', dist(s.targeting.droneControl || 0)]
@@ -2454,7 +2518,7 @@ async function onMainClick(e) {
     const m = F.fit.slots[slot][index];
     const t = type(m.type);
     // 点击开 / 关：主动装备在激活与在线之间切换，被动装备在在线与离线之间切换；按住 Shift 切换离线
-    if (e.shiftKey) m.state = m.state === 'offline' ? defaultState(t) : 'offline';
+    if (e.shiftKey && !ECHOES) m.state = m.state === 'offline' ? defaultState(t) : 'offline';   // 手游没有离线
     else if (t.activatable) m.state = m.state === 'active' || m.state === 'overload' ? 'online' : 'active';
     else m.state = m.state === 'offline' ? 'online' : 'offline';
     recompute();
@@ -2554,7 +2618,7 @@ async function onMainClick(e) {
       const fighter = isFighter(d);
       const bay = fighter ? F.stats.resources.fighterBay : F.stats.resources.droneBay;
       const vol = (type(d.type).attrs.get(FE.AT.volume) || 0) * (fighter ? type(d.type).attrs.get(FE.AT.fighterSquadronSize) || 1 : 1);
-      if (bay.used + vol > bay.total + 1e-6) { d.count -= 1; app.showToast(fighter ? '舰载机机库容量不足' : '无人机挂舱容量不足', 'error'); return; }
+      if (bay.used + vol > bay.total + 1e-6) { d.count -= 1; app.showToast(fighter ? '舰载机机库容量不足' : ECHOES ? '无人机格位已满' : '无人机挂舱容量不足', 'error'); return; }
     }
     d.active = Math.min(d.active, d.count);
     recompute();
@@ -2630,7 +2694,7 @@ const IMPACT = { key: '', set: null, job: 0 };
 // 全局技能表：左侧「技能」页设的等级存在本机，所有装配共用，没改过的按 5 级；
 // 每套装配还能在「设置技能等级」弹窗里单独改（fit.skills，跟着装配保存），单独改过的盖过全局。
 // 实际等级不低于这套装配的要求（舰船 / 装备 / 弹药 / 无人机 / 植入体需要的技能及其前置），换了要求更高的装备会自动抬上去，用户的设置保留不动。
-const CUSTOM_KEY = 'eve-fit-custom-skills';
+const CUSTOM_KEY = K('eve-fit-custom-skills');
 const CSK_SCOPE_KEY = 'eve-fit-csk-scope';   // 弹窗里的改动存到哪：fit 只这套装配 / all 全局技能表
 let customMap = null;
 function customSaved() {
@@ -2787,7 +2851,7 @@ function skillTabHtml() {
     if (!groups.has(t.group)) groups.set(t.group, []);
     groups.get(t.group).push(t);
   }
-  const head = `<div class="fit-gsk-acts"><button type="button" class="btn btn-ghost btn-sm" data-fit-gsk-all="5">全部 5 级</button><button type="button" class="btn btn-ghost btn-sm" data-fit-gsk-all="0">全部 0 级</button>${app.hasEsiToken() ? '<button type="button" class="btn btn-ghost btn-sm" data-fit-gsk-all="esi">按 ESI 角色填入</button>' : ''}${F.fit && F.skillMode !== 'custom' ? '<button type="button" class="btn btn-ghost btn-sm" data-fit-gsk-use>用于当前装配</button>' : ''}</div>`;
+  const head = `<div class="fit-gsk-acts"><button type="button" class="btn btn-ghost btn-sm" data-fit-gsk-all="5">全部 5 级</button><button type="button" class="btn btn-ghost btn-sm" data-fit-gsk-all="0">全部 0 级</button>${esiOn() ? '<button type="button" class="btn btn-ghost btn-sm" data-fit-gsk-all="esi">按 ESI 角色填入</button>' : ''}${F.fit && F.skillMode !== 'custom' ? '<button type="button" class="btn btn-ghost btn-sm" data-fit-gsk-use>用于当前装配</button>' : ''}</div>`;
   if (!groups.size) return head + '<p class="legend-empty">没有匹配的技能</p>';
   const row = (t) => {
     const lv = saved.get(t.id) ?? 5, need = req.get(t.id) || 0;
@@ -3531,6 +3595,8 @@ function loadFromHash() {
   try {
     const bin = atob(m[1].replace(/-/g, '+').replace(/_/g, '/'));
     const c = JSON.parse(new TextDecoder().decode(Uint8Array.from(bin, (ch) => ch.charCodeAt(0))));
+    // 另一个游戏的装配（手游舰船 ID 是 11 位数）：切过去再打开（刷新后链接还在）
+    if (!type(c.s) && isEchoesId(c.s) !== ECHOES) { switchGame(isEchoesId(c.s) ? 'echoes' : 'pc'); return false; }
     const fit = fromCompact(c);
     stashDraft(F.fit);
     F.fit = normalize(fit);

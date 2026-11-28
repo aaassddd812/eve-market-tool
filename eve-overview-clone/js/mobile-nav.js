@@ -10,8 +10,10 @@
 //   市场页的物品目录在手机上是从顶部出现的全屏搜索页（#sidebar.m-search，样式在 CSS），右上角「取消」关闭。
 // 所有按钮都转发点击给顶栏原来的按钮，切换逻辑、高亮都沿用 modern-app.js（syncNavActive 调 syncMobileNav）。
 
-const TABS = ['market', 'map', 'kb', '*', 'profile'];   // * 是「全部」
-const ROOTS = new Set(['market', 'map', 'kb', 'profile']);   // 标签栏里的一级页面（个人中心的子页有自己的返回条）
+// 手游模式（js/game.js）只有市场和装配两页，标签栏就是这两页 +「全部」
+const ECHOES = document.documentElement.dataset.game === 'echoes';
+const TABS = ECHOES ? ['market', 'fit', '*'] : ['market', 'map', 'kb', '*', 'profile'];   // * 是「全部」
+const ROOTS = new Set(ECHOES ? ['market', 'fit'] : ['market', 'map', 'kb', 'profile']);   // 标签栏里的一级页面（个人中心的子页有自己的返回条）
 const GROUPS = [
   ['交易', ['market', 'arb', 'appraisal', 'contracts', 'courier', 'lp', 'abyss', 'bazaar']],
   ['战斗', ['kb', 'sim', 'pilot', 'fit', 'war', 'sov', 'wh']],
@@ -90,7 +92,8 @@ export function initMobileNav() {
   groups[groups.length - 1][1].push(...rest);
   const grid = groups.filter(([, ks]) => ks.length).map(([name, ks]) =>
     `<div class="msheet-group"><h4 class="msheet-gtitle">${name}</h4><div class="msheet-grid">${ks.map((k) => copyOf(byKey.get(k), 'msheet-item').outerHTML).join('')}</div></div>`).join('');
-  const act = (id, icon, label) => `<button type="button" class="msheet-act" data-mnav-act="${id}">${icon}<span>${label}</span></button>`;
+  // 手游模式下 API 文档、下载 App 不显示（顶栏的也藏了）
+  const act = (id, icon, label) => (ECHOES && (id === 'api' || id === 'desktopDlBtn') ? '' : `<button type="button" class="msheet-act" data-mnav-act="${id}">${icon}<span>${label}</span></button>`);
   const svg = (id) => [...(document.getElementById(id)?.querySelectorAll('svg') || [])].map((x) => x.outerHTML).join('');   // 主题按钮有月亮 / 太阳两个图标，按主题显示一个
   sheet.innerHTML = `<div class="msheet-backdrop" data-mnav-close></div>
     <div class="msheet-panel"><div class="msheet-grab" data-mnav-close></div>
