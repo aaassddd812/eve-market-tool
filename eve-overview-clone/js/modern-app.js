@@ -464,8 +464,8 @@ function initNavigation() {
 // 哪些留在外面、什么顺序可在「个性化设置 → 菜单布局」里拖动调整，记在本机（MENU_KEY）。
 // 下拉悬停即展开（离开稍等再收），点按钮也能开关，Esc / 点外面关闭。面板用 fixed 定位，不被导航栏的横向滚动裁掉。
 // 按钮是原来的元素搬进去的，点击、高亮逻辑不变；手机底栏仍从 .header-nav 里读按钮。
-const NAV_MAIN = ['market', 'arb', 'map', 'kb', 'pilot', 'fit', 'appraisal', 'plaza', 'ai', 'profile'];
-const NAV_MORE = [['交易', ['arb', 'appraisal', 'contracts', 'courier', 'lp', 'abyss', 'bazaar']], ['生产', ['industry', 'pi']], ['宇宙与战斗', ['sim', 'pilot', 'war', 'sov', 'wh']], ['其他', ['plaza', 'guide']]];
+const NAV_MAIN = ['market', 'arb', 'map', 'kb', 'pilot', 'fit', 'echoes', 'appraisal', 'plaza', 'ai', 'profile'];
+const NAV_MORE = [['交易', ['arb', 'appraisal', 'contracts', 'courier', 'lp', 'abyss', 'bazaar']], ['生产', ['industry', 'pi']], ['宇宙与战斗', ['sim', 'pilot', 'war', 'sov', 'wh']], ['手游', ['echoes']], ['其他', ['plaza', 'guide']]];
 // 可调整的小按钮：id → 名称（菜单里显示）；api 是 .api-link
 const ACT_ITEMS = [['cartBtn', '购物车'], ['killAlertBtn', '预警'], ['contactBtn', '联系'], ['desktopDlBtn', '下载'], ['langToggle', '语言'], ['themeToggle', '切换主题'], ['prefsBtn', '个性化设置'], ['shortcutHelpBtn', '快捷键'], ['api', '开放 API 文档']];
 const ACT_TOP = ['cartBtn', 'killAlertBtn', 'contactBtn', 'desktopDlBtn'];
@@ -655,8 +655,8 @@ function initMenuLayoutEditor() {
 }
 
 // 各视图在地址栏里的 hash 前缀（市场中心为空或 #type=）
-const VIEW_HASH = { map: '#map', kb: '#kb', sim: '#sim', pilot: '#fly', fit: '#fit', pi: '#pi', industry: '#ind', lp: '#lp', appraisal: '#appr', courier: '#courier', contracts: '#contracts', war: '#war', sov: '#sov', abyss: '#abyss', bazaar: '#bazaar', wh: '#wh', plaza: '#plaza', guide: '#guide', ai: '#ai' };
-const VIEW_IDS = { market: 'marketView', profile: 'profileView', map: 'mapView', kb: 'kbView', sim: 'simView', pilot: 'pilotView', fit: 'fitView', pi: 'piView', industry: 'industryView', lp: 'lpView', appraisal: 'appraisalView', courier: 'courierView', contracts: 'contractsView', war: 'warView', sov: 'sovView', abyss: 'abyssView', bazaar: 'bazaarView', wh: 'whView', plaza: 'plazaView', guide: 'guideView', ai: 'aiView' };
+const VIEW_HASH = { map: '#map', kb: '#kb', sim: '#sim', pilot: '#fly', fit: '#fit', pi: '#pi', industry: '#ind', lp: '#lp', appraisal: '#appr', courier: '#courier', contracts: '#contracts', war: '#war', sov: '#sov', abyss: '#abyss', bazaar: '#bazaar', wh: '#wh', echoes: '#echoes', plaza: '#plaza', guide: '#guide', ai: '#ai' };
+const VIEW_IDS = { market: 'marketView', profile: 'profileView', map: 'mapView', kb: 'kbView', sim: 'simView', pilot: 'pilotView', fit: 'fitView', pi: 'piView', industry: 'industryView', lp: 'lpView', appraisal: 'appraisalView', courier: 'courierView', contracts: 'contractsView', war: 'warView', sov: 'sovView', abyss: 'abyssView', bazaar: 'bazaarView', wh: 'whView', echoes: 'echoesView', plaza: 'plazaView', guide: 'guideView', ai: 'aiView' };
 // 离开视图时记住地址栏 hash 与滚动位置，切回来时恢复，页面保持离开前的样子
 const viewHashes = {};
 const viewScroll = {};
@@ -773,7 +773,7 @@ function switchView(view) {
   syncNavActive();
   for (const [v, id] of Object.entries(VIEW_IDS)) $(id).hidden = v !== view;
   $('menuToggle').hidden = !SIDEBARS[view];   // 击杀记录页没有侧栏
-  $('menuToggle').title = { market: '物品目录', profile: '个人中心导航', map: '星图控制', fit: '装配浏览器', industry: '制造导航', lp: 'LP 商店导航', courier: '快递筛选', guide: '教程分类', sov: '主权规划导航', abyss: '深渊装备类型', bazaar: '角色交易筛选', pi: '行星工业导航' }[view] || '';
+  $('menuToggle').title = { market: '物品目录', profile: '个人中心导航', map: '星图控制', fit: '装配浏览器', industry: '制造导航', lp: 'LP 商店导航', courier: '快递筛选', guide: '教程分类', sov: '主权规划导航', abyss: '深渊装备类型', bazaar: '角色交易筛选', pi: '行星工业导航', echoes: '手游资料库' }[view] || '';
   closeDrawer();
   if (prev !== view) {
     restoreScroll(viewScroll[view]);
@@ -800,6 +800,7 @@ function switchView(view) {
   if (view === 'abyss') openAbyss();
   if (view === 'bazaar') openBazaar();
   if (view === 'wh') openWormhole();
+  if (view === 'echoes') openEchoes();
   if (view === 'plaza') openPlaza();
   if (view === 'guide') openGuides();
   if (view === 'ai') openAi();
@@ -863,6 +864,24 @@ async function openWormhole() {
     await m.showWormhole(location.hash.startsWith('#wh') ? location.hash : '#wh');
   } catch (error) {
     showToast('虫洞页加载失败：' + error.message, 'error', 4000);
+  }
+}
+
+// 手游（EVE Echoes 国际服 / 无烬星河 国服）：首次进入时加载
+let echoesLoading = null;
+function loadEchoesModule() {
+  if (!echoesLoading) echoesLoading = import('./echoes.js?v=v1').then((m) => {
+    m.initEchoes({ esc, formatNumber, showToast, store, copyText, closeDrawer: () => { if (MOBILE_QUERY.matches) closeDrawer(); }, openDrawer: () => { if (MOBILE_QUERY.matches) openDrawer(); } });
+    return m;
+  }).catch((error) => { echoesLoading = null; throw error; });
+  return echoesLoading;
+}
+async function openEchoes() {
+  try {
+    const m = await loadEchoesModule();
+    await m.showEchoes(location.hash.startsWith('#echoes') ? location.hash : '#echoes');
+  } catch (error) {
+    showToast('手游页加载失败：' + error.message, 'error', 4000);
   }
 }
 
@@ -1564,7 +1583,8 @@ const SIDEBARS = {
   sov: { id: 'sovSidebar', reopen: 'sovSidebarReopen', key: 'eve-sov-sidebar-collapsed' },
   abyss: { id: 'abyssSidebar', reopen: 'abyssSidebarReopen', key: 'eve-abyss-sidebar-collapsed' },
   bazaar: { id: 'bazaarSidebar', reopen: 'bazaarSidebarReopen', key: 'eve-bazaar-sidebar-collapsed' },
-  pi: { id: 'piSidebar', reopen: 'piSidebarReopen', key: 'eve-pi-sidebar-collapsed' }
+  pi: { id: 'piSidebar', reopen: 'piSidebarReopen', key: 'eve-pi-sidebar-collapsed' },
+  echoes: { id: 'echoesSidebar', reopen: 'echoesSidebarReopen', key: 'eve-echoes-sidebar-collapsed' }
 };
 
 function currentSidebar() {
@@ -1619,6 +1639,9 @@ function initSidebar() {
   if (store.get('eve-pi-sidebar-collapsed') === '1') setSidebarCollapsed('piSidebar', 'piSidebarReopen', true);
   $('piSidebarCollapse').addEventListener('click', () => toggleSidebar('pi'));
   $('piSidebarReopen').addEventListener('click', () => toggleSidebar('pi'));
+  if (store.get('eve-echoes-sidebar-collapsed') === '1') setSidebarCollapsed('echoesSidebar', 'echoesSidebarReopen', true);
+  $('echoesSidebarCollapse').addEventListener('click', () => toggleSidebar('echoes'));
+  $('echoesSidebarReopen').addEventListener('click', () => toggleSidebar('echoes'));
   $('guideSidebarCollapse').addEventListener('click', () => toggleSidebar('guide'));
   $('guideSidebarReopen').addEventListener('click', () => toggleSidebar('guide'));
   $('courierSidebarCollapse').addEventListener('click', () => toggleSidebar('courier'));
@@ -3735,6 +3758,7 @@ function initHashRouting() {
     if (location.hash.startsWith('#abyss')) { if (state.currentView !== 'abyss') switchView('abyss'); else openAbyss(); return; }
     if (location.hash.startsWith('#bazaar')) { if (state.currentView !== 'bazaar') switchView('bazaar'); else openBazaar(); return; }
     if (location.hash.startsWith('#wh')) { if (state.currentView !== 'wh') switchView('wh'); else openWormhole(); return; }
+    if (location.hash.startsWith('#echoes')) { if (state.currentView !== 'echoes') switchView('echoes'); else openEchoes(); return; }
     if (location.hash.startsWith('#plaza')) { if (state.currentView !== 'plaza') switchView('plaza'); else openPlaza(); return; }
     if (location.hash.startsWith('#guide')) { if (state.currentView !== 'guide') switchView('guide'); else openGuides(); return; }
     if (location.hash.startsWith('#ai')) { if (state.currentView !== 'ai') switchView('ai'); return; }
@@ -3831,7 +3855,8 @@ const RAIL_GROUPS = [
   ['common', '常用', ['market', 'appraisal', 'fit', 'map', 'kb', 'plaza', 'ai']],
   ['trade', '交易', ['arb', 'contracts', 'courier', 'lp', 'abyss', 'bazaar']],
   ['make', '生产', ['industry', 'pi']],
-  ['space', '宇宙与战斗', ['sim', 'pilot', 'war', 'sov', 'wh']]
+  ['space', '宇宙与战斗', ['sim', 'pilot', 'war', 'sov', 'wh']],
+  ['echoes', '手游', ['echoes']]
 ];
 // 桌面版左侧菜单：入口分组、每组可折叠（记在本机）；底部「收起 / 展开」整栏只留图标。返回同步当前页高亮的函数
 const RAIL_NARROW = 1100;
@@ -7412,6 +7437,7 @@ function init() {
   if (location.hash.startsWith('#abyss')) switchView('abyss'); // 深渊市场
   if (location.hash.startsWith('#bazaar')) switchView('bazaar'); // 角色交易
   if (location.hash.startsWith('#wh')) switchView('wh'); // 虫洞
+  if (location.hash.startsWith('#echoes')) switchView('echoes'); // 手游
   if (location.hash.startsWith('#plaza')) switchView('plaza'); // 广场
   if (location.hash.startsWith('#guide')) switchView('guide'); // 教程
   if (location.hash.startsWith('#ai')) switchView('ai'); // AI 助手
@@ -7483,6 +7509,7 @@ const PAGE_PRELOAD = {
   abyss: () => loadAbyssModule().then((m) => m.preload()),
   bazaar: () => loadBazaarModule().then((m) => m.preload()),
   wh: () => loadWormholeModule().then((m) => m.preload()),
+  echoes: () => loadEchoesModule().then((m) => m.preload()),
   plaza: () => loadPlazaModule().then((m) => m.preload()),
   guide: () => loadGuidesModule().then((m) => m.preload()),
   appraisal: () => loadAppraisalModule()

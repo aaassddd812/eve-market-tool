@@ -2817,7 +2817,7 @@ td.loc {
   .server-status .status-text { max-width: 110px; overflow: hidden; text-overflow: ellipsis; }
 
   /* 两个视图的侧栏都变为左侧抽屉 */
-  #sidebar, #profileSidebar, #mapSidebar, #fitSidebar, #indSidebar, #lpSidebar, #courierSidebar, #guideSidebar, #sovSidebar, #abyssSidebar, #bazaarSidebar, #piSidebar {
+  #sidebar, #profileSidebar, #mapSidebar, #fitSidebar, #indSidebar, #lpSidebar, #courierSidebar, #guideSidebar, #sovSidebar, #abyssSidebar, #bazaarSidebar, #piSidebar, #echoesSidebar {
     position: absolute;
     top: 0;
     left: 0;
@@ -2829,8 +2829,8 @@ td.loc {
     box-shadow: var(--shadow-lg);
   }
 
-  #sidebar.collapsed > *, #profileSidebar.collapsed > *, #mapSidebar.collapsed > *, #fitSidebar.collapsed > *, #indSidebar.collapsed > *, #lpSidebar.collapsed > *, #courierSidebar.collapsed > *, #guideSidebar.collapsed > *, #sovSidebar.collapsed > *, #abyssSidebar.collapsed > *, #bazaarSidebar.collapsed > *, #piSidebar.collapsed > * { visibility: visible; }
-  #sidebar.drawer-open, #profileSidebar.drawer-open, #mapSidebar.drawer-open, #fitSidebar.drawer-open, #indSidebar.drawer-open, #lpSidebar.drawer-open, #courierSidebar.drawer-open, #guideSidebar.drawer-open, #sovSidebar.drawer-open, #abyssSidebar.drawer-open, #bazaarSidebar.drawer-open, #piSidebar.drawer-open { transform: none; }
+  #sidebar.collapsed > *, #profileSidebar.collapsed > *, #mapSidebar.collapsed > *, #fitSidebar.collapsed > *, #indSidebar.collapsed > *, #lpSidebar.collapsed > *, #courierSidebar.collapsed > *, #guideSidebar.collapsed > *, #sovSidebar.collapsed > *, #abyssSidebar.collapsed > *, #bazaarSidebar.collapsed > *, #piSidebar.collapsed > *, #echoesSidebar.collapsed > * { visibility: visible; }
+  #sidebar.drawer-open, #profileSidebar.drawer-open, #mapSidebar.drawer-open, #fitSidebar.drawer-open, #indSidebar.drawer-open, #lpSidebar.drawer-open, #courierSidebar.drawer-open, #guideSidebar.drawer-open, #sovSidebar.drawer-open, #abyssSidebar.drawer-open, #bazaarSidebar.drawer-open, #piSidebar.drawer-open, #echoesSidebar.drawer-open { transform: none; }
   .map-info { top: auto; left: 8px; right: 8px; bottom: 8px; width: auto; max-height: 58%; }
   .map-hint { display: none; }
   .map-zoom { right: 10px; bottom: auto; top: 10px; }
@@ -10862,3 +10862,93 @@ html[data-skin="eve"] .pl-stage .pl-ov th:hover { color: rgba(255, 255, 255, 0.9
 .pl-os-popw select option { background: #1b1f22; }
 .pl-fade { position: absolute; inset: 0; z-index: 57; pointer-events: none; background: #fff; animation: pl-fade 1.2s ease-out forwards; }
 @keyframes pl-fade { 0% { opacity: 0; } 25% { opacity: 0.85; } 100% { opacity: 0; } }
+
+/* ===== 手游（EVE Echoes / 无烬星河）===== */
+.ech-head { align-items: center; }
+.ech-head .ech-tabs { margin-left: auto; }
+.ech-badge { padding: 2px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent-primary); font-size: 0.75rem; font-weight: 600; cursor: help; }
+.ech-cats { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; margin-bottom: 16px; }
+.ech-cat { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 14px 16px; border-radius: var(--radius-lg); background: var(--bg-secondary); text-align: left; color: var(--text-primary); transition: background var(--transition-fast); }
+.ech-cat:hover { background: var(--bg-hover); }
+.ech-cat b { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ech-cat span { flex: none; font-size: 0.75rem; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.ech-crumbs { margin-bottom: 12px; font-size: 0.8125rem; color: var(--text-muted); }
+.ech-crumbs a { color: var(--text-secondary); }
+.ech-crumbs a:hover { color: var(--accent-primary); }
+.ech-h3 { margin: 16px 0 8px; font-size: 0.875rem; font-weight: 600; color: var(--text-secondary); }
+.ech-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 6px; }
+.ech-li { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-radius: var(--radius-md); background: var(--bg-secondary); text-align: left; font-size: 0.8125rem; color: var(--text-primary); }
+.ech-li:hover { background: var(--bg-hover); }
+.ech-li span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ech-li small { flex: none; padding: 0 6px; border-radius: 4px; background: var(--bg-tertiary); font-size: 0.6875rem; color: var(--text-muted); font-weight: 600; }
+.ech-title { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.ech-title h3 { font-size: 1.25rem; font-weight: 700; }
+.ech-sub { font-size: 0.8125rem; color: var(--text-muted); }
+.ech-names { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 12px; }
+.ech-name { display: inline-flex; align-items: baseline; gap: 6px; padding: 4px 10px; border-radius: 999px; background: var(--bg-secondary); font-size: 0.8125rem; color: var(--text-primary); }
+.ech-name:hover { background: var(--bg-hover); }
+.ech-name small { font-size: 0.6875rem; color: var(--text-muted); }
+.ech-desc { max-width: 820px; margin-bottom: 14px; line-height: 1.7; color: var(--text-secondary); white-space: pre-line; }
+.ech-slots { grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); margin-bottom: 14px; }
+.ech-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 12px; align-items: start; }
+.ech-card { padding: 12px 14px; border-radius: var(--radius-lg); background: var(--bg-secondary); }
+.ech-card h3 { margin-bottom: 8px; font-size: 0.875rem; font-weight: 600; }
+.ech-card a { color: var(--accent-primary); }
+.ech-attrs td { padding: 4px 0; }
+.ech-attrs td:first-child { padding-right: 10px; white-space: normal; }
+.ech-attrs tbody tr, .ech-res tbody tr { cursor: default; }
+.ech-attrs td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ech-bonus + .ech-bonus { margin-top: 10px; }
+.ech-bonus h4 { margin-bottom: 4px; font-size: 0.8125rem; font-weight: 600; color: var(--text-secondary); }
+.ech-bonus ul, .ech-req { margin: 0; padding-left: 18px; font-size: 0.8125rem; line-height: 1.7; }
+.ech-req .ech-req { padding-left: 16px; }
+.ech-bonus b, .ech-req b { font-variant-numeric: tabular-nums; }
+@media (max-width: 768px) {
+  .ech-slots { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .ech-slots > :last-child, .ech-fit-cards > :last-child { grid-column: auto; }
+  .ech-head .ech-tabs { margin-left: 0; }
+  .ech-cats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ech-list { grid-template-columns: minmax(0, 1fr); }
+}
+/* 手游装配 */
+.ech-fit-empty { padding: 32px 0; }
+.ech-fit-empty > p { margin-bottom: 16px; color: var(--text-secondary); }
+.ech-fit-bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+.ech-fit-ship { font-size: 1.125rem; font-weight: 700; color: var(--text-primary); }
+.ech-fit-ship:hover { color: var(--accent-primary); }
+.ech-fit-skill, .ech-fit-mode { display: inline-flex; align-items: center; gap: 6px; font-size: 0.8125rem; color: var(--text-secondary); }
+.ech-fit-acts { display: inline-flex; gap: 6px; margin-left: auto; flex-wrap: wrap; }
+.ech-fit-err { margin-bottom: 12px; padding: 8px 12px; border-radius: var(--radius-md); background: var(--sell-bg, rgba(239, 68, 68, 0.12)); color: var(--sell-color); font-size: 0.8125rem; }
+.ech-fit-cols { display: grid; grid-template-columns: minmax(280px, 380px) minmax(0, 1fr); gap: 16px; align-items: start; }
+.ech-fit-slots { display: flex; flex-direction: column; gap: 12px; }
+.ech-slot-group { padding: 10px 12px; border-radius: var(--radius-lg); background: var(--bg-secondary); }
+.ech-slot-group h4 { display: flex; align-items: baseline; gap: 8px; margin-bottom: 6px; font-size: 0.8125rem; font-weight: 600; color: var(--text-secondary); }
+.ech-slot-group h4 small { margin-left: auto; font-weight: 400; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.ech-slot { display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 4px 6px; border-radius: var(--radius-sm); font-size: 0.8125rem; }
+.ech-slot + .ech-slot { margin-top: 2px; }
+.ech-slot:hover { background: var(--bg-hover); }
+.ech-slot > a { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); }
+.ech-slot > a:hover { color: var(--accent-primary); }
+.ech-slot > small { flex: none; font-size: 0.75rem; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.ech-slot.bad > a { color: var(--sell-color); }
+.ech-slot.empty { width: 100%; justify-content: flex-start; padding-left: 12px; background: var(--bg-tertiary); color: var(--text-muted); }
+.ech-slot.empty:hover { color: var(--text-primary); }
+.ech-slot.empty.on { background: var(--accent-soft); color: var(--accent-primary); font-weight: 600; }
+.ech-state { flex: none; width: 14px; height: 14px; border-radius: 50%; background: var(--bg-tertiary); box-shadow: inset 0 0 0 2px var(--text-muted); }
+.ech-state.s-active { background: var(--buy-color); box-shadow: none; }
+.ech-state.s-overload { background: var(--sell-color); box-shadow: none; }
+.ech-slot-x { flex: none; width: 24px; height: 24px; border-radius: var(--radius-sm); color: var(--text-muted); font-size: 1rem; line-height: 1; }
+.ech-slot-x:hover { background: var(--bg-tertiary); color: var(--text-primary); }
+.ech-fit-cards { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); margin-bottom: 12px; }
+.ech-fit-grid { grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); }
+.ech-card h3 small { margin-left: 6px; font-weight: 400; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.ech-res th, .ech-res td { padding: 4px 0 4px 8px; }
+.ech-res th:first-child, .ech-res td:first-child { padding-left: 0; }
+.ech-res .num { text-align: right; font-variant-numeric: tabular-nums; }
+.ech-saved { margin-top: 16px; }
+.ech-saved-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 6px; }
+.ech-saved-row { display: flex; align-items: center; gap: 4px; }
+.ech-saved-row .ech-li { flex: 1; min-width: 0; background: var(--bg-tertiary); }
+@media (max-width: 1100px) { .ech-fit-cols { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 768px) { .ech-fit-acts { margin-left: 0; } }
+.ech-slot > small.bad { color: var(--sell-color); white-space: normal; text-align: right; }
