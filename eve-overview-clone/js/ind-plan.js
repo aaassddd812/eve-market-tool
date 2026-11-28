@@ -772,17 +772,25 @@ function drawPlan(body, tabs) {
   const deduct = P.stock !== 'none' || (P.running && S.running?.size);
   const shopRows = r.shop.map((s) => `<tr class="${s.toBuy ? '' : 'is-done'}"><td><div class="pi-prod">${icon(s.id, 20)}<span>${esc(X.tName(s.id))}${s.inv ? '<small title="发明用，费用已算在发明成本里">发明</small>' : ''}${isPi(s.id) ? `<button type="button" class="ind-pi-link" data-plan-pi="${s.id}" title="在行星工业规划里算怎么自己产">行星工业</button>` : ''}</span></div></td>
       <td class="num">${num(s.need)}</td>${deduct ? `<td class="num">${s.have ? num(s.have) : '—'}</td>` : ''}<td class="num"><b>${num(s.toBuy)}</b></td><td class="num">${isk(s.toBuy * s.unit)}</td>${shopFacs.size > 1 ? `<td class="pi-hide-sm ind-shop-to">${esc(s.to.join('、'))}</td>` : ''}</tr>`).join('');
+  // 合计：和计算器、市场中心一样的指标卡片，数字后面的单位小一号
+  const unit = (text, u = 'ISK') => (text === '—' ? text : `${text}<span class="unit">${u}</span>`);
+  const span = X.fmtTime(r.schedule.span).replace(/(\d+) (天|小时|分钟|分)/g, '$1<span class="unit">$2</span> ').trim();
+  const chip = (label, v) => `<span class="mk-chip"><small>${label}</small><b>${isk(v)}</b></span>`;
   body.innerHTML = tabs + `
-    <div class="pi-card pi-detail">
-      <div class="pi-stats ind-stats">
-        <div><span>材料（购买）</span><b>${isk(r.matCost)}</b></div>
-        <div><span>安装费</span><b>${isk(r.install)}</b></div>
-        ${r.invCost ? `<div><span>发明</span><b>${isk(r.invCost)}</b></div>` : ''}
-        ${r.bpCost ? `<div><span>蓝图</span><b>${isk(r.bpCost)}</b></div>` : ''}
-        <div><span>卖出所得</span><b>${isk(r.revenue)}</b></div>
-        <div class="${r.profit >= 0 ? 'pi-stat-main' : 'ind-stat-loss'}"><span>总利润</span><b>${isk(r.profit)}</b></div>
-        <div><span>全部完成约</span><b>${X.fmtTime(r.schedule.span)}</b></div>
+    <div class="ind-result">
+      <div class="stats-grid ind-cards ind-cards-4">
+        <div class="stat-card tone-amber"><div class="stat-label">总成本</div><div class="stat-value">${unit(isk(r.total))}</div>
+          <div class="stat-meta">${r.on.length} 种产品</div></div>
+        <div class="stat-card"><div class="stat-label">卖出所得</div><div class="stat-value">${unit(isk(r.revenue))}</div>
+          <div class="stat-meta">已扣卖出税${X.F.prod === 'sell' ? '和中介费' : ''}</div></div>
+        <div class="stat-card ${r.profit >= 0 ? 'buy' : 'sell'}"><div class="stat-label">总利润</div><div class="stat-value">${unit(isk(r.profit))}</div>
+          <div class="stat-meta">利润率 ${r.revenue ? ((r.profit / r.revenue) * 100).toFixed(1) : '0.0'}%</div></div>
+        <div class="stat-card tone-violet"><div class="stat-label">全部完成约</div><div class="stat-value">${span}</div>
+          <div class="stat-meta">${r.schedule.bars.length} 个任务</div></div>
       </div>
+      <div class="mk-ind ind-cost">${chip('材料（购买）', r.matCost)}${chip('安装费', r.install)}${r.invCost ? chip('发明', r.invCost) : ''}${r.bpCost ? chip('蓝图', r.bpCost) : ''}</div>
+    </div>
+    <div class="pi-card pi-detail">
       <div class="pi-card-head"><h3>产品</h3>${r.off ? `<span class="text-muted">已停用 ${r.off} 项，不计入购物清单、产线和合计</span>` : ''}<span class="toolbar-spacer"></span><button type="button" class="btn btn-ghost btn-sm" data-plan-fit title="把游戏里的配装拆成能造的舰船和装备加入规划">粘贴配装</button><button type="button" class="btn btn-ghost btn-sm" data-plan-clear>清空规划</button></div>
       ${fitPanel()}
       <div class="pi-table-wrap"><table class="pi-table ind-plan-items"><thead><tr><th title="停用的产品照样显示成本和利润，但不计入购物清单、产线和合计">启用</th><th>产品</th><th class="num">流程</th><th class="num pi-hide-sm" title="拆成几个任务放到不同产线同时造。空着 = 自动（灰色数字是自动拆出的批数）；填了就照填的拆，清空恢复自动">分批</th><th class="num pi-hide-sm">ME / TE</th><th class="num">产出</th><th class="num pi-hide-sm">成本</th><th class="num pi-hide-sm">卖出</th><th class="num">利润</th><th></th></tr></thead><tbody>${itemRows}</tbody></table></div>

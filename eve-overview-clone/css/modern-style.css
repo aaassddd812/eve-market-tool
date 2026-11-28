@@ -4300,18 +4300,20 @@ html.pie-open { overflow: hidden; }
 .ind-market { margin-left: auto; height: 32px; }
 .ind-inputs { display: flex; align-items: flex-end; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
 .ind-inputs .pi-num { width: 110px; }
+.pi-detail > .ind-inputs:last-child { margin-bottom: 0; }
 .ind-invent { align-self: center; }
 .ind-inputs .pi-input:disabled { opacity: 0.6; cursor: not-allowed; }
 .ind-melock { display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 12px; border: 0; border-radius: var(--radius-md); background: var(--bg-tertiary); color: var(--text-secondary); font: inherit; font-size: 0.75rem; white-space: nowrap; cursor: pointer; }
 .ind-melock:hover { color: var(--text-primary); }
 .ind-melock.open { background: var(--accent-soft); color: var(--accent-primary); }
-.ind-stats { grid-template-columns: repeat(7, minmax(0, 1fr)); }
-.ind-stats b small { font-size: 0.6875rem; color: var(--text-muted); font-weight: 400; }
-.ind-stat-loss { background: color-mix(in srgb, var(--sell-color) 13%, transparent) !important; }
-.ind-stat-loss b { color: var(--sell-color); }
-.ind-breakdown { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 0.8125rem; color: var(--text-secondary); }
-.ind-breakdown b { color: var(--text-primary); font-variant-numeric: tabular-nums; }
-.ind-breakdown small { color: var(--text-muted); font-size: 0.6875rem; }
+/* 计算器 / 制造规划的合计：用市场中心的指标卡片（.stat-card，数字后面单位小一号），下面一排成本构成小标签 */
+.ind-result { display: flex; flex-direction: column; gap: 10px; }
+#indBody > .ind-result + .pi-card { margin-top: var(--spacing-md); }
+.ind-result .ind-cards { margin-bottom: 0; }
+.ind-cards-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.ind-card-muted { --tone: var(--text-muted); }
+.ind-result .ind-cost { margin: 0; }
+.ind-cost .mk-chip { cursor: default; }
 .ind-mats tr.is-build td { background: color-mix(in srgb, var(--accent-primary) 6%, transparent); }
 .ind-build-btn { display: inline-flex; flex-direction: column; align-items: center; min-width: 56px; padding: 2px 8px; border: 1px solid var(--border-secondary); border-radius: var(--radius-sm); font-size: 0.75rem; color: var(--text-secondary); line-height: 1.3; }
 .ind-build-btn small { font-size: 0.625rem; color: var(--text-muted); }
@@ -4341,11 +4343,12 @@ html.pie-open { overflow: hidden; }
 .ind-status { padding: 1px 8px; border-radius: 999px; font-size: 0.6875rem; background: var(--bg-tertiary); color: var(--text-secondary); }
 .ind-status.active { background: var(--accent-soft); color: var(--accent-primary); }
 .ind-status.ready { background: color-mix(in srgb, var(--buy-color) 15%, transparent); color: var(--buy-color); }
-@media (max-width: 1100px) { .ind-stats { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+@media (max-width: 1280px) { .ind-cards-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 @media (max-width: 768px) {
   .ind-tabs { display: flex; }
   .ind-tabs button { flex: 1; padding: 0 6px; }
-  .ind-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ind-cards-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ind-cards-4 > :last-child { grid-column: auto; }
   .ind-scope, .ind-copy { margin-left: 0; }
 }
 
@@ -6115,6 +6118,8 @@ td .hc-sub { display: inline; margin-left: 6px; }
 .ind-gantt-axis span:last-child { transform: translateX(-100%); }
 @media (max-width: 640px) {
   .ind-research { grid-template-columns: 1fr; }
+  .ind-prod-head { flex-wrap: wrap; }
+  .ind-prod-head > div { flex: 1; min-width: 0; }
   .ind-head-btns { margin-left: 0; width: 100%; }
 }
 
@@ -9673,6 +9678,18 @@ html[data-skin="eve"] .ai-send { border-radius: var(--radius-lg); }
 .fit-dot.lock { cursor: not-allowed; opacity: .55; }
 .fit-dot.lock:hover { box-shadow: none; }
 .fit-dot.lock:not(.on) { box-shadow: inset 0 0 0 2px var(--border-secondary); }
+/* 这套装配单独改过的技能：名字前一个小圆点 */
+.fit-csk-own { flex: none; width: 6px; height: 6px; margin-right: -4px; border-radius: 50%; background: var(--accent-primary); }
+.fit-csk-scope { flex: none; }
+/* 装配页左侧「技能」标签：全局技能表（所有装配共用） */
+.fit-gsk-acts { display: flex; flex-wrap: wrap; gap: 6px; padding: 2px 12px 8px; }
+.fit-gsk-list { display: flex; flex-direction: column; gap: 4px; padding: 2px 0 8px 6px; }
+.fit-gsk-gacts { display: flex; gap: 14px; padding: 0 2px 2px; font-size: 0.75rem; }
+.fit-csk.fit-gsk { gap: 8px; padding: 5px 8px; }
+.fit-gsk .fit-dots { gap: 3px; }
+.fit-gsk .fit-dot { width: 14px; height: 14px; }
+.fit-dot.need { background: color-mix(in srgb, var(--accent-primary) 35%, transparent); box-shadow: none; }   /* 当前装配要求抬上去的等级 */
+.fit-group-head span.fit-gsk-low { background: color-mix(in srgb, var(--warning) 16%, transparent); color: var(--warning); }
 
 /* ===== 驾驶模拟（pilot.js）：游戏客户端原版贴图 + EVE Sans Neue 字体（assets/eveui/，版权归 CCP）===== */
 @font-face { font-family: "EVE Sans Neue"; src: url("../assets/eveui/fonts/evesansneue-regular.otf") format("opentype"); font-weight: 400; font-display: swap; }

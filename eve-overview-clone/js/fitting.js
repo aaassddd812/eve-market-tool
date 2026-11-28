@@ -37,7 +37,8 @@ const TABS = [
   ['module', '装备', [FE.CAT.module, FE.CAT.subsystem]],
   ['charge', '弹药', [FE.CAT.charge]],
   ['drone', '无人机', [FE.CAT.drone, FE.CAT.fighter]],
-  ['implant', '植入体', [FE.CAT.implant]]
+  ['implant', '植入体', [FE.CAT.implant]],
+  ['skill', '技能', [FE.CAT.skill]]   // 全局「自定义」技能表（技能来源选「自定义」时按它算）
 ];
 // 科技 I 里衍生等级 ≥ 1 的是衍生装备（紧凑型、持久型、受限型、聚焦型等），原版衍生等级为 0
 const metaTag = (t) => META[t.meta] || (t.meta === 1 && t.attrs.get(633) > 0 ? ['衍生', 'derived'] : null);
@@ -398,6 +399,9 @@ function normalize(f) {
   fit.drones = (f.drones || []).filter((d) => F.data.types.has(d.type)).map((d) => ({ type: d.type, count: d.count || 1, active: d.active || 0 }));
   fit.implants = (f.implants || []).filter((id) => F.data.types.has(id));
   if (F.data.modes.get(fit.ship)?.includes(f.mode)) fit.mode = f.mode;   // 舰船模式（战术驱逐舰等），没有就是第一个
+  // 这套装配单独设的技能等级（技能来源「自定义」时盖过全局技能表）：{ 技能 id: 等级 }
+  const own = f.skills && typeof f.skills === 'object' ? Object.entries(f.skills).filter(([k, v]) => type(Number(k))?.category === FE.CAT.skill && v >= 0 && v <= 5) : [];
+  if (own.length) fit.skills = Object.fromEntries(own.map(([k, v]) => [k, Math.round(v)]));
   return fit;
 }
 
@@ -444,6 +448,7 @@ function bindSidebar() {
     setTab(b.dataset.fitTab);
   });
   $('fitBrowser').addEventListener('click', (e) => {
+    if (F.tab === 'skill' && onSkillTabClick(e)) return;
     const toggle = e.target.closest('[data-fit-group]');
     if (toggle) {
       const id = toggle.dataset.fitGroup;
@@ -585,6 +590,8 @@ function setTab(tab) {
 
 function renderBrowserTabs() {
   $('fitBrowserTabs').innerHTML = TABS.map(([key, label]) => `<button data-fit-tab="${key}" class="${F.tab === key ? 'active' : ''}">${label}</button>`).join('');
+  const input = $('fitSearch');
+  if (input) input.placeholder = F.tab === 'skill' ? '搜索技能（中英文）' : '搜索舰船 / 装备（中英文）';
 }
 
 // 当前标签页、筛选条件下可见的物品
@@ -672,6 +679,7 @@ function fuzzyScore(t, q) {
 function renderBrowser() {
   if (!F.data) return;
   const box = $('fitBrowser');
+  if (F.tab === 'skill') { box.innerHTML = skillTabHtml(); return; }
   if (F.tab === 'ship') buildFitIndex();
   const list = tabTypes().filter(visible);
   const head = [];
@@ -1338,7 +1346,7 @@ const fitView = () => { try { return localStorage.getItem(VIEW_KEY) === 'radial'
 // ---------- 每艘船的草稿 ----------
 // 换船、打开已保存的装配、新建、导入前，把当前装配记为这艘船的草稿（只记有装备且与已保存版本不同的）；
 // 换回这艘船时载入草稿，没有草稿就从空船开始；保存装配后清掉这艘船的草稿
-const fitBody = (f) => JSON.stringify([f.name || '', FE.SLOTS.map((s) => (f.slots[s] || []).filter(Boolean)), f.drones || [], f.implants || []]);
+const fitBody = (f) => JSON.stringify([f.name || '', FE.SLOTS.map((s) => (f.slots[s] || []).filter(Boolean)), f.drones || [], f.implants || [], f.skills || {}]);
 function isUnsaved(f) {
   if (!f || (!FE.SLOTS.some((s) => f.slots[s].some(Boolean)) && !f.drones.length)) return false;
   const saved = f.id && savedFits().find((x) => x.id === f.id);
@@ -1645,7 +1653,7 @@ function renderFit() {
       <span>技能</span>
       <div class="segmented" role="group" aria-label="技能来源">
         <button data-fit-skill="max" class="${F.skillMode === 'max' ? 'active' : ''}">全部 5 级</button>
-        <button data-fit-skill="custom" class="${F.skillMode === 'custom' ? 'active' : ''}" title="把影响这套装配的技能逐个设成想要的等级">自定义</button>
+        <button data-fit-skill="custom" class="${F.skillMode === 'custom' ? 'active' : ''}" title="按左侧「技能」页设的等级算，也可以只改这套装配">自定义</button>
         <button data-fit-skill="esi" class="${F.skillMode === 'esi' ? 'active' : ''}"${bound ? '' : ' disabled title="需要先绑定 ESI"'}>${F.esi && F.skillMode === 'esi' ? app.esc(F.esi.name) + ' 的技能' : '按 ESI 角色'}</button>
       </div>
       <div class="segmented fit-view-seg" role="group" aria-label="装备显示方式">
@@ -2572,7 +2580,7 @@ async function onMainClick(e) {
     saveSettings();
     if (mode === 'esi') await loadEsiSkills();
     recompute();
-    if (mode === 'custom') openCsk();
+    if (F.tab === 'skill') renderBrowser();   // 技能页顶上的「用于当前装配」跟着变
     return;
   }
   if (el('[data-fit-my-implants]')) { importMyImplants(); return; }
@@ -2619,9 +2627,11 @@ function onMainInput(e) {
 const IMPACT = { key: '', set: null, job: 0 };
 
 // ---------- 自定义技能等级（技能来源「自定义」） ----------
-// 用户改过的等级存在本机（所有装配共用）；没改过的按 5 级。实际等级不低于这套装配的要求（舰船 / 装备 / 弹药 / 无人机 / 植入体
-// 需要的技能及其前置），换了要求更高的装备会自动抬上去，用户的设置保留不动。
+// 全局技能表：左侧「技能」页设的等级存在本机，所有装配共用，没改过的按 5 级；
+// 每套装配还能在「设置技能等级」弹窗里单独改（fit.skills，跟着装配保存），单独改过的盖过全局。
+// 实际等级不低于这套装配的要求（舰船 / 装备 / 弹药 / 无人机 / 植入体需要的技能及其前置），换了要求更高的装备会自动抬上去，用户的设置保留不动。
 const CUSTOM_KEY = 'eve-fit-custom-skills';
+const CSK_SCOPE_KEY = 'eve-fit-csk-scope';   // 弹窗里的改动存到哪：fit 只这套装配 / all 全局技能表
 let customMap = null;
 function customSaved() {
   if (!customMap) {
@@ -2631,6 +2641,7 @@ function customSaved() {
   return customMap;
 }
 const saveCustom = () => app.store.setJSON(CUSTOM_KEY, Object.fromEntries(customSaved()));
+const globalLevel = (id) => customSaved().get(id) ?? 5;
 // 这套装配要求的最低等级：技能 id -> 等级
 function requiredLevels(fit = F.fit) {
   if (!fit || !F.data) return new Map();
@@ -2639,8 +2650,20 @@ function requiredLevels(fit = F.fit) {
 function customLevels(fit = F.fit) {
   const req = requiredLevels(fit);
   const saved = customSaved();
-  return new Map(F.data.skills.map((t) => [t.id, Math.max(saved.get(t.id) ?? 5, req.get(t.id) || 0)]));
+  const own = fit?.skills || {};
+  return new Map(F.data.skills.map((t) => [t.id, Math.max(own[t.id] ?? saved.get(t.id) ?? 5, req.get(t.id) || 0)]));
 }
+// 改这套装配单独的等级（null 或和全局一样就去掉，之后跟着全局走）
+function setOwn(id, lv) {
+  const own = { ...(F.fit.skills || {}) };
+  if (lv == null || lv === globalLevel(id)) delete own[id]; else own[id] = lv;
+  if (Object.keys(own).length) F.fit.skills = own; else delete F.fit.skills;
+}
+// 改全局技能表（5 级不用存）
+function setGlobal(id, lv) {
+  if (lv >= 5) customSaved().delete(id); else customSaved().set(id, lv);
+}
+const cskScope = () => (app.store.get(CSK_SCOPE_KEY) === 'all' ? 'all' : 'fit');
 // 影响这套装配属性的技能（所有带效果的技能逐个降到 0 级试算，分批让出主线程；装配不变时用缓存）
 const CIMPACT = { key: '', set: null, job: 0 };
 function customImpact() {
@@ -2666,11 +2689,13 @@ function customImpact() {
   return null;
 }
 // 自定义技能弹窗：按技能分组列出影响这套装配的技能和装配要求的技能，每个技能 5 个点，点第 n 个点就是 n 级
-// （再点当前等级的那个点降一级；低于装配要求的点锁住）
+// （再点当前等级的那个点降一级；低于装配要求的点锁住）。顶上选改动存到这套装配还是全局技能表
 function cskBodyHtml() {
   const impact = customImpact();
   const req = requiredLevels();
   const levels = customLevels();
+  const own = F.fit.skills || {};
+  const scope = cskScope();
   const ids = new Set([...(impact || []), ...req.keys()]);
   const groups = new Map();
   for (const id of ids) {
@@ -2682,13 +2707,15 @@ function cskBodyHtml() {
   }
   const low = [...ids].filter((id) => (levels.get(id) ?? 5) < 5).length;
   const body = [...groups].sort((a, b) => a[0].localeCompare(b[0], 'zh')).map(([g, list]) => `<div class="fit-csk-group"><h5>${app.esc(g)}</h5>${list.sort((a, b) => a.name.localeCompare(b.name, 'zh')).map((t) => {
-    const min = req.get(t.id) || 0, lv = levels.get(t.id);
+    const min = req.get(t.id) || 0, lv = levels.get(t.id), mine = own[t.id] != null;
     const dots = [1, 2, 3, 4, 5].map((n) => `<button type="button" class="fit-dot${n <= lv ? ' on' : ''}${n <= min ? ' lock' : ''}" data-fit-csk-dot="${t.id}:${n}" title="${n <= min ? `这套装配至少要 ${min} 级` : n + ' 级'}" aria-label="${n} 级"></button>`).join('');
-    return `<div class="fit-csk${lv < 5 ? ' is-low' : ''}" title="${impact && !impact.has(t.id) ? '只是前置要求，本身不影响属性' : ''}"><span class="fit-csk-name">${app.esc(t.name)}</span><span class="fit-dots">${dots}</span><b class="fit-csk-lv">${lv}</b></div>`;
+    return `<div class="fit-csk${lv < 5 ? ' is-low' : ''}" title="${impact && !impact.has(t.id) ? '只是前置要求，本身不影响属性' : ''}">${mine ? `<i class="fit-csk-own" title="只改了这套装配（全局 ${globalLevel(t.id)} 级）"></i>` : ''}<span class="fit-csk-name">${app.esc(t.name)}</span><span class="fit-dots">${dots}</span><b class="fit-csk-lv">${lv}</b></div>`;
   }).join('')}</div>`).join('');
-  return `<div class="fit-csk-acts"><button type="button" class="btn btn-ghost btn-sm" data-fit-csk-all="5">全部 5 级</button><button type="button" class="btn btn-ghost btn-sm" data-fit-csk-all="min">全部降到装配要求</button>${app.hasEsiToken() ? '<button type="button" class="btn btn-ghost btn-sm" data-fit-csk-all="esi">按 ESI 角色填入</button>' : ''}
+  return `<div class="fit-csk-acts">
+      <div class="segmented fit-csk-scope" role="group" aria-label="改动保存到"><button type="button" data-fit-csk-scope="fit" class="${scope === 'fit' ? 'active' : ''}">只改这套装配</button><button type="button" data-fit-csk-scope="all" class="${scope === 'all' ? 'active' : ''}">改全局</button></div>
+      ${Object.keys(own).length ? '<button type="button" class="btn btn-ghost btn-sm" data-fit-csk-reset>恢复成全局设置</button>' : ''}</div>
+    <div class="fit-csk-acts"><button type="button" class="btn btn-ghost btn-sm" data-fit-csk-all="5">全部 5 级</button><button type="button" class="btn btn-ghost btn-sm" data-fit-csk-all="min">全部降到装配要求</button>${app.hasEsiToken() ? '<button type="button" class="btn btn-ghost btn-sm" data-fit-csk-all="esi">按 ESI 角色填入</button>' : ''}
       <span class="text-muted">${impact ? `${ids.size} 项${low ? `，${low} 项低于 5 级` : ''}` : '正在找影响这套装配的技能…'}</span></div>
-    <p class="fit-hint">点第几个点就是几级，再点一次降一级；锁住的点是这套装配的最低要求。改动对所有装配生效，存在本机</p>
     ${body || (impact ? '<p class="text-muted">这套装配没有用到可调的技能</p>' : '')}`;
 }
 function renderCsk() {
@@ -2712,35 +2739,102 @@ function openCsk() {
   modal.hidden = false;
   renderCsk();
 }
+// 弹窗里改了等级：按选的范围存到这套装配或全局技能表（改全局时去掉这套装配对这个技能的单独设置，免得改了看不到变化）
+function cskSet(pairs) {
+  const all = cskScope() === 'all';
+  for (const [id, lv] of pairs) {
+    if (all) { setGlobal(id, lv); setOwn(id, null); } else setOwn(id, lv);
+  }
+  if (all) saveCustom();
+  recompute();
+  renderCsk();
+  if (F.tab === 'skill') renderBrowser();
+}
 async function onCskClick(e) {
   const el = (sel) => e.target.closest(sel);
   let x;
   if (el('[data-fit-csk-close]')) { $('fitCskModal').hidden = true; return; }
+  if ((x = el('[data-fit-csk-scope]'))) { app.store.set(CSK_SCOPE_KEY, x.dataset.fitCskScope); renderCsk(); return; }
+  if (el('[data-fit-csk-reset]')) { delete F.fit.skills; recompute(); renderCsk(); return; }
   if ((x = el('[data-fit-csk-dot]'))) {
     const [id, n] = x.dataset.fitCskDot.split(':').map(Number);
     const min = requiredLevels().get(id) || 0;
     const cur = customLevels().get(id);
     const lv = Math.max(min, n === cur ? n - 1 : n);
     if (lv === cur) return;
-    customSaved().set(id, lv);
-    saveCustom();
-    recompute();
-    renderCsk();
+    cskSet([[id, lv]]);
     return;
   }
   if ((x = el('[data-fit-csk-all]'))) {
     const how = x.dataset.fitCskAll;
     const ids = [...new Set([...(CIMPACT.set || []), ...requiredLevels().keys()])];
-    const m = customSaved();
     if (how === 'esi') {
       if (!F.esi) await loadEsiQuiet2();
       if (!F.esi) { app.showToast('读取角色技能失败', 'error'); return; }
-      for (const id of ids) m.set(id, F.esi.levels.get(id) || 0);
-    } else for (const id of ids) m.set(id, how === '5' ? 5 : 0);   // 降到 0 后按装配要求自动抬到最低
-    saveCustom();
-    recompute();
-    renderCsk();
+      cskSet(ids.map((id) => [id, F.esi.levels.get(id) || 0]));
+    } else cskSet(ids.map((id) => [id, how === '5' ? 5 : 0]));   // 降到 0 后按装配要求自动抬到最低
   }
+}
+
+// 左侧「技能」页：全局技能表（所有装配共用），按技能分组，每个技能 5 个点。当前装配要求更高的，多出来的几个点用浅色标出（算的时候按要求）
+function skillTabHtml() {
+  const saved = customSaved();
+  const req = F.fit ? requiredLevels() : new Map();
+  const q = F.query;
+  const list = q ? F.data.skills.filter((t) => fuzzyScore(t, q) != null) : F.data.skills;
+  const groups = new Map();
+  for (const t of list) {
+    if (!groups.has(t.group)) groups.set(t.group, []);
+    groups.get(t.group).push(t);
+  }
+  const head = `<div class="fit-gsk-acts"><button type="button" class="btn btn-ghost btn-sm" data-fit-gsk-all="5">全部 5 级</button><button type="button" class="btn btn-ghost btn-sm" data-fit-gsk-all="0">全部 0 级</button>${app.hasEsiToken() ? '<button type="button" class="btn btn-ghost btn-sm" data-fit-gsk-all="esi">按 ESI 角色填入</button>' : ''}${F.fit && F.skillMode !== 'custom' ? '<button type="button" class="btn btn-ghost btn-sm" data-fit-gsk-use>用于当前装配</button>' : ''}</div>`;
+  if (!groups.size) return head + '<p class="legend-empty">没有匹配的技能</p>';
+  const row = (t) => {
+    const lv = saved.get(t.id) ?? 5, need = req.get(t.id) || 0;
+    const dots = [1, 2, 3, 4, 5].map((n) => `<button type="button" class="fit-dot${n <= lv ? ' on' : n <= need ? ' need' : ''}" data-fit-gsk-dot="${t.id}:${n}" aria-label="${n} 级"></button>`).join('');
+    return `<div class="fit-csk fit-gsk${lv < 5 ? ' is-low' : ''}"${need > lv ? ` title="当前装配至少要 ${need} 级，按 ${need} 级算"` : ''}><span class="fit-csk-name">${app.esc(t.name)}</span><span class="fit-dots">${dots}</span><b class="fit-csk-lv">${lv}</b></div>`;
+  };
+  return head + [...groups].map(([gid, ts]) => [gid, F.data.groups.get(gid)?.name || '其他', ts]).sort((a, b) => a[1].localeCompare(b[1], 'zh')).map(([gid, name, ts]) => {
+    const key = 'sk' + gid;
+    const open = Boolean(q) || F.open.has(key);
+    const low = ts.filter((t) => (saved.get(t.id) ?? 5) < 5).length;
+    return `<div class="fit-group${open ? ' open' : ''}">
+      <button class="fit-group-head" data-fit-group="${key}"><svg class="category-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"/></svg><b>${app.esc(name)}</b>${low ? `<span class="fit-gsk-low" title="${low} 项低于 5 级">${low}</span>` : ''}<span>${ts.length}</span></button>
+      ${open ? `<div class="fit-group-kids fit-gsk-list">${q ? '' : `<div class="fit-gsk-gacts"><button type="button" class="link-btn" data-fit-gsk-group="${gid}:5">本组全部 5 级</button><button type="button" class="link-btn" data-fit-gsk-group="${gid}:0">本组全部 0 级</button></div>`}${ts.sort(byName).map(row).join('')}</div>` : ''}
+    </div>`;
+  }).join('');
+}
+function onSkillTabClick(e) {
+  const el = (sel) => e.target.closest(sel);
+  let x;
+  const apply = (pairs) => {
+    for (const [id, lv] of pairs) setGlobal(id, lv);
+    saveCustom();
+    if (F.fit && F.skillMode === 'custom') recompute();
+    renderBrowser();
+  };
+  if ((x = el('[data-fit-gsk-dot]'))) {
+    const [id, n] = x.dataset.fitGskDot.split(':').map(Number);
+    apply([[id, n === globalLevel(id) ? n - 1 : n]]);
+    return true;
+  }
+  if ((x = el('[data-fit-gsk-group]'))) {
+    const [gid, lv] = x.dataset.fitGskGroup.split(':').map(Number);
+    apply(F.data.skills.filter((t) => t.group === gid).map((t) => [t.id, lv]));
+    return true;
+  }
+  if ((x = el('[data-fit-gsk-all]'))) {
+    const how = x.dataset.fitGskAll;
+    if (how !== 'esi') { apply(F.data.skills.map((t) => [t.id, Number(how)])); return true; }
+    (async () => {
+      if (!F.esi) await loadEsiQuiet2();
+      if (!F.esi) { app.showToast('读取角色技能失败', 'error'); return; }
+      apply(F.data.skills.map((t) => [t.id, F.esi.levels.get(t.id) || 0]));
+    })();
+    return true;
+  }
+  if (el('[data-fit-gsk-use]')) { F.skillMode = 'custom'; saveSettings(); recompute(); renderBrowser(); return true; }
+  return false;
 }
 function skillImpact() {
   const f = F.fit;

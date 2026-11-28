@@ -21,7 +21,7 @@
 //          × 蓝图要求的专属技能（industry-data 的 skt：T2 要求的工程学 / 物理学、高级舰船建造研究等每级 1%）× 制造植入体（BX-801/802/804）
 //   发明成功率 = 基础 × (1 + 科学技能之和/30 + 加密技能/40) × 解码器倍数；发明安装费以产品 EIV 的 2% 为基数
 import { SERVER, HUB, HUB_NAME, serverKey } from './server.js?v=s4';
-import * as Plan from './ind-plan.js?v=v20';
+import * as Plan from './ind-plan.js?v=v21';
 import * as Chain from './ind-chain.js?v=5';
 import * as IS from './ind-structs.js?v=6';
 import { skPage } from './skeleton.js?v=v18';
@@ -76,7 +76,7 @@ const F = {
   tab: 'calc', sys: JITA, fac: 'npc', rig: 0, rfac: 35836, rrig: 0, tax: 1, reproc: 69.6, oreM3: 0,
   mat: 'sell', prod: 'sell', skills: 'all5', me: 10, te: 20, subMe: 10, imp: { m: 0, me: 0, te: 0, c: 0 },
   scope: 'region', jumps: 10, sec: { high: true, low: true, null: false },
-  rankCat: 'all', rankTech: 'all', rankAct: 'm', rankSkill: false, rankOwned: false, rankVol: 0, rankScore: 0, rankSort: 'ph', rankDir: 'desc', rankSize: 100, rankNoOrders: false, idx: 'manufacturing', whereSort: null, whereDir: 'asc'
+  rankCat: 'all', rankTech: 'all', rankAct: 'm', rankSkill: false, rankOwned: false, rankVol: 0, rankScore: 0, rankSort: 'ph', rankDir: 'desc', rankSize: 100, rankNoOrders: false, idx: 'manufacturing', whereSort: null, whereDir: 'asc', matSort: null, matDir: 'desc'
 };
 const C = { pid: 0, runs: 1, me: null, te: null, dec: 0, invent: true, build: new Set(), bpMode: null, bpoRuns: 100 };
 const SIDE = { q: '', open: new Set(), pane: 'catalog' };   // pane：侧栏标签 catalog 物品分类 / recent 最近查看
@@ -116,6 +116,7 @@ export function initIndustry(context) {
   if (F.rankSort === 'run') F.rankSort = 'profit';   // 旧版「每流程利润」按钮
   if (!RANK_SORT_DIR[F.rankSort]) { F.rankSort = 'ph'; F.rankDir = 'desc'; }
   if (!WHERE_SORT_DIR[F.whereSort]) { F.whereSort = F.idx || 'manufacturing'; F.whereDir = 'asc'; }
+  if (F.matSort && !MAT_SORT_DIR[F.matSort]) F.matSort = null;   // 未点过表头时按蓝图原顺序
   window.addEventListener('eve-all-chars', () => { if (!$('industryView').hidden && F.tab === 'mine') renderMine($('indBody')); });
 }
 
@@ -123,6 +124,7 @@ export function initIndustry(context) {
 const RANK_SORT_DIR = { name: 'asc', perUnit: 'asc', unit: 'desc', profit: 'desc', margin: 'desc', ph: 'desc', m3: 'desc', daily: 'desc', pd: 'desc', score: 'desc' };
 const WHERE_SORT_DIR = { name: 'asc', region: 'asc', manufacturing: 'asc', invention: 'asc', reaction: 'asc', copying: 'asc',
   researching_material_efficiency: 'asc', researching_time_efficiency: 'asc', jumps: 'asc', stations: 'desc' };
+const MAT_SORT_DIR = { name: 'asc', base: 'desc', qty: 'desc', price: 'desc', total: 'desc' };
 const sortTh = (attr, cur, dir, key, label, cls = '') => {
   const on = cur === key;
   return `<th class="sortable${cls ? ' ' + cls : ''}${on ? ' sorted' : ''}" data-${attr}="${key}" data-dir="${on ? dir : ''}" aria-sort="${on ? (dir === 'asc' ? 'ascending' : 'descending') : 'none'}" tabindex="0">${label}</th>`;
@@ -827,13 +829,16 @@ async function renderCalc(body) {
   }
   if (F.tab !== 'calc' || !$('indCalc')) return;
   drawCalc();
-  dailyVolume(C.pid).then((h) => { const el = $('indVol'); if (el && h) el.innerHTML = `${ctx.formatNumber(Math.round(h.vol))}<small> 件/天</small>`; else if (el) el.textContent = '—'; });
+  dailyVolume(C.pid).then((h) => { const el = $('indVol'); if (el && h) el.innerHTML = unitVal(ctx.formatNumber(Math.round(h.vol)), '件'); else if (el) el.textContent = '—'; });
 }
 
 function fmtTime(secs) {
   const d = Math.floor(secs / 86400), h = Math.floor((secs % 86400) / 3600), m = Math.round((secs % 3600) / 60);
   return d ? `${d} 天 ${h} 小时` : h ? `${h} 小时 ${m} 分` : `${m} 分钟`;
 }
+// 指标卡片（和市场中心的统计卡片同一套样式）：数字后面的单位（ISK、件、天 / 小时 / 分钟）用小一号的灰字
+const unitVal = (text, unit = 'ISK') => (text === '—' ? text : `${text}<span class="unit">${unit}</span>`);
+const timeVal = (secs) => fmtTime(secs).replace(/(\d+) (天|小时|分钟|分)/g, '$1<span class="unit">$2</span> ').trim();
 
 function drawCalc() {
   const el = $('indCalc');
@@ -854,13 +859,19 @@ function drawCalc() {
   const meta = D.data.metas[t[4]] || '';
   const decOpts = Object.entries(D.data.decryptors).map(([id, d]) => `<option value="${id}"${C.dec === Number(id) ? ' selected' : ''}>${esc(tName(id))}（成功率 ×${d[0]}，ME ${d[1] >= 0 ? '+' : ''}${d[1]}，TE ${d[2] >= 0 ? '+' : ''}${d[2]}，流程 ${d[3] >= 0 ? '+' : ''}${d[3]}）</option>`).join('');
 
-  // 材料表（可自制的材料可展开）
-  const matRows = r.rows.map((m) => {
+  // 材料表（可自制的材料可展开）；点表头排序，没有报价的单价排在最后
+  const matKey = { name: (m) => tName(m.id), base: (m) => m.base, qty: (m) => m.qty, price: (m) => m.buyUnit, total: (m) => m.unitCost * m.qty }[F.matSort];
+  const matList = matKey ? r.rows.slice().sort((a, b) => {
+    const va = matKey(a), vb = matKey(b);
+    if (va == null || vb == null) return (va == null) - (vb == null);
+    return (F.matDir === 'asc' ? 1 : -1) * (F.matSort === 'name' ? va.localeCompare(vb, 'zh') : va - vb);
+  }) : r.rows;
+  const matRows = matList.map((m) => {
     const cheaper = m.canBuild && m.buildUnit != null && m.buyUnit != null ? (m.buildUnit < m.buyUnit * (1 + matFee() / 100) ? 'build' : 'buy') : null;
     return `<tr class="${m.build ? 'is-build' : ''}">
       <td><div class="pi-prod">${icon(m.id)}<span>${esc(tName(m.id))}</span></div></td>
-      <td class="num">${num(m.base)}</td>
-      <td class="num"><b>${num(m.qty)}</b></td>
+      <td class="num pi-hide-sm">${num(m.base)}</td>
+      <td class="num${m.qty < m.base ? ' up' : ''}"><b>${num(m.qty)}</b></td>
       <td class="num">${m.buyUnit != null ? ctx.formatPrice(m.buyUnit) : '<span class="text-muted">无报价</span>'}</td>
       <td class="num">${isk(m.unitCost * m.qty)}</td>
       <td>${m.canBuild ? `<button type="button" class="ind-build-btn${m.build ? ' on' : ''}" data-ind-build="${m.id}" title="${m.kind === 'ore' ? '化矿' : '自制'}单价 ${isk(m.buildUnit)}">${m.build ? (m.kind === 'ore' ? '化矿' : '自制') : '购买'}<small>${cheaper === 'build' ? (m.kind === 'ore' ? '化矿更省' : '自制更省') : cheaper === 'buy' ? '购买更省' : ''}</small></button>` : ''}</td>
@@ -911,25 +922,29 @@ function drawCalc() {
         ${meLockBtn(r)}` : ''}
         ${invFor(r.pid) ? `<label class="pi-check ind-invent"><input type="checkbox" data-ind-calc="invent"${C.invent ? ' checked' : ''}><span>计入发明成本</span></label>` : ''}
       </div>
-      <div class="pi-stats ind-stats">
-        <div><span>单个成本</span><b>${isk(r.perUnit)}</b></div>
-        <div><span>${HUB_NAME}${F.prod === 'sell' ? '卖价' : '收价'}</span><b>${r.unitPrice != null ? isk(r.unitPrice) : F.prod === 'buy' ? '没有收单' : '无报价'}</b></div>
-        <div class="${r.profit >= 0 ? 'pi-stat-main' : 'ind-stat-loss'}"><span>总利润</span><b>${isk(r.profit)}</b></div>
-        <div><span>利润率</span><b>${margin.toFixed(1)}%</b></div>
-        <div title="${esc(timeNote(r))}"><span>制造时间</span><b>${fmtTime(r.j.secs)}</b></div>
-        <div><span>每小时利润</span><b>${isk(hours ? r.profit / hours : 0)}</b></div>
-        <div><span>日均成交（${HUB_NAME}）</span><b id="indVol">…</b></div>
+    </div>
+    <div class="ind-result">
+      <div class="stats-grid ind-cards">
+        <div class="stat-card tone-amber"><div class="stat-label">单个成本</div><div class="stat-value">${unitVal(isk(r.perUnit))}</div>
+          <div class="stat-meta">${r.j.out > 1 ? `共 ${num(r.j.out)} 个 · ` : ''}总成本 ${isk(r.total)}</div></div>
+        <div class="stat-card"><div class="stat-label">${HUB_NAME}${F.prod === 'sell' ? '卖价' : '收价'}</div><div class="stat-value">${r.unitPrice != null ? unitVal(isk(r.unitPrice)) : F.prod === 'buy' ? '没有收单' : '无报价'}</div>
+          <div class="stat-meta" title="${esc(`卖价 × 数量，已扣卖出税${F.prod === 'sell' ? '和中介费' : ''}（共 ${sellFee().toFixed(2)}%）`)}">卖出所得 ${isk(r.revenue)}</div></div>
+        <div class="stat-card ${r.profit >= 0 ? 'buy' : 'sell'}"><div class="stat-label">总利润</div><div class="stat-value">${unitVal(isk(r.profit))}</div>
+          <div class="stat-meta">利润率 ${margin.toFixed(1)}%</div></div>
+        <div class="stat-card tone-violet" title="${esc(timeNote(r))}"><div class="stat-label">制造时间</div><div class="stat-value">${timeVal(r.j.secs)}</div>
+          <div class="stat-meta">每小时利润 ${isk(hours ? r.profit / hours : 0)}</div></div>
+        <div class="stat-card ind-card-muted"><div class="stat-label">日均成交</div><div class="stat-value" id="indVol">…</div>
+          <div class="stat-meta">${HUB_NAME} · 近 30 天</div></div>
       </div>
-      <div class="ind-breakdown">
-        <span>材料 <b>${isk(r.matCost)}</b></span>
-        <span>安装费 <b>${isk(r.j.cost)}</b></span>
-        ${r.inv ? `<span>发明 <b>${isk(r.invCost)}</b></span>` : ''}
-        ${r.bpCost ? `<span>蓝图 <b>${isk(r.bpCost)}</b></span>` : ''}
-        <span>卖出所得 <b>${isk(r.revenue)}</b></span>
+      <div class="mk-ind ind-cost">
+        <span class="mk-chip"><small>材料</small><b>${isk(r.matCost)}</b></span>
+        <span class="mk-chip"><small>安装费</small><b>${isk(r.j.cost)}</b></span>
+        ${r.inv ? `<span class="mk-chip"><small>发明</small><b>${isk(r.invCost)}</b></span>` : ''}
+        ${r.bpCost ? `<span class="mk-chip"><small>蓝图</small><b>${isk(r.bpCost)}</b></span>` : ''}
       </div>
     </div>
     <div class="pi-card"><div class="pi-card-head"><h3>材料</h3>${r.rows.some((m) => m.canBuild) ? '<span class="ind-mat-bulk"><button type="button" class="btn btn-ghost" data-ind-build-all>全自制</button><button type="button" class="btn btn-ghost" data-ind-build-none>全购买</button></span>' : ''}</div>
-      <div class="pi-table-wrap"><table class="pi-table ind-mats"><thead><tr><th>材料</th><th class="num">基础</th><th class="num">实际</th><th class="num">单价</th><th class="num">小计</th><th></th></tr></thead><tbody>${matRows}</tbody></table></div></div>
+      <div class="pi-table-wrap"><table class="pi-table ind-mats"><thead><tr>${[['name', '材料', ''], ['base', '基础', 'num pi-hide-sm'], ['qty', '实际', 'num'], ['price', '单价', 'num'], ['total', '小计', 'num']].map(([k, l, c]) => sortTh('ind-msort', F.matSort, F.matDir, k, l, c)).join('')}<th></th></tr></thead><tbody>${matRows}</tbody></table></div></div>
     ${r.g ? Chain.graphHtml(r.g, { reproc: F.reproc, lp: r.lp }) : ''}
     ${invHtml}
     ${bpCard(r)}
@@ -1655,6 +1670,8 @@ function onClick(e) {
     document.querySelector('#industryView .kb-scroll')?.scrollTo({ top: 0, behavior: 'smooth' });
     return;
   }
+  const ms = e.target.closest('[data-ind-msort]');
+  if (ms) { const k = ms.dataset.indMsort; F.matDir = flipSort(F.matSort, F.matDir, k, MAT_SORT_DIR); F.matSort = k; save(); drawCalc(); return; }
   const build = e.target.closest('[data-ind-build]');
   if (build) {
     const id = Number(build.dataset.indBuild);
