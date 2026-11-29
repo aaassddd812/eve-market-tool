@@ -1404,6 +1404,7 @@ function bindSidebar() {
   $('routeSwap').addEventListener('click', reverseRoute);
   bindRouteImport();
   bindBridges();
+  bindAvoid();
   // 起点 / 终点：一键填入 ESI 角色当前所在星系
   document.querySelectorAll('[data-route-here]').forEach((btn) => btn.addEventListener('click', () => routeFromHere(btn)));
   $('routeReverse').addEventListener('click', reverseRoute);
@@ -1653,8 +1654,8 @@ function resolveRouteField(field) {
 
 // 本地星门图上的单源最短路（给途经点排顺序、检查可达性、找出用到的跳桥；实际每段路线仍由 ESI 规划）
 // 高安全等级优先 / 低安优先按 ESI 的思路给不想走的星系加大代价；安全优先再加上最近击毁的代价（M.routeRisk）；
-// 勾选「走跳桥」时跳桥也算一跳。dist.prev 为前驱
-function gateCosts(src, flag) {
+// 勾选「走跳桥」时跳桥也算一跳。block（避开列表，默认本次规划的 M.routeBlock）里的星系不通。dist.prev 为前驱
+function gateCosts(src, flag, block = M.routeBlock) {
   const n = M.systems.length;
   const dist = new Float64Array(n).fill(Infinity);
   const prev = new Int32Array(n).fill(-1);
@@ -1701,6 +1702,7 @@ function gateCosts(src, flag) {
     const [d, i] = pop();
     if (d > dist[i]) continue;
     const relax = (j) => {
+      if (block?.has(j)) return;
       const nd = d + weight(j);
       if (nd < dist[j]) { dist[j] = nd; prev[j] = i; push([nd, j]); }
     };
@@ -1906,14 +1908,12 @@ function bindBridges() {
 async function routeLeg(a, b, flag) {
   const base = `/route/${a}/${b}/?flag=${flag === 'safe' ? 'secure' : flag}`;
   // 安全优先：ESI 不知道最近的击毁，只在本地星门图上求路
-  if (flag === 'safe') {
-    const path = localPath(gateCosts(M.byId.get(a).i, flag), M.byId.get(b).i);
-    if (path) return path.map((i) => M.systems[i].id);
-  }
   // 避开强爆热点：本地星门图上求路（ESI 的 avoid 会把整条路线判成不可达，这里绕不开时仍允许经过）
-  if (M.gankAvoid?.size) {
+  // 避开列表：本地星门图上把这些星系当作不通，必须绕开（规划前已检查过可达）
+  if (flag === 'safe' || M.gankAvoid?.size || M.routeBlock?.size) {
     const path = localPath(gateCosts(M.byId.get(a).i, flag), M.byId.get(b).i);
     if (path) return path.map((i) => M.systems[i].id);
+    if (M.routeBlock?.size) throw Object.assign(new Error(`${M.byId.get(a).name} → ${M.byId.get(b).name} 绕不开避开列表里的星系`), { local: true });
   }
   if (!bridgesOn()) return app.fetchESI(base);
   const path = localPath(gateCosts(M.byId.get(a).i, flag), M.byId.get(b).i);
@@ -1958,6 +1958,106 @@ function bestWaypointOrder(start, vias, end, flag, cost = null) {
   const order = [];
   for (let mask = full, j = last; j >= 0;) { order.push(vias[j]); const p = prev[mask][j]; mask ^= 1 << j; j = p; }
   return order.reverse();
+}
+
+// ---------- 避开列表（和游戏里自动导航的「避开列表」一样）----------
+// 按服务器存在本机（eve-route-avoid，随设置云同步）；开关「避开列表里的星系」默认开（同游戏），记在 eve-route-avoid-on。
+// 星门路线：列表里的星系当作不通，一律在本地星门图上求路，绕不开就报规划失败；旗舰跳跃：既不落脚也不经过。起点、终点和途经点本身除外。
+// 加入方式：路线规划里「添加」（输入或粘贴，识别同「粘贴导入」），或星系详情里「避开这个星系」；列表里点 × 移除
+const AVOID_ON_KEY = 'eve-route-avoid-on';
+const avoidKey = () => serverKey('eve-route-avoid');
+let avoidIds = null;   // 星系 ID，按加入顺序
+function avoidList() {
+  if (avoidIds == null) {
+    try { avoidIds = JSON.parse(localStorage.getItem(avoidKey()) || '[]').filter((id) => Number.isInteger(id)); } catch { avoidIds = []; }
+  }
+  return avoidIds;
+}
+function saveAvoid(list) {
+  avoidIds = [...new Set(list)];
+  try { localStorage.setItem(avoidKey(), JSON.stringify(avoidIds)); } catch { /* 忽略 */ }
+  renderAvoid();
+  if (M.route.length) planRoute();
+}
+// 本次规划：block 要绕开的星系 index；kept 在避开列表里、但本身是起点 / 终点 / 途经点的星系 ID（keep 为这些星系的 ID）
+function avoidForRoute(keep) {
+  const on = $('routeAvoidOn')?.checked !== false;
+  const list = on ? avoidList().filter((id) => M.byId.has(id)) : [];
+  return { on: list.length > 0, block: new Set(list.filter((id) => !keep.has(id)).map((id) => M.byId.get(id).i)), kept: list.filter((id) => keep.has(id)) };
+}
+function avoidNote(a, cls = 'route-gank-note') {
+  if (!a.on) return '';
+  const kept = a.kept.map((id) => app.esc(M.byId.get(id).name)).join('、');
+  return `<p class="${cls}">${a.block.size ? `<span>不经过避开列表里的 ${a.block.size} 个星系</span>` : ''}${a.block.size && kept ? ' · ' : ''}${kept ? `<span>${kept} 是起点 / 终点 / 途经点，没有避开</span>` : ''}</p>`;
+}
+function renderAvoid() {
+  const box = $('routeAvoidList');
+  if (!box || !M.byId?.size) return;
+  const list = avoidList().filter((id) => M.byId.has(id));
+  box.hidden = !list.length;
+  box.classList.toggle('is-off', !$('routeAvoidOn').checked);
+  box.innerHTML = list.map((id) => {
+    const s = M.byId.get(id);
+    return `<button type="button" class="route-avoid-chip" data-avoid-del="${id}" title="不再避开 ${app.esc(s.name)}"><i style="background:${secColor(s.sec)}"></i>${app.esc(s.name)}<span aria-hidden="true">×</span></button>`;
+  }).join('') + (list.length > 1 ? '<button type="button" class="link-btn" data-avoid-clear>全部移除</button>' : '');
+  // 星系详情里的按钮跟着变
+  const b = $('mapInfo')?.querySelector('[data-route-avoid]');
+  if (b) b.textContent = list.includes(Number(b.dataset.routeAvoid)) ? '不再避开' : '避开这个星系';
+}
+function toggleAvoid(id) {
+  const name = M.byId.get(id)?.name || '';
+  const has = avoidList().includes(id);
+  saveAvoid(has ? avoidList().filter((x) => x !== id) : [...avoidList(), id]);
+  app.showToast(has ? `不再避开 ${name}` : `已加入避开列表：${name}`, has ? 'info' : 'success', 1500);
+}
+function bindAvoid() {
+  const on = $('routeAvoidOn');
+  if (!on) return;
+  try { on.checked = localStorage.getItem(AVOID_ON_KEY) !== '0'; } catch { /* 忽略 */ }
+  on.addEventListener('change', () => {
+    try { localStorage.setItem(AVOID_ON_KEY, on.checked ? '1' : '0'); } catch { /* 忽略 */ }
+    renderAvoid();
+    if (M.route.length && avoidList().length) planRoute();
+  });
+  const box = $('routeAvoidBox'), text = $('routeAvoidText'), preview = $('routeAvoidPreview'), save = $('routeAvoidSave');
+  let parsed = [];
+  let seq = 0;
+  const refresh = app.debounce(async () => {
+    const my = ++seq;
+    if (!text.value.trim()) { parsed = []; preview.textContent = ''; save.disabled = true; return; }
+    preview.textContent = '正在识别…';
+    const list = [...new Set(await parseRouteImport(text.value))];
+    if (my !== seq) return;
+    const have = new Set(avoidList());
+    parsed = list.map((i) => M.systems[i].id).filter((id) => !have.has(id));
+    save.disabled = !parsed.length;
+    const dup = list.length - parsed.length;
+    preview.innerHTML = !list.length ? '没有识别到星系名'
+      : `识别到 <strong>${list.length}</strong> 个星系：` + list.slice(0, 30).map((i) => app.esc(M.systems[i].name)).join('、') + (list.length > 30 ? ' …' : '') + (dup ? `<br><span>其中 ${dup} 个已在避开列表里</span>` : '');
+  }, 250);
+  text.addEventListener('input', refresh);
+  $('routeAvoidEdit').addEventListener('click', () => {
+    box.hidden = !box.hidden;
+    if (!box.hidden) { text.focus(); refresh(); }
+  });
+  $('routeAvoidCancel').addEventListener('click', () => { box.hidden = true; });
+  save.addEventListener('click', () => {
+    if (!parsed.length) return;
+    const n = parsed.length;
+    saveAvoid([...avoidList(), ...parsed]);
+    box.hidden = true;
+    text.value = '';
+    parsed = [];
+    save.disabled = true;
+    preview.textContent = '';
+    app.showToast(`避开列表新增 ${n} 个星系`, 'success', 1500);
+  });
+  $('routeAvoidList').addEventListener('click', (e) => {
+    const del = e.target.closest('[data-avoid-del]');
+    if (del) { saveAvoid(avoidList().filter((id) => id !== Number(del.dataset.avoidDel))); return; }
+    const ask = '把避开列表里的星系全部移除？';
+    if (e.target.closest('[data-avoid-clear]') && confirm(window.I18N?.t ? window.I18N.t(ask) : ask)) saveAvoid([]);
+  });
 }
 
 // ---------- 高安强爆热点（/api/kb/gank，最近 30 天）----------
@@ -2016,12 +2116,19 @@ async function planRoute() {
   const keep = new Set([from, ...vias, ...(to ? [to] : [])]);
   M.routeRisk = flag === 'safe' ? await routeRisk(keep) : null;
   M.gankAvoid = gankAvoidOn() && hot ? new Set([...hot.map].filter(([id, x]) => x.share >= GANK_AVOID_SHARE && !keep.has(id) && M.byId.has(id)).map(([id]) => M.byId.get(id).i)) : null;
+  const avoid = avoidForRoute(keep);
+  M.routeBlock = avoid.block.size ? avoid.block : null;
   try {
     // 途经点顺序：自动时在本地星门图上求最短顺序，否则按填写顺序
     // 先在本地星门图上检查可达性，直接指出到不了的星系（波赫文、虫洞、被封锁的星系等）
-    const reach = gateCosts(M.byId.get(from).i, 'shortest');
+    const reach = gateCosts(M.byId.get(from).i, 'shortest', null);
     const cut = [...vias, ...(to ? [to] : [])].filter((id) => reach[M.byId.get(id).i] === Infinity);
     if (cut.length) throw Object.assign(new Error([...new Set(cut)].map((id) => M.byId.get(id).name).join('、') + ' 无法从起点通过星门到达'), { local: true });
+    if (M.routeBlock) {
+      const reach2 = gateCosts(M.byId.get(from).i, 'shortest');
+      const cut2 = [...vias, ...(to ? [to] : [])].filter((id) => reach2[M.byId.get(id).i] === Infinity);
+      if (cut2.length) throw Object.assign(new Error('绕不开避开列表里的星系，到不了 ' + [...new Set(cut2)].map((id) => M.byId.get(id).name).join('、') + '；可以从避开列表里去掉几个，或取消勾选「避开列表里的星系」'), { local: true });
+    }
     let order = vias;
     if (auto && vias.length > 1) {
       const idx = (id) => M.byId.get(id).i;
@@ -2067,7 +2174,7 @@ async function planRoute() {
     box.innerHTML =
       `<div class="route-summary"><span><strong>${M.route.length - 1}</strong> 跳${bridgeAt.size ? ` <span class="route-bridge-tag">含跳桥 ${bridgeAt.size}</span>` : ''} · <span class="sec-hi">高安 ${counts['高安']}</span> · <span class="sec-lo">低安 ${counts['低安']}</span> · <span class="sec-null">00 ${counts['00']}</span></span>` +
         `<span><button class="link-btn" data-game-route title="把路线上的每个星系依次写成游戏自动导航的航点，游戏会按这条路线走，不再自己规划（角色需在线）">写入自动导航</button> · <button class="link-btn" data-copy-route title="复制整条路线">复制路线</button></span></div>` +
-      legLine + gankLine + riskLine +
+      legLine + avoidNote(avoid) + gankLine + riskLine +
       '<ol class="route-list">' + M.route.map((i, k) => {
         const s = M.systems[i];
         const tag = multi && stopAt.get(k);
@@ -2697,19 +2804,23 @@ async function planJump() {
     }
     if (!M.live.incursionsOk) incursionNote = '萨沙入侵数据读取失败，本次没有规避';
   }
+  const incursions = avoid.size;
+  // 避开列表：同样既不落脚也不经过
+  const avoidUser = avoidForRoute(new Set(stops.map((i) => M.systems[i].id)));
+  for (const i of avoidUser.block) avoid.add(i);
   const plan = planJumpStops(stops, { range, ...dockRule, avoid, gates: J.settings.gates, highsec: JP.canEnterHighSec(ship) }, !to);
   clearJumpRange();
   if (plan.error) {
     M.route = [];
     $('routeSummary').textContent = '';
     updateRouteLine();
-    box.innerHTML = '<p class="legend-empty">' + app.esc(plan.error) + '</p>';
+    box.innerHTML = '<p class="legend-empty">' + app.esc(plan.error) + (avoidUser.block.size ? `<span>（已避开列表里的 ${avoidUser.block.size} 个星系，可以去掉几个或取消勾选「避开列表里的星系」再试）</span>` : '') + '</p>';
     return;
   }
   // 角色当前的跳跃疲劳（需要「跳跃疲劳」权限），作为第一跳之前的疲劳
   const fatigue = app.getFatigue ? await app.getFatigue().catch(() => null) : null;
   const sim = JP.simulate(plan.legs, ship, { jfc: sk.jfc, jfSkill: sk.jf, fatigue: fatigue?.minutes || 0 });
-  J.plan = { ...plan, sim, ship, origin: a, range, prefer: dockRule.prefer, fatigue, avoided: avoid.size, incursionNote };
+  J.plan = { ...plan, sim, ship, origin: a, range, prefer: dockRule.prefer, fatigue, avoided: incursions, avoidUser, incursionNote };
   M.route = [...plan.path, ...plan.gates];
   routeLine.material.color.setHex(ROUTE_COLORS.jump);
   updateRouteLine();
@@ -2740,7 +2851,7 @@ function planJumpStops(stops, opts, endIsVia = false) {
 }
 
 function renderJumpPlan() {
-  const { sim, gates, ship, path, landing, range, prefer, fatigue, stopAt, stops, avoided, incursionNote } = J.plan;
+  const { sim, gates, ship, path, landing, range, prefer, fatigue, stopAt, stops, avoided, avoidUser, incursionNote } = J.plan;
   const fatigueNote = fatigue?.minutes > 0 ? `<p class="jump-note warn">已计入角色当前的跳跃疲劳：剩余 ${JP.formatMinutes(fatigue.minutes)}（${new Date(fatigue.expires).toLocaleString('zh-CN', { hour12: false })} 消退）</p>`
     : fatigue ? '<p class="jump-note">角色当前没有跳跃疲劳</p>'
       : app.hasEsiToken() ? '<p class="jump-note">按零疲劳估算 · <button class="link-btn" data-scope-rebind="fatigue" title="授权后按角色实际疲劳计算">授权「跳跃疲劳」</button></p>' : '';
@@ -2776,6 +2887,7 @@ function renderJumpPlan() {
     ${sim.jumps ? `<p class="jump-note" title="按 CCP 规则估算（疲劳上限 5 小时、冷却上限 30 分钟），假设冷却结束立即起跳"><span id="jumpFuelIsk"></span>${sim.jumps > 1 ? ` · 连续跳完约 ${JP.formatMinutes(sim.travel)}` : ''} · 到达后疲劳约 ${JP.formatMinutes(sim.finalFatigue)}，冷却 ${JP.formatMinutes(sim.finalCooldown)}</p>` : '<p class="jump-note">全程走星门就能到，不需要跳跃</p>'}
     ${fatigueNote}
     ${incursionNote ? `<p class="jump-note warn">${incursionNote}</p>` : avoided ? `<p class="jump-note">已规避 ${avoided} 个萨沙入侵星系</p>` : ''}
+    ${avoidUser ? avoidNote(avoidUser, 'jump-note') : ''}
     ${prefer ? `<p class="jump-note${noDock.length ? ' warn' : ''}">${noDock.length ? `仍有 ${noDock.length} 处中途点无法停靠` : '所有中途点都可以停靠'}</p>` : ''}
     ${gates.length ? `<p class="jump-note warn">${app.esc(dest.name)} 不能直接跳入（高安等），跳到 ${app.esc(sys(landing).name)} 后再走 ${gates.length} 个星门</p>` : ''}
     <div class="route-summary"><span>${app.esc(ship.name)} · 最大 ${range.toFixed(2)} 光年</span>
@@ -2902,6 +3014,7 @@ function renderSystemInfo(s) {
       <button class="btn" data-route-from="${s.i}">设为起点</button>
       <button class="btn" data-route-to="${s.i}">设为终点</button>
       <button class="btn" data-route-via="${s.i}">加为途经点</button>
+      <button class="btn btn-ghost" data-route-avoid="${s.id}" title="路线规划时不经过这个星系（和游戏里的避开列表一样）">${avoidList().includes(s.id) ? '不再避开' : '避开这个星系'}</button>
       <button class="btn btn-ghost" data-copy="${app.esc(s.name)}">复制名称</button>
       <button class="btn btn-ghost" data-game-dest="${s.id}" data-game-name="${app.esc(s.name)}" title="在游戏里设为自动导航目的地（角色需在线）">游戏内设目的地</button>
     </div>
@@ -3136,6 +3249,8 @@ function bindInfo() {
     if (to) { setRouteEnd('to', Number(to.dataset.routeTo)); return; }
     const via = e.target.closest('[data-route-via]');
     if (via) { setRouteEnd('via', Number(via.dataset.routeVia)); return; }
+    const av = e.target.closest('[data-route-avoid]');
+    if (av) { toggleAvoid(Number(av.dataset.routeAvoid)); return; }
     const dest = e.target.closest('[data-game-dest]');
     if (dest) { app.game.waypoint(Number(dest.dataset.gameDest), { name: dest.dataset.gameName }); return; }
     const copy = e.target.closest('[data-copy]');
@@ -3219,6 +3334,7 @@ export async function showStarMap() {
       LOC.off = false;
       startLocPoll();
       syncBridgeUi();
+      renderAvoid();
       if ($('routeBridgeOn').checked && app.hasEsiToken()) fetchBridges().then(syncBridgeUi);
     })().catch((error) => {
       console.error(error);

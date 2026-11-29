@@ -2022,6 +2022,15 @@ td.loc {
 .route-bridge-note { flex: 1; min-width: 0; color: var(--text-muted); }
 .route-bridge-acts { display: inline-flex; gap: 10px; }
 .route-bridge-acts .link-btn[hidden] { display: none; }
+/* 避开列表：圆角填充小标签，点整块移除（× 和 hover 变红提示）；开关关着时变淡 */
+.route-avoid-list { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.route-avoid-list.is-off { opacity: 0.5; }
+.route-avoid-chip { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 7px 0 9px; border: 0; border-radius: var(--radius-sm); background: var(--bg-tertiary); color: var(--text-primary); font: inherit; font-size: 0.75rem; cursor: pointer; }
+.route-avoid-chip i { width: 7px; height: 7px; border-radius: 50%; }
+.route-avoid-chip span { color: var(--text-muted); font-size: 0.875rem; line-height: 1; }
+.route-avoid-chip:hover { background: color-mix(in srgb, var(--sell-color) 16%, var(--bg-tertiary)); }
+.route-avoid-chip:hover span { color: var(--sell-color); }
+.route-avoid-list .link-btn { font-size: 0.75rem; }
 .route-bridge-tag { font-weight: 500; font-size: 0.6875rem; padding: 0 6px; border-radius: 4px; color: #b45309; background: rgba(245, 158, 11, 0.14); }
 .route-list li.is-bridge button i { box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.5); }
 .route-legs { margin: 0 0 8px; font-size: 0.75rem; line-height: 1.7; color: var(--text-secondary); }
