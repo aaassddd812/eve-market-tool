@@ -21,13 +21,17 @@ const sideOk = (isBuy) => S.side === 'all' || (S.side === 'buy') === !!isBuy;
 const ROW_LIMIT = 300;
 const ORDER_STATE_ZH = { expired: '已过期', cancelled: '已取消' };
 const COST_KEY = 'eve-trade-cost';   // { 角色 ID: { 物品 ID: 每件成本 } }
-const costs = () => { try { return JSON.parse(localStorage.getItem(COST_KEY))?.[S.id] || {}; } catch { return {}; } };
+// 全部角色（S.ids 为角色列表）：读各角色填的成本合在一起，填的时候每个角色都记一份
+const costIds = () => S.ids || [S.id];
+const costs = () => { try { const all = JSON.parse(localStorage.getItem(COST_KEY)) || {}; return Object.assign({}, ...costIds().map((id) => all[id] || {})); } catch { return {}; } };
 function setCost(id, v) {
   let all = {};
   try { all = JSON.parse(localStorage.getItem(COST_KEY)) || {}; } catch { /* 重建 */ }
-  const mine = { ...(all[S.id] || {}) };
-  if (v > 0) mine[id] = v; else delete mine[id];
-  all[S.id] = mine;
+  for (const cid of costIds()) {
+    const mine = { ...(all[cid] || {}) };
+    if (v > 0) mine[id] = v; else delete mine[id];
+    all[cid] = mine;
+  }
   try { localStorage.setItem(COST_KEY, JSON.stringify(all)); } catch { /* 存不了就只在这次有效 */ }
 }
 
@@ -63,26 +67,48 @@ export function initTrades(context) {
   window.addEventListener('eve-account-change', () => { S.id = null; S.data = null; });
 }
 
+// 当前看的是谁：单个角色是角色 ID；全部角色是 'all:ID,ID'
+const curKey = () => { const all = ctx.all?.(); return all ? 'all:' + all.ids.join(',') : ctx.tokenInfo()?.character_id; };
+
 async function load(force) {
-  const token = ctx.tokenInfo();
-  const id = token.character_id;
+  const all = ctx.all?.();
+  const id = curKey();
   if (!force && S.id === id && S.data) return S.data;
   if (!force && S.id === id && S.loading) return S.loading;
   S.id = id;
+  S.ids = all ? all.ids : null;
   S.data = null;
   const loading = (async () => {
-    const orderScope = ctx.hasScope('esi-markets.read_character_orders.v1');
-    const [tx, journal, history] = await Promise.all([
-      ctx.esiAuthFetch('/characters/' + id + '/wallet/transactions/'),
-      ctx.esiAuthFetchPaged('/characters/' + id + '/wallet/journal/', 10).catch(() => []),
-      orderScope ? ctx.esiAuthFetchPaged('/characters/' + id + '/orders/history/', 10).catch(() => []) : Promise.resolve([])
-    ]);
-    const transactions = (Array.isArray(tx) ? tx : []).sort((a, b) => new Date(b.date) - new Date(a.date));
-    const orders = (Array.isArray(history) ? history : []).sort((a, b) => new Date(b.issued) - new Date(a.issued));
+    const ORDER_SCOPE = 'esi-markets.read_character_orders.v1';
+    // 每个角色：成交明细、钱包流水（算税费）、历史订单；全部角色时各用各的令牌，记录标上 _owner
+    const one = async (cid, get, paged, orderScope) => {
+      const [tx, journal, history] = await Promise.all([
+        get('/characters/' + cid + '/wallet/transactions/'),
+        paged('/characters/' + cid + '/wallet/journal/', 10).catch(() => []),
+        orderScope ? paged('/characters/' + cid + '/orders/history/', 10).catch(() => []) : Promise.resolve([])
+      ]);
+      const tag = (list) => (Array.isArray(list) ? list : []).map((x) => (all ? { ...x, _owner: cid } : x));
+      return { tx: tag(tx), journal: tag(journal), history: tag(history) };
+    };
+    let parts, orderScope;
+    if (all) {
+      const ids = all.ids.filter((cid) => all.can(cid, 'esi-wallet.read_character_wallet.v1'));
+      orderScope = ids.some((cid) => all.can(cid, ORDER_SCOPE));
+      parts = (await Promise.all(ids.map((cid) => one(cid, (p) => all.fetch(cid, p), (p, max) => all.paged(cid, p, max), all.can(cid, ORDER_SCOPE)).catch(() => null)))).filter(Boolean);
+      if (!parts.length) throw new Error('没有角色读到交易记录');
+    } else {
+      orderScope = ctx.hasScope(ORDER_SCOPE);
+      parts = [await one(id, ctx.esiAuthFetch, ctx.esiAuthFetchPaged, orderScope)];
+    }
+    // 全部角色：自己角色之间的买卖（对方也是自己）两边抵消，不算
+    const mine = new Set(all ? all.ids : []);
+    const transactions = parts.flatMap((p) => p.tx).filter((t) => !mine.has(t.client_id)).sort((a, b) => new Date(b.date) - new Date(a.date));
+    const journal = parts.flatMap((p) => p.journal);
+    const orders = parts.flatMap((p) => p.history).sort((a, b) => new Date(b.issued) - new Date(a.issued));
     const types = await ctx.resolveTypeNames([...transactions.map((t) => t.type_id), ...orders.map((o) => o.type_id)]);
     const clients = await ctx.resolveNames(transactions.map((t) => t.client_id)).catch(() => ({ names: new Map() }));
     await ctx.resolveStructureNames([...transactions.map((t) => t.location_id), ...orders.map((o) => o.location_id)]).catch(() => {});
-    return { transactions, journal: Array.isArray(journal) ? journal : [], orders, types, clients: clients.names, orderScope };
+    return { transactions, journal, orders, types, clients: clients.names, orderScope, all: Boolean(all) };
   })();
   S.loading = loading;
   try {
@@ -138,9 +164,9 @@ const typeName = (data, id) => data.types.get(Number(id)) || 'Type ' + id;
 const fmtTime = (iso) => new Date(iso).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
 const signed = (v) => `<strong class="${v >= 0 ? 'up' : 'down'}">${v >= 0 ? '+' : ''}${ctx.formatISK(v)}</strong>`;
 
-function itemCell(data, id) {
+function itemCell(data, id, owner = null) {
   const { esc, gameImage } = ctx;
-  return `<button class="link-btn trade-item" data-trade-type="${id}" title="在市场中心查看"><img src="${gameImage('types/' + id + '/icon', 32)}" data-item-pop="${id}" alt="" width="20" height="20" loading="lazy">${esc(typeName(data, id))}</button>`;
+  return (data.all && owner ? ctx.ownerTag(owner) : '') + `<button class="link-btn trade-item" data-trade-type="${id}" title="在市场中心查看"><img src="${gameImage('types/' + id + '/icon', 32)}" data-item-pop="${id}" alt="" width="20" height="20" loading="lazy">${esc(typeName(data, id))}</button>`;
 }
 
 function itemsTable(data, sum) {
@@ -190,7 +216,7 @@ function txTable(data) {
       <th>时间</th><th>物品</th><th>方向</th><th>数量</th><th>单价</th><th>金额</th><th>地点</th><th>对方</th>
     </tr></thead><tbody>${list.slice(0, ROW_LIMIT).map((t) => `<tr>
       <td>${esc(fmtTime(t.date))}</td>
-      <td>${itemCell(data, t.type_id)}</td>
+      <td>${itemCell(data, t.type_id, t._owner)}</td>
       <td>${t.is_buy ? '<span class="pill buy">买入</span>' : '<span class="pill sell">卖出</span>'}</td>
       <td>${formatNumber(t.quantity)}</td>
       <td>${formatPrice(t.unit_price)}</td>
@@ -243,7 +269,7 @@ function ordersTable(data) {
       const state = o.volume_remain === 0 ? '<span class="up">全部成交</span>' : esc(ORDER_STATE_ZH[o.state] || o.state || '—') + (filled ? '<span class="cell-sub">部分成交</span>' : '');
       return `<tr>
       <td>${esc(fmtTime(o.issued))}</td>
-      <td>${itemCell(data, o.type_id)}</td>
+      <td>${itemCell(data, o.type_id, o._owner)}</td>
       <td>${o.is_buy_order ? '<span class="pill buy">收购</span>' : '<span class="pill sell">出售</span>'}</td>
       <td>${formatPrice(o.price)}</td>
       <td>${formatNumber(filled)} / ${formatNumber(o.volume_total)}</td>
@@ -345,14 +371,14 @@ function bind(box) {
 
 export async function renderTrades(box, force = false) {
   bind(box);
-  if (!ctx.hasScope('esi-wallet.read_character_wallet.v1')) {
+  if (!ctx.all?.() && !ctx.hasScope('esi-wallet.read_character_wallet.v1')) {
     box.innerHTML = '<p class="text-muted" title="esi-wallet.read_character_wallet.v1">无钱包权限，需重新绑定 ESI</p>';
     return;
   }
   if (!S.data || force) box.innerHTML = skCards(4) + skToolbar(3) + skRows(10);
   try {
     const data = await load(force);
-    if (ctx.isActive() && ctx.tokenInfo()?.character_id === S.id) render(box, data);
+    if (ctx.isActive() && curKey() === S.id) render(box, data);
   } catch (error) {
     if (ctx.isActive()) box.innerHTML = '<p class="text-muted">交易记录读取失败：' + ctx.esc(error.message) + '</p>';
   }

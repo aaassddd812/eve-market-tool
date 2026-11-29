@@ -1434,6 +1434,10 @@ td.loc {
 .account-chip.active { border-color: var(--accent-primary); background: var(--accent-soft); color: var(--text-primary); font-weight: 600; cursor: default; }
 .account-add { padding-left: 10px; border-style: dashed; }
 .account-add svg { width: 14px; height: 14px; flex: none; }
+/* 全部角色：角色栏最前面的合并入口；合并时定位角色带个定位图标 */
+.account-all { padding-left: 10px; }
+.account-all svg, .account-chip.is-loc svg { width: 14px; height: 14px; flex: none; }
+.account-chip.is-loc svg { color: var(--accent-primary); }
 
 .profile-empty {
   display: flex;
@@ -1496,6 +1500,19 @@ td.loc {
   background: var(--bg-tertiary);
   object-fit: cover;
 }
+
+/* 全部角色的头像：最多 4 个拼成一个圆 */
+.avatar-grid { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; gap: 2px; width: 80px; height: 80px; border-radius: 50%; overflow: hidden; background: var(--bg-tertiary); }
+.avatar-grid img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.avatar-grid[data-n="1"] img { grid-area: 1 / 1 / 3 / 3; }
+.avatar-grid[data-n="2"] img { grid-row: 1 / 3; }
+.avatar-grid[data-n="3"] img:first-child { grid-row: 1 / 3; }
+.chip.loc-pick { padding-right: 4px; color: var(--text-primary); }
+.chip.loc-pick svg { color: var(--accent-primary); }
+.chip.loc-pick select { height: 22px; max-width: 160px; padding: 0 4px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-primary); font: inherit; font-weight: 600; cursor: pointer; }
+.chip.loc-pick select:focus-visible { outline: 2px solid var(--accent-ring); }
+html[data-skin="eve"]:not([data-theme="light"]) .chip.loc-pick select { min-height: 0; height: 22px; padding: 0 4px; border: 0; background-color: transparent; box-shadow: none; }
+html[data-skin="eve"] .chip.loc-pick select option { background: #09090b; }
 
 .profile-info { flex: 1; min-width: 0; }
 .profile-info h2 { font-size: 1.5rem; font-weight: 700; letter-spacing: -0.01em; line-height: 1.25; }
@@ -1838,6 +1855,9 @@ td.loc {
 .cell-sub { display: block; font-size: 0.6875rem; color: var(--text-muted); font-weight: 400; }
 .contract-table td.num strong { font-weight: 600; }
 .contract-loc { white-space: normal; color: var(--text-secondary); min-width: 160px; }
+.contract-mkt { display: block; margin-top: 3px; }
+.contract-mkt:empty { display: none; }
+.contract-mkt .pill.mkt-near { color: var(--accent-primary); background: var(--accent-soft); }
 .route-arrow { color: var(--warning); font-weight: 600; }
 
 /* 合同详情 */
@@ -8913,6 +8933,15 @@ a.pz-name:hover { color: var(--accent-primary); }
 .ac-name:hover { color: var(--accent-primary); }
 .ac-name img { width: 20px; height: 20px; border-radius: 50%; flex: none; }
 .ac-table td:nth-child(n+2), .ac-table th:nth-child(n+2) { text-align: right; }
+/* 合并视图里每条记录前面的所属角色头像 */
+.ac-own { width: 18px; height: 18px; border-radius: 50%; margin-right: 6px; vertical-align: -4px; flex: none; }
+.ac-info td:nth-child(2), .ac-info th:nth-child(2), .ac-info td:nth-child(3), .ac-info th:nth-child(3),
+.ac-skills td:nth-child(4), .ac-skills th:nth-child(4) { text-align: left; }
+.ac-info .ac-where { white-space: normal; min-width: 180px; }
+.ac-info td:last-child { white-space: nowrap; }
+.ac-loc-pill { display: inline-flex; align-items: center; gap: 4px; }
+.pill.ac-loc-pill:not(.buy):not(.sell) { color: var(--accent-primary); background: var(--accent-soft); }
+.ac-loc-pill svg { width: 12px; height: 12px; }
 .ac-group + .ac-group .ac-body > .valuation-toolbar { display: none; }   /* 估值来源只在第一节选一次 */
 
 /* ===== 战场统计：三方及以上（C 方绿、D 方紫） ===== */

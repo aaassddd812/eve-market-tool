@@ -245,7 +245,7 @@ export function killTableHtml(kills, { me = null, showSide = false } = {}) {
     const v = k.victim;
     const fb = k.attackers.find((a) => a.final_blow) || k.attackers[0] || {};
     const sys = systemLabel(k.solar_system_id);
-    const loss = me != null && v.character_id === me;
+    const loss = me != null && (me instanceof Set ? me.has(v.character_id) : v.character_id === me);   // 全部角色：me 是一组角色
     return `<tr class="kb-row" data-kill="${k.killmail_id}" tabindex="0">
         ${showSide ? `<td class="kb-side"><span class="pill ${loss ? 'sell' : 'buy'}">${loss ? '损失' : '击杀'}</span></td>` : ''}
         <td class="kb-ship"><span class="kb-ship-inner"><img src="${img(`types/${v.ship_type_id}/icon`, 64)}" alt="" width="32" height="32" loading="lazy">
@@ -795,7 +795,7 @@ function attackerRows(k, isFocus = () => false) {
 }
 
 function renderKill(k, val, priceNote, focus = null) {
-  const isFocus = (a) => Boolean(focus?.id && a[focus.kind + '_id'] === focus.id);
+  const isFocus = (a) => Boolean(focus?.id && (focus.id instanceof Set ? focus.id.has(a[focus.kind + '_id']) : a[focus.kind + '_id'] === focus.id));
   const v = k.victim;
   const z = k.zkb;
   const sys = systemLabel(k.solar_system_id);

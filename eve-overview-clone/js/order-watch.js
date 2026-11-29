@@ -183,7 +183,8 @@ function avgCost(L, typeId) {
 }
 
 // ---------- 订单变化报告 ----------
-async function buildReport(charId, orders) {
+// as：「全部角色」时用该角色自己的令牌读历史订单（{ can(id, scope), fetch(id, path) }）
+async function buildReport(charId, orders, as = null) {
   const prev = ctx.store.getJSON(snapKey(charId), null);
   const snap = { at: Date.now(), o: Object.fromEntries(orders.map((o) => [o.order_id, [o.volume_remain, o.price, o.type_id, o.is_buy_order ? 1 : 0, o.volume_total]])) };
   ctx.store.setJSON(snapKey(charId), snap);
@@ -199,7 +200,8 @@ async function buildReport(charId, orders) {
   const gone = Object.entries(prev.o).filter(([id]) => !now.has(id));
   if (gone.length) {
     let hist = [];
-    if (ctx.hasScope(HIST_SCOPE)) hist = await ctx.esiAuthFetch(`/characters/${charId}/orders/history/`).catch(() => []);
+    const path = `/characters/${charId}/orders/history/`;
+    if (as ? as.can(charId, HIST_SCOPE) : ctx.hasScope(HIST_SCOPE)) hist = await (as ? as.fetch(charId, path) : ctx.esiAuthFetch(path)).catch(() => []);
     const byId = new Map((Array.isArray(hist) ? hist : []).map((h) => [String(h.order_id), h]));
     for (const [id, p] of gone) {
       const h = byId.get(id);
@@ -213,6 +215,26 @@ async function buildReport(charId, orders) {
   }
   R.empty = !R.fresh.length && !R.partial.length && !R.moved.length && !R.filled.length && !R.expired.length && !R.cancelled.length;
   return R;
+}
+
+// 全部角色：快照和账本仍按角色各记各的（和单看这个角色时同一份），报告与账本合在一起显示
+const REPORT_KEYS = ['fresh', 'partial', 'moved', 'filled', 'expired', 'cancelled'];
+async function allReport(orders, all) {
+  const parts = (await Promise.all(all.ids.map((id) => buildReport(id, orders.filter((o) => o._owner === id), all)))).filter((p) => !p.first);
+  if (!parts.length) return { first: true };
+  const R = { since: Math.min(...parts.map((p) => p.since)) };
+  for (const k of REPORT_KEYS) R[k] = parts.flatMap((p) => p[k]);
+  R.empty = REPORT_KEYS.every((k) => !R[k].length);
+  return R;
+}
+function allLedger(orders, all) {
+  const L = { o: {}, cost: {} };
+  for (const id of all.ids) {
+    const one = track(id, orders.filter((o) => o._owner === id));
+    Object.assign(L.o, one.o);
+    for (const [t, [q, v]] of Object.entries(one.cost)) { const c = L.cost[t] || [0, 0]; L.cost[t] = [c[0] + q, c[1] + v]; }
+  }
+  return L;
 }
 
 function reportHtml(R) {
@@ -244,12 +266,15 @@ function fmtAgo(ms) {
 
 // ---------- 页面 ----------
 // orders：个人中心已读取的 /characters/{id}/orders/（数组或 { __error }）
-export async function renderOrders(box, orders, charId) {
+// all：「全部角色」时为 { ids: 订单读到了的角色, can, fetch }，orders 是合并后的（每张带 _owner）
+export async function renderOrders(box, orders, charId, all = null) {
   const { esc } = ctx;
   if (!Array.isArray(orders)) { box.innerHTML = `<p class="text-muted">订单读取失败：${esc(orders?.__error || '未知错误')}</p>`; return; }
-  if (charId !== S.charId) { S.charId = charId; S.report = null; S.rows = null; }
-  if (!S.report) S.report = await buildReport(charId, orders);
-  if (S.tracked !== orders) { S.tracked = orders; S.ledger = track(charId, orders); }
+  const key = all ? 'all:' + all.ids.join(',') : charId;
+  if (key !== S.charId) { S.charId = key; S.report = null; S.rows = null; }
+  S.all = all;
+  if (!S.report) S.report = all ? await allReport(orders, all) : await buildReport(charId, orders);
+  if (S.tracked !== orders) { S.tracked = orders; S.ledger = all ? allLedger(orders, all) : track(charId, orders); }
   TF.setStructCandidates([...new Set(orders.map((o) => o.location_id).filter((id) => id >= 1e12))].map((id) => ({ id, name: ctx.locationName(id) })));
   if (!S.feeSub) S.feeSub = TF.onChange(() => { const b = document.getElementById('profileData'); if (S.rows && b && ctx.isActive()) draw(b); });
   if (!orders.length) { box.innerHTML = settingsHtml() + reportHtml(S.report) + '<p class="text-muted">暂无有效市场订单</p>'; return; }
@@ -326,7 +351,7 @@ function draw(box) {
       <small class="text-muted"><span>中介费 ${ctx.formatISK(e.fee)} · 改单费 ${ctx.formatISK(e.rel)}（${e.n} 次）</span> · <span>两次读取之间多次改单只能记一次</span></small></td></tr>` : '';
     const cool = COOLDOWN - (now - Date.parse(o.issued || 0));
     return `<tr class="ow-${r.state}">
-      <td><div class="ow-name-cell"><button class="link-btn ow-item" data-ow-item="${o.type_id}"><img src="https://images.evetech.net/types/${o.type_id}/icon?size=32" data-item-pop="${o.type_id}" alt="" width="20" height="20" loading="lazy">${esc(ctx.typeName(o.type_id))}</button><button type="button" class="ow-name-copy" data-ow-name="${o.type_id}" title="复制名称" aria-label="复制名称">${ICON_COPY}</button></div></td>
+      <td><div class="ow-name-cell">${S.all ? ctx.ownerTag(o._owner) : ''}<button class="link-btn ow-item" data-ow-item="${o.type_id}"><img src="https://images.evetech.net/types/${o.type_id}/icon?size=32" data-item-pop="${o.type_id}" alt="" width="20" height="20" loading="lazy">${esc(ctx.typeName(o.type_id))}</button><button type="button" class="ow-name-copy" data-ow-name="${o.type_id}" title="复制名称" aria-label="复制名称">${ICON_COPY}</button></div></td>
       <td>${o.is_buy_order ? '<span class="pill buy">收购</span>' : '<span class="pill sell">出售</span>'}</td>
       <td class="pi-hide-sm ow-loc">${esc(ctx.locationName(o.location_id))}</td>
       <td class="num">${cp(o.price)}</td>
@@ -418,8 +443,8 @@ async function backgroundCheck() {
     S.market.clear(); S.structs.clear();
     const rows = await analyze(orders);
     const fresh = rows.filter((r) => r.state === 'under' && S.alerted.get(r.o.order_id) !== alertKey(r));
-    S.orders = orders; S.rows = rows; S.checkedAt = Date.now(); S.charId = token.character_id;
-    S.tracked = orders; S.ledger = track(token.character_id, orders);
+    if (!S.all) { S.orders = orders; S.rows = rows; S.checkedAt = Date.now(); S.charId = token.character_id; S.tracked = orders; S.ledger = track(token.character_id, orders); }
+    else track(token.character_id, orders);   // 全部角色正开着：只记定位角色的账本，页面上的合并结果不动
     rememberAlerted(rows);
     if (fresh.length) notify(fresh);
   } catch { /* 下一轮再试 */ } finally { S.busy = false; }

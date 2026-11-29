@@ -71,16 +71,13 @@ const skillsOf = (id) => (id === me() ? ctx.getCharacterSkills()
 // one(el, id, alive)：把角色 id 的内容画进 el；alive() 为假时不再写入
 async function perChar(tab, box, one) {
   const gen = (box.dataset.acGen = String(Number(box.dataset.acGen || 0) + 1));
+  // 「全部角色」在个人中心顶部的角色栏里切换
   if (!ctx.allChars.on()) {
     const id = me();
-    const bar = ctx.allChars.toggle();
-    if (!bar) return one(box, id, () => still(tab, id));
-    box.innerHTML = `<div class="valuation-toolbar"><span class="toolbar-spacer"></span>${bar}</div><div class="ac-body"></div>`;
-    return one(box.lastElementChild, id, () => still(tab, id) && box.dataset.acGen === gen);
+    return one(box, id, () => still(tab, id) && box.dataset.acGen === gen);
   }
   const list = ctx.allChars.list();
-  box.innerHTML = `<div class="valuation-toolbar"><span class="toolbar-spacer"></span>${ctx.allChars.toggle()}</div>` +
-    list.map((a) => `<section class="ac-group">${ctx.allChars.head(a)}<div class="ac-body" data-ac="${a.id}"></div></section>`).join('');
+  box.innerHTML = list.map((a) => `<section class="ac-group">${ctx.allChars.head(a)}<div class="ac-body" data-ac="${a.id}"></div></section>`).join('');
   await Promise.all(list.map((a) => one(box.querySelector(`[data-ac="${a.id}"]`), a.id, () => ctx.isActive(tab) && box.dataset.acGen === gen)));
 }
 

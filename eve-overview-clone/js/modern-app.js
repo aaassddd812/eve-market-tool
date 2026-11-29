@@ -1513,7 +1513,7 @@ async function openKbPageImpl(restored) {
 let killboardModule = null;
 let killboardLoading = null;
 function loadKillboard() {
-  if (!killboardLoading) killboardLoading = import('./killboard.js?v=v65').then((m) => {
+  if (!killboardLoading) killboardLoading = import('./killboard.js?v=v66').then((m) => {
     m.initKillboard({
       esc, formatISK, formatNumber, loadNpcNames, officialName, resolveNames, resolveTypeNames, getMarketPriceMap, openKillFit, valuation, showToast, copyText,
       game: gameActions,
@@ -4999,7 +4999,7 @@ function loadProfile() {
   $('profileEmpty').hidden = true;
   $('profileContent').hidden = false;
   // 已有数据时切回个人中心不重复请求，需要最新数据可点「刷新数据」
-  if (state.characterData) { renderProfileTab(activeProfileTab()); return; }
+  if (state.characterData) { if (allMode()) loadAllData(); else renderProfileTab(activeProfileTab()); return; }
   loadCharacterData().catch((err) => {
     $('profileData').innerHTML = '<p class="text-muted">' + esc(err.message) + '</p>';
     showToast(err.message, 'error', 4000);
@@ -5010,12 +5010,13 @@ function loadProfile() {
 async function loadCharacterData() {
   const token = await ensureEsiToken();
   const id = token.character_id;
-  $('profileAvatar').src = eveImage('characters/' + id + '/portrait', 128);
-  $('profileName').textContent = token.character_name || ('角色 ' + id);
-  $('profileCorp').textContent = '数据读取中…';
-  $('profileChips').innerHTML = '';
-  $('profileHeroStats').hidden = true;
-  $('profileData').innerHTML = skCards(5) + skTitle(12) + skRows(6) + skTitle(16) + skRows(4);
+  if (!allMode() || !state.allData) {   // 全部角色已合并好时换定位角色，页面保持不动
+    heroIdentity(allMode());
+    $('profileCorp').textContent = allMode() ? '' : '数据读取中…';
+    $('profileChips').innerHTML = '';
+    $('profileHeroStats').hidden = true;
+    $('profileData').innerHTML = skCards(5) + skTitle(12) + skRows(6) + skTitle(16) + skRows(4);
+  }
   const paths = {
     character: '/characters/' + id + '/',
     wallet: '/characters/' + id + '/wallet/',
@@ -5085,9 +5086,12 @@ async function loadCharacterData() {
   state.locationIconType = await resolveLocationIconType(data.location);
   if (state.characterData !== data) return;   // 读取期间切换了角色
 
-  renderProfileHero();
-  renderProfileStationNav(stationSummaries());
-  renderProfileTab(activeProfileTab());
+  if (allMode()) loadAllData();
+  else {
+    renderProfileHero();
+    renderProfileStationNav(stationSummaries());
+    renderProfileTab(activeProfileTab());
+  }
   prefetchAssetPrices();
   prefetchProfileTabs();
 }
@@ -5169,9 +5173,19 @@ function infoSection(title, body) {
 }
 
 function renderProfileHero() {
-  const data = state.characterData || {};
-  const ch = data.character || {};
+  const all = allMode();
+  const data = profileData();
+  const ch = all ? {} : data.character || {};
+  heroIdentity(all);
+  $('unbindEsiBtn').hidden = all;   // 全部角色时不知道要解绑哪个，切回单个角色再解绑
   const chips = [];
+  if (all) {
+    const list = allChars.list();
+    const me = myCharacterId();
+    chips.push(`<span class="chip">${icon('users')}${list.length} 个角色</span>`);
+    chips.push(`<label class="chip loc-pick" title="位置、舰船、舰队、邮件、军团，以及星图定位、设路点、游戏内打开等操作都用这个角色">${icon('pin')}<span>定位角色</span>` +
+      `<select data-loc-char aria-label="定位角色" translate="no">${list.map((a) => `<option value="${a.id}"${a.id === me ? ' selected' : ''}>${esc(a.name)}</option>`).join('')}</select></label>`);
+  }
   const logo = (path) => `<img src="${gameImage(path, 32)}" alt="" width="16" height="16">`;
   if (ch.corporation_id) chips.push(`<span class="chip" title="军团">${logo('corporations/' + ch.corporation_id + '/logo')}${esc(displayName(ch.corporation_id))}</span>`);
   if (ch.alliance_id) chips.push(`<span class="chip" title="联盟">${logo('alliances/' + ch.alliance_id + '/logo')}${esc(displayName(ch.alliance_id))}</span>`);
@@ -5182,6 +5196,7 @@ function renderProfileHero() {
   }
   $('profileChips').innerHTML = chips.join('');
   $('profileCorp').textContent = chips.length ? '' : (ch.race_name || '');
+  if (all && !state.allData) { $('profileHeroStats').hidden = true; return; }
 
   const stat = (label, value, sub = '') => `<div class="hero-stat"><span class="hero-stat-label">${label}</span><span class="hero-stat-value">${value}${sub ? '<span class="hero-stat-sub">' + sub + '</span>' : ''}</span></div>`;
   const assets = Array.isArray(data.assets) ? data.assets : null;
@@ -5190,15 +5205,38 @@ function renderProfileHero() {
   const locations = assets ? new Set(assets.map((a) => a.rootId)).size : 0;
   const sells = orders ? orders.filter((o) => !o.is_buy_order).length : 0;
   $('profileHeroStats').innerHTML =
-    stat('钱包余额', typeof data.wallet === 'number' ? formatISK(data.wallet) : '—', typeof data.wallet === 'number' ? 'ISK' : '') +
-    stat('技能点', skillsOk ? formatISK(data.skills.total_sp) : '—', skillsOk ? 'SP' : '') +
+    stat(all ? '钱包合计' : '钱包余额', typeof data.wallet === 'number' ? formatISK(data.wallet) : '—', typeof data.wallet === 'number' ? 'ISK' : '') +
+    stat(all ? '技能点合计' : '技能点', skillsOk ? formatISK(data.skills.total_sp) : '—', skillsOk ? 'SP' : '') +
     stat('资产', assets ? formatNumber(assets.length) + ' 项' : '—', assets ? locations + ' 个位置' : '') +
     stat('市场订单', orders ? orders.length + ' 笔' : '—', orders ? sells + ' 卖 · ' + (orders.length - sells) + ' 收' : '');
   $('profileHeroStats').hidden = false;
 }
 
+// 头像与名字：单个角色显示本人；全部角色显示最多 4 个头像拼在一起
+function heroIdentity(all) {
+  const img = $('profileAvatar');
+  const ring = img.parentElement;
+  let grid = ring.querySelector('.avatar-grid');
+  if (all) {
+    const list = allChars.list().slice(0, 4);
+    if (!grid) { grid = document.createElement('div'); grid.className = 'avatar-grid'; ring.appendChild(grid); }
+    grid.dataset.n = list.length;
+    grid.innerHTML = list.map((a) => `<img src="${gameImage('characters/' + a.id + '/portrait', 64)}" alt="">`).join('');
+    img.hidden = true;
+    $('profileName').textContent = '全部角色';
+    return;
+  }
+  grid?.remove();
+  img.hidden = false;
+  const token = state.esiToken || readEsiToken();
+  if (!token) return;
+  const src = eveImage('characters/' + token.character_id + '/portrait', 128);
+  if (img.getAttribute('src') !== src) img.src = src;
+  $('profileName').textContent = token.character_name || ('角色 ' + token.character_id);
+}
+
 function typeName(typeId) {
-  return state.typeNames?.get(Number(typeId)) || 'Type ' + typeId;
+  return state.typeNames?.get(Number(typeId)) || state.allData?.typeNames?.get(Number(typeId)) || 'Type ' + typeId;
 }
 
 function activeProfileTab() {
@@ -5397,15 +5435,15 @@ async function tradableAssetTypes(assets) {
 
 // 绑定后读完角色数据，浏览器空闲时在后台算好资产估值所需行情；打开资产页时直接用缓存
 function prefetchAssetPrices() {
-  const assets = state.characterData?.assets;
+  const assets = profileData().assets;
   if (!Array.isArray(assets) || !assets.length) return;
   const run = async () => {
     try {
-      if (state.characterData?.assets !== assets) return;   // 已解绑或重新读取
+      if (profileData().assets !== assets) return;   // 已解绑、重新读取或切换了全部角色
       const region = valuationRegion();
       const tradable = await tradableAssetTypes(assets);
       if (tradable.some((t) => !state.hubPriceCache.has(region.id + ':' + t))) await fetchHubPrices(region, tradable);
-      if (state.characterData?.assets === assets) renderProfileStationNav(stationSummaries());
+      if (profileData().assets === assets) renderProfileStationNav(stationSummaries());
     } catch { /* 后台预取失败不提示，打开资产页时会重试 */ }
   };
   if (typeof window.requestIdleCallback === 'function') window.requestIdleCallback(run, { timeout: 5000 });
@@ -5418,7 +5456,7 @@ function hubPrice(region, typeId) {
 
 // 按位置汇总资产，供侧栏站点树和表格分组使用
 function stationSummaries() {
-  const assets = Array.isArray(state.characterData?.assets) ? state.characterData.assets : [];
+  const assets = Array.isArray(profileData().assets) ? profileData().assets : [];
   const region = valuationRegion();
   const days = valuationMedDays();
   const map = new Map();
@@ -5668,8 +5706,7 @@ function loadAssetTools() {
 
 async function renderAssetsTab(box) {
   await loadAssetTools().catch(() => null);
-  if (allChars.on()) { await renderAllAssets(box); return; }
-  const data = state.characterData;
+  const data = profileData();
   const assets = Array.isArray(data.assets) ? data.assets : null;
   if (!assets) { box.innerHTML = '<p class="text-muted">资产读取失败或权限不足' + (data.assets?.__error ? '：' + esc(data.assets.__error) : '') + '</p>'; return; }
   if (!assets.length) { box.innerHTML = '<p class="text-muted">暂无资产记录</p>'; return; }
@@ -5694,7 +5731,7 @@ async function renderAssetsTab(box) {
 
 // 「资产估值」：总估值 + 各空间站汇总
 function renderAssetsOverview(box, groups, { region, tradable }) {
-  const data = state.characterData;
+  const data = profileData();
   const assets = data.assets;
   const orders = Array.isArray(data.orders) ? data.orders : [];
   const sellOrders = orders.filter((o) => !o.is_buy_order);
@@ -5726,11 +5763,11 @@ function renderAssetsOverview(box, groups, { region, tradable }) {
       </tr>`;
   }).join('');
 
-  const charId = myCharacterId();
+  const charId = allMode() ? 'all' : myCharacterId();   // 全部角色的净资产走势单独记
   const walletOk = typeof data.wallet === 'number';
   assetTools?.recordNetWorth(charId, { sell: assetSell, buy: assetBuy, orders: sellOrderTotal + buyOrderTotal, wallet: walletOk ? data.wallet : null });
   box.innerHTML =
-    assetToolbar(region, '<h3 class="asset-view-title">资产总估值</h3><button type="button" class="btn btn-ghost" id="clearanceBtn" title="每种物品去哪个交易中心卖、直接卖收单还是挂卖单">清仓小助手</button>' + allChars.toggle()) +
+    assetToolbar(region, '<h3 class="asset-view-title">资产总估值</h3><button type="button" class="btn btn-ghost" id="clearanceBtn" title="每种物品去哪个交易中心卖、直接卖收单还是挂卖单">清仓小助手</button>') +
     (assetTools ? assetTools.netWorthHtml(charId) : '') +
     '<div class="valuation-grid">' +
       valuationCard('资产估值 · 最低卖价', formatISK(assetSell) + ' ISK', sellPriced + '/' + nonBpc.length + ' 项在 ' + esc(region.hub.name) + ' 有卖单' + netLine('挂卖单税后', assetSell * TF.netSell()), 'is-sell') +
@@ -5749,115 +5786,220 @@ function renderAssetsOverview(box, groups, { region, tradable }) {
       (failed ? ' · <span class="down">' + failed + ' 种行情查询失败</span>' : '') + '</p>' +
     '<div class="table-scroll"><table class="pc-mini-table station-summary"><thead><tr>' +
       '<th>空间站</th><th>物品数</th><th>卖价估值</th><th>收价估值</th><th>中间价估值</th>' + (showMid ? '<th>成交价估值</th>' : '') + '<th>占比（按卖价）</th>' +
-    '</tr></thead><tbody>' + rows + '</tbody></table></div>';
+    '</tr></thead><tbody>' + rows + '</tbody></table></div>' +
+    (allMode() ? acAssetTable(region) : '');
+  if (allMode()) bindAcSwitch(box);
   if (assetTools && box.querySelector('[data-nw-plot]')) loadKbCharts().then((m) => assetTools.bindNetWorth(box, m)).catch(() => {});
 }
 
-// ===== 全部角色：资产 / 钱包按角色汇总 =====
-const allCharCache = new Map();   // 角色 ID -> { at, promise }（当前角色直接用已读好的数据）
+// ===== 全部角色（合并视图）=====
+// 个人中心顶部角色栏的「全部角色」：把绑定的所有角色当成一个角色看——
+//   合在一起：资产（按位置合并，物品前面是所属角色的头像）、市场订单、钱包（余额相加、流水合并）、合同、交易记录、战斗记录；
+//   按角色分节：技能（概要）、克隆、挖矿、研究；
+//   定位角色（就是当前令牌的角色，在头部的下拉框里换）：位置 / 舰船、舰队、邮件、军团，以及星图定位、设路点、游戏内打开等操作，和单角色时一样。
+// 开关就是原来各页的「全部角色」（allChars，记在本机）；行星、工业页里的按钮也是它。
+const allMode = () => allChars.on();
+const profileData = () => (allMode() ? state.allData : state.characterData) || {};
+const myIds = () => new Set(allMode() ? esiAccountList().map((a) => a.id) : [myCharacterId()]);
+const allKey = () => esiAccountList().map((a) => a.id).sort((a, b) => a - b).join(',');
+const ownerName = (id) => esiAccountList().find((a) => a.id === id)?.name || '角色 ' + id;
+// 合并视图里每条记录前面的小头像（鼠标移上去显示角色名）
+const ownerTag = (id) => (id ? `<img class="ac-own" src="${gameImage('characters/' + id + '/portrait', 32)}" alt="" width="18" height="18" loading="lazy" title="${esc(ownerName(id))}">` : '');
+const allCharCache = new Map();   // 角色 ID -> { at, promise }（定位角色直接用已读好的数据）
+state.allData = null;             // { key, chars: [{ id, name, d }], assets, orders, journal, wallet, skills, typeNames, names, queues }
+let allDataLoading = null;
+
 function charSummaryData(id) {
   const d = state.characterData;
-  if (id === myCharacterId() && d) return Promise.resolve({ assets: d.assets, orders: d.orders, wallet: d.wallet, journal: d.journal });
+  if (id === myCharacterId() && d) return Promise.resolve(d);
   const hit = allCharCache.get(id);
   if (hit && Date.now() - hit.at < 5 * 60e3) return hit.promise;
-  const safe = (p) => p.catch((error) => ({ __error: error.message }));
+  // 没授权的项目不请求，免得一串 403
+  const need = (scope, fn) => (allChars.can(id, scope) ? fn().catch((error) => ({ __error: error.message })) : Promise.resolve({ __error: '没有权限' }));
+  const get = (scope, path) => need(scope, () => allChars.fetch(id, '/characters/' + id + path));
   const promise = Promise.all([
-    safe(allChars.paged(id, '/characters/' + id + '/assets/')),
-    safe(allChars.fetch(id, '/characters/' + id + '/orders/')),
-    safe(allChars.fetch(id, '/characters/' + id + '/wallet/')),
-    safe(allChars.fetch(id, '/characters/' + id + '/wallet/journal/?page=1'))
-  ]).then(([assets, orders, wallet, journal]) => {
+    need('esi-assets.read_assets.v1', () => allChars.paged(id, '/characters/' + id + '/assets/')),
+    get('esi-markets.read_character_orders.v1', '/orders/'),
+    get('esi-wallet.read_character_wallet.v1', '/wallet/'),
+    get('esi-wallet.read_character_wallet.v1', '/wallet/journal/?page=1'),
+    get('esi-skills.read_skills.v1', '/skills/'),
+    get('esi-location.read_location.v1', '/location/'),
+    get('esi-location.read_ship_type.v1', '/ship/'),
+    fetchESI('/characters/' + id + '/').catch((error) => ({ __error: error.message }))
+  ]).then(([assets, orders, wallet, journal, skills, location, ship, character]) => {
     if (Array.isArray(assets)) buildAssetLocations(assets);
-    return { assets, orders, wallet, journal };
+    return { assets, orders, wallet, journal, skills, location, ship, character };
   });
   allCharCache.set(id, { at: Date.now(), promise });
   return promise;
 }
-const acName = (a) => `<button type="button" class="link-btn ac-name" data-ac-switch="${a.id}" title="切换到这个角色"><img src="${gameImage('characters/' + a.id + '/portrait', 32)}" alt="" width="20" height="20" loading="lazy"><span translate="no">${esc(a.name)}</span></button>`;
+
+// 读齐所有角色并合并；已合并过（角色没变）就直接重画
+function loadAllData() {
+  if (!allMode()) return Promise.resolve();
+  if (state.allData?.key === allKey()) { renderAllProfile(); return Promise.resolve(); }
+  if (!allDataLoading) allDataLoading = loadAllDataImpl().finally(() => { allDataLoading = null; });
+  return allDataLoading;
+}
+
+async function loadAllDataImpl() {
+  const key = allKey();
+  const chars = allChars.list();
+  state.allData = null;
+  state.allContracts = null;
+  renderEsiAccounts();
+  renderProfileHero();
+  $('profileData').innerHTML = skCards(5) + skTitle(12) + skRows(6);
+  const datas = await Promise.all(chars.map((a) => charSummaryData(a.id)));
+  if (!allMode() || allKey() !== key) return;
+  // 每条记录标上所属角色（_owner）；全部角色都读失败时保留第一个错误
+  const merge = (k) => {
+    if (!datas.some((d) => Array.isArray(d[k]))) return { __error: datas.map((d) => d[k]?.__error).find(Boolean) || '读取失败' };
+    const out = [];
+    datas.forEach((d, i) => { if (Array.isArray(d[k])) for (const x of d[k]) { x._owner = chars[i].id; out.push(x); } });
+    return out;
+  };
+  const assets = merge('assets'), orders = merge('orders'), journal = merge('journal');
+  if (Array.isArray(journal)) journal.sort((x, y) => new Date(y.date) - new Date(x.date) || (y.id || 0) - (x.id || 0));
+  const total = (vals) => (vals.length ? vals.reduce((t, v) => t + v, 0) : null);
+  const wallet = total(datas.map((d) => d.wallet).filter((v) => typeof v === 'number'));
+  const sp = total(datas.filter((d) => d.skills && !d.skills.__error).map((d) => d.skills.total_sp || 0));
+  const list = (x) => (Array.isArray(x) ? x : []);
+  const [typeNames, names] = await Promise.all([
+    resolveTypeNames([...list(assets).map((a) => a.type_id), ...list(orders).map((o) => o.type_id), ...datas.map((d) => d.ship?.ship_type_id)]),
+    resolveNames([...list(journal).flatMap((j) => [j.first_party_id, j.second_party_id]), ...datas.flatMap((d) => [d.character?.corporation_id, d.character?.alliance_id])]
+      .filter((x) => x && !officialName(x))).then((r) => r.names).catch(() => new Map()),
+    resolveStructureNames([...list(assets).map((a) => a.rootId), ...list(orders).map((o) => o.location_id), ...datas.map((d) => d.location?.structure_id || 0)]).catch(() => {})
+  ]);
+  if (!allMode() || allKey() !== key) return;
+  state.allData = {
+    key, chars: chars.map((a, i) => ({ ...a, d: datas[i] })), assets, orders, journal, wallet,
+    skills: sp == null ? { __error: '没有权限' } : { total_sp: sp }, typeNames, names, queues: null
+  };
+  renderAllProfile();
+  prefetchAssetPrices();
+}
+
+function renderAllProfile() {
+  state.esiNames = state.esiNames || new Map();
+  for (const [k, v] of state.allData.names) state.esiNames.set(k, v);
+  renderEsiAccounts();
+  renderProfileHero();
+  renderProfileStationNav(stationSummaries());
+  renderProfileTab(activeProfileTab());
+}
+
+// 定位角色的数据以 state.characterData 为准（切换定位角色后是新读的）
+function allCharData(id) {
+  if (id === myCharacterId() && state.characterData) return state.characterData;
+  return state.allData?.chars.find((c) => c.id === id)?.d || {};
+}
+
+const acName = (a) => `<button type="button" class="link-btn ac-name" data-ac-switch="${a.id}" title="只看这个角色"><img src="${gameImage('characters/' + a.id + '/portrait', 32)}" alt="" width="20" height="20" loading="lazy"><span translate="no">${esc(a.name)}</span></button>`;
 const acFail = (x) => `<span class="text-muted" title="${esc(x?.__error || '')}">—</span>`;
 function bindAcSwitch(box) {
   box.querySelectorAll('[data-ac-switch]').forEach((b) => b.addEventListener('click', () => {
-    switchEsiAccount(Number(b.dataset.acSwitch));
     allChars.set(false);
+    switchEsiAccount(Number(b.dataset.acSwitch));
   }));
 }
 
-async function renderAllAssets(box) {
-  const seq = (state.assetRenderSeq = (state.assetRenderSeq || 0) + 1);
-  box.innerHTML = skCards(4) + skRows(6);
+// 角色概览：每个角色一行——所属、位置、舰船、钱包、技能点，可以把任一角色设为定位角色
+function renderAllInfo(box) {
+  const me = myCharacterId();
+  const rows = allChars.list().map((a) => {
+    const d = allCharData(a.id);
+    const ok = (x) => (x && !x.__error ? x : null);
+    const ch = ok(d.character) || {};
+    const loc = ok(d.location), ship = ok(d.ship), skills = ok(d.skills);
+    const where = loc ? displayName(loc.solar_system_id) + (loc.station_id ? ' · ' + locationName(loc.station_id) : loc.structure_id ? ' · ' + locationName(loc.structure_id) : '') : '';
+    return `<tr${a.id === me ? ' class="ac-loc-row"' : ''}>
+      <td>${acName(a)}${ch.corporation_id ? `<span class="cell-sub">${esc(displayName(ch.corporation_id))}${ch.alliance_id ? ' · ' + esc(displayName(ch.alliance_id)) : ''}</span>` : ''}</td>
+      <td class="ac-where">${loc ? esc(where) : acFail(d.location)}</td>
+      <td>${ship ? esc(typeName(ship.ship_type_id)) + (ship.ship_name ? `<span class="cell-sub" translate="no">${gameHtml(ship.ship_name)}</span>` : '') : acFail(d.ship)}</td>
+      <td>${typeof d.wallet === 'number' ? formatISK(d.wallet) : acFail(d.wallet)}</td>
+      <td>${skills ? formatISK(skills.total_sp) : acFail(d.skills)}</td>
+      <td>${a.id === me ? `<span class="pill ac-loc-pill">${icon('pin')}定位角色</span>` : `<button type="button" class="btn btn-ghost btn-sm" data-loc-set="${a.id}" title="位置、舰船、舰队、邮件、军团，以及设路点、游戏内打开等操作改用这个角色">设为定位角色</button>`}</td></tr>`;
+  }).join('');
+  box.innerHTML = '<div class="table-scroll"><table class="pc-mini-table ac-table ac-info"><thead><tr>' +
+    '<th>角色</th><th>位置</th><th>舰船</th><th>钱包</th><th>技能点</th><th></th></tr></thead><tbody>' + rows + '</tbody></table></div>';
+  bindAcSwitch(box);
+  box.querySelectorAll('[data-loc-set]').forEach((b) => b.addEventListener('click', () => switchEsiAccount(Number(b.dataset.locSet))));
+}
+
+// 技能：每个角色的技能点、未分配技能点、正在训练的技能和队列结束时间
+async function renderAllSkills(box) {
+  const all = state.allData;
   const chars = allChars.list();
-  const datas = await Promise.all(chars.map((a) => charSummaryData(a.id)));
-  if (seq !== state.assetRenderSeq || activeProfileTab() !== 'assets') return;
-  const lists = datas.map((d) => (Array.isArray(d.assets) ? d.assets : []));
-  const ctx = await ensureAssetPrices(box, lists.flat(), seq);
-  if (!ctx || activeProfileTab() !== 'assets') return;
-  const { region } = ctx;
-  const rows = chars.map((a, i) => {
-    const d = datas[i];
-    let sell = 0, buy = 0;
-    for (const x of lists[i]) {
+  if (!all.queues) {
+    box.innerHTML = skRows(chars.length + 1);
+    const queues = await Promise.all(chars.map((a) => (allChars.can(a.id, 'esi-skills.read_skillqueue.v1')
+      ? allChars.fetch(a.id, '/characters/' + a.id + '/skillqueue/').catch((error) => ({ __error: error.message }))
+      : Promise.resolve({ __error: '没有权限' }))));
+    const names = await resolveTypeNames(queues.flatMap((q) => (Array.isArray(q) ? q.map((x) => x.skill_id) : [])));
+    for (const [k, v] of names) all.typeNames.set(k, v);
+    all.queues = new Map(chars.map((a, i) => [a.id, queues[i]]));
+    if (state.allData !== all || activeProfileTab() !== 'skills' || !allMode()) return;
+  }
+  const now = Date.now();
+  const rows = chars.map((a) => {
+    const d = allCharData(a.id);
+    const sk = d.skills && !d.skills.__error ? d.skills : null;
+    const q = all.queues.get(a.id);
+    let train = acFail(q), end = acFail(q);
+    if (Array.isArray(q)) {
+      const list = [...q].sort((x, y) => x.queue_position - y.queue_position);
+      const live = list.filter((x) => x.finish_date && Date.parse(x.finish_date) > now);
+      const cur = live[0];
+      train = !list.length ? '<span class="text-muted">队列是空的</span>'
+        : !live.length && list.some((x) => !x.finish_date) ? '<span class="text-muted">已暂停</span>'
+        : cur ? esc(typeName(cur.skill_id)) + ' ' + cur.finished_level : '<span class="text-muted">已全部完成</span>';
+      const last = live.length ? Date.parse(live[live.length - 1].finish_date) : null;
+      end = last ? left(last - now) : '—';
+    }
+    return `<tr><td>${acName(a)}</td><td>${sk ? formatISK(sk.total_sp) : acFail(d.skills)}</td><td>${sk?.unallocated_sp ? formatISK(sk.unallocated_sp) : '—'}</td><td class="ac-train">${train}</td><td>${end}</td></tr>`;
+  }).join('');
+  box.innerHTML = '<div class="table-scroll"><table class="pc-mini-table ac-table ac-skills"><thead><tr>' +
+    '<th>角色</th><th>技能点</th><th>未分配</th><th>正在训练</th><th>队列剩余</th></tr></thead><tbody>' + rows + '</tbody></table></div>';
+  bindAcSwitch(box);
+}
+// 剩余时间：3 天 4 小时 / 5 小时 20 分 / 12 分钟
+function left(ms) {
+  if (ms <= 0) return '—';
+  const h = Math.floor(ms / 3600e3), d = Math.floor(h / 24), m = Math.floor((ms % 3600e3) / 60e3);
+  return d ? `${d} 天 ${h % 24} 小时` : h ? `${h} 小时 ${m} 分` : `${Math.max(1, m)} 分钟`;
+}
+
+// 资产总估值页底部：各角色的资产、订单、钱包
+function acAssetTable(region) {
+  const rows = allChars.list().map((a) => {
+    const d = allCharData(a.id);
+    const list = Array.isArray(d.assets) ? d.assets : null;
+    let sell = 0;
+    for (const x of list || []) {
       const p = x.is_blueprint_copy ? null : hubPrice(region, x.type_id);
-      const q = valuationQuantity(x.quantity);
-      if (p?.sell != null) sell += p.sell * q;
-      if (p?.buy != null) buy += p.buy * q;
+      if (p?.sell != null) sell += p.sell * valuationQuantity(x.quantity);
     }
     const orders = Array.isArray(d.orders) ? d.orders.reduce((t, o) => t + o.price * o.volume_remain, 0) : null;
     const wallet = typeof d.wallet === 'number' ? d.wallet : null;
-    return { a, d, sell, buy, orders, wallet, ok: Array.isArray(d.assets), n: lists[i].length, locs: new Set(lists[i].map((x) => x.rootId)).size };
-  }).sort((x, y) => y.sell + (y.orders || 0) + (y.wallet || 0) - x.sell - (x.orders || 0) - (x.wallet || 0));
-  const tot = (k) => rows.reduce((t, r) => t + (r[k] || 0), 0);
-  const isk = (v) => (v == null ? '—' : formatISK(v));
-  box.innerHTML =
-    assetToolbar(region, '<h3 class="asset-view-title">全部角色资产</h3>' + allChars.toggle()) +
-    '<div class="valuation-grid">' +
-      valuationCard('资产估值 · 最低卖价', formatISK(tot('sell')) + ' ISK', rows.length + ' 个角色', 'is-sell') +
-      valuationCard('资产估值 · 最高收价', formatISK(tot('buy')) + ' ISK', '', 'is-buy') +
-      valuationCard('订单', formatISK(tot('orders')) + ' ISK', '', 'is-order') +
-      valuationCard('钱包', formatISK(tot('wallet')) + ' ISK', '') +
-      valuationCard('合计', formatISK(tot('sell') + tot('orders') + tot('wallet')) + ' ISK', '资产按卖价', 'is-total') +
-    '</div>' +
-    '<div class="table-scroll"><table class="pc-mini-table ac-table"><thead><tr>' +
-      '<th>角色</th><th>物品数</th><th>位置</th><th>卖价估值</th><th>收价估值</th><th>订单</th><th>钱包</th><th>合计</th>' +
-    '</tr></thead><tbody>' + rows.map((r) => '<tr>' +
-      `<td>${acName(r.a)}</td>` +
-      (r.ok ? `<td>${formatNumber(r.n)}</td><td>${r.locs}</td><td class="down">${isk(r.sell)}</td><td class="up">${isk(r.buy)}</td>`
-        : `<td>${acFail(r.d.assets)}</td><td></td><td></td><td></td>`) +
-      `<td>${r.orders == null ? acFail(r.d.orders) : isk(r.orders)}</td><td>${r.wallet == null ? acFail(r.d.wallet) : isk(r.wallet)}</td>` +
-      `<td><b>${formatISK(r.sell + (r.orders || 0) + (r.wallet || 0))}</b></td></tr>`).join('') +
+    return { a, d, list, sell, orders, wallet, sum: sell + (orders || 0) + (wallet || 0) };
+  }).sort((x, y) => y.sum - x.sum);
+  return '<h4 class="info-section-title section-gap">各角色</h4><div class="table-scroll"><table class="pc-mini-table ac-table"><thead><tr>' +
+    '<th>角色</th><th>物品数</th><th>卖价估值</th><th>订单</th><th>钱包</th><th>合计</th></tr></thead><tbody>' +
+    rows.map((r) => `<tr><td>${acName(r.a)}</td>` +
+      (r.list ? `<td>${formatNumber(r.list.length)}</td><td class="down">${formatISK(r.sell)}</td>` : `<td>${acFail(r.d.assets)}</td><td></td>`) +
+      `<td>${r.orders == null ? acFail(r.d.orders) : formatISK(r.orders)}</td><td>${r.wallet == null ? acFail(r.d.wallet) : formatISK(r.wallet)}</td>` +
+      `<td><b>${formatISK(r.sum)}</b></td></tr>`).join('') +
     '</tbody></table></div>';
-  bindAssetToolbar(region);
-  bindAcSwitch(box);
 }
 
-async function renderAllWallet(box) {
-  const chars = allChars.list();
-  box.innerHTML = skCards(3) + skRows(4);
-  const datas = await Promise.all(chars.map((a) => charSummaryData(a.id)));
-  if (activeProfileTab() !== 'wallet' || !allChars.on()) return;
-  const rows = chars.map((a, i) => {
-    const d = datas[i];
-    const journal = Array.isArray(d.journal) ? d.journal : null;
-    return { a, d, wallet: typeof d.wallet === 'number' ? d.wallet : null, journal,
-      inc: journal ? journal.filter((j) => j.amount > 0).reduce((t, j) => t + j.amount, 0) : 0,
-      out: journal ? -journal.filter((j) => j.amount < 0).reduce((t, j) => t + j.amount, 0) : 0 };
-  }).sort((x, y) => (y.wallet || 0) - (x.wallet || 0));
-  const tot = (k) => rows.reduce((t, r) => t + (r[k] || 0), 0);
-  box.innerHTML =
-    `<div class="valuation-toolbar"><span class="toolbar-spacer"></span>${allChars.toggle()}</div>` +
-    '<div class="valuation-grid wallet-grid">' +
-      valuationCard('钱包合计', formatPrice(tot('wallet')) + ' ISK', rows.length + ' 个角色') +
-      valuationCard('近期收入', formatISK(tot('inc')) + ' ISK', '', 'is-buy') +
-      valuationCard('近期支出', formatISK(tot('out')) + ' ISK', '', 'is-sell') +
-    '</div>' +
-    '<div class="table-scroll"><table class="pc-mini-table ac-table"><thead><tr><th>角色</th><th>余额</th><th>近期收入</th><th>近期支出</th></tr></thead><tbody>' +
-      rows.map((r) => '<tr>' + `<td>${acName(r.a)}</td>` +
-        `<td>${r.wallet == null ? acFail(r.d.wallet) : formatPrice(r.wallet)}</td>` +
-        (r.journal ? `<td class="up">+${formatISK(r.inc)}</td><td class="down">−${formatISK(r.out)}</td>` : `<td>${acFail(r.d.journal)}</td><td></td>`) + '</tr>').join('') +
-    '</tbody></table></div>';
-  bindAcSwitch(box);
-}
 window.addEventListener('eve-all-chars', () => {
-  if (state.currentView === 'profile' && state.characterData) renderProfileTab(activeProfileTab());
+  renderEsiAccounts();
+  if (!state.characterData) return;
+  if (allMode()) { loadAllData(); return; }
+  renderProfileHero();
+  renderProfileStationNav(stationSummaries());
+  renderProfileTab(activeProfileTab());
 });
 
 // 单个空间站：只显示本站物品与本站估值
@@ -5906,21 +6048,23 @@ function renderStationAssets(box, station, groups, { region }) {
       ...(showMid ? [mid()] : [])
     ];
   };
-  const nameCell = (a, name) => esc(name) + (a.is_blueprint_copy ? ' <span class="pill">蓝图副本</span>' : '') +
+  const all = allMode();
+  const nameCell = (a, name) => (all ? ownerTag(a._owner) : '') + esc(name) + (a.is_blueprint_copy ? ' <span class="pill">蓝图副本</span>' : '') +
     (isMutated(name, a) ? ` <button class="pill dyn-btn" data-dyn="${a.type_id}:${a.item_id}" title="查看这件突变装备的真实属性">突变属性</button>` + abyAssetPill(a) : '');
   const rows = tops.slice(0, ASSET_ROW_LIMIT).map(({ a }, i) => {
     const name = typeName(a.type_id);
     const kids = inside.get(a);
-    if (!kids) return profileRow([nameCell(a, name), formatNumber(a.quantity ?? 1), ...priceCells(a, false), esc(assetSlotLabel(a))], ` data-filter="${esc(name.toLowerCase())}"`);
+    const key = (x, n) => esc((n + (all ? ' ' + ownerName(x._owner) : '')).toLowerCase());   // 全部角色时也能按角色名筛选
+    if (!kids) return profileRow([nameCell(a, name), formatNumber(a.quantity ?? 1), ...priceCells(a, false), esc(assetSlotLabel(a))], ` data-filter="${key(a, name)}"`);
     kids.sort((x, y) => (worth(y, 'sell') || 0) - (worth(x, 'sell') || 0));
     const head = profileRow([
       `<span class="asset-fold" aria-hidden="true"></span>` + nameCell(a, name) + ` <span class="pill">含 ${formatNumber(kids.length)} 件</span>`,
       formatNumber(a.quantity ?? 1), ...priceCells(a, true), esc(assetSlotLabel(a))
-    ], ` class="asset-group" data-group="${i}" tabindex="0" title="点击展开 / 收起里面的物品" data-filter="${esc(name.toLowerCase())}"`);
+    ], ` class="asset-group" data-group="${i}" tabindex="0" title="点击展开 / 收起里面的物品" data-filter="${key(a, name)}"`);
     return head + kids.map((k) => {
       const kn = typeName(k.type_id);
       return profileRow([nameCell(k, kn), formatNumber(k.quantity ?? 1), ...priceCells(k, false), esc(assetSlotLabel(k))],
-        ` class="asset-child" data-in="${i}" hidden data-filter="${esc(kn.toLowerCase())}"`);
+        ` class="asset-child" data-in="${i}" hidden data-filter="${key(k, kn)}"`);
     }).join('');
   }).join('');
 
@@ -5977,11 +6121,18 @@ function renderStationAssets(box, station, groups, { region }) {
 
 async function renderProfileTab(tab) {
   const box = $('profileData');
-  const data = state.characterData || {};
-  const ch = data.character || {};
+  const all = allMode();
+  const data = profileData();
+  const ch = all ? {} : data.character || {};
   if (ch.__error) { box.innerHTML = '<p class="text-muted">角色信息读取失败：' + esc(ch.__error) + '</p>'; return; }
   box.dataset.skills = '';   // 技能页的训练队列异步返回时，只在仍停留在技能页时重绘
   box.dataset.tab = tab;   // 手机布局按分栏重排表格（CSS #profileData[data-tab]）
+  box.dataset.all = all ? '1' : '';
+  if (all) {
+    if (!state.allData) { box.innerHTML = skCards(5) + skTitle(12) + skRows(6); loadAllData(); return; }
+    if (tab === 'info') { renderAllInfo(box); return; }
+    if (tab === 'skills') { await renderAllSkills(box); return; }
+  }
 
   if (tab === 'skills') {
     try {
@@ -6058,35 +6209,35 @@ async function renderProfileTab(tab) {
   if (tab === 'orders') {
     try {
       const m = await loadOrderWatch();
-      if (activeProfileTab() === 'orders') await m.renderOrders(box, data.orders, myCharacterId());
+      const acAll = all ? { ids: allChars.list().map((a) => a.id).filter((id) => Array.isArray(allCharData(id).orders)), can: allChars.can, fetch: allChars.fetch } : null;
+      if (activeProfileTab() === 'orders') await m.renderOrders(box, data.orders, myCharacterId(), acAll);
     } catch (error) {
       box.innerHTML = '<p class="text-muted">订单页加载失败：' + esc(error.message) + '</p>';
     }
     return;
   }
 
-  if (tab === 'wallet' && allChars.on()) {
-    await renderAllWallet(box);
-    return;
-  }
-
   if (tab === 'wallet') {
     const journal = Array.isArray(data.journal) ? data.journal : null;
     const walletOk = typeof data.wallet === 'number'; // ESI /wallet/ 直接返回余额数字
-    const income = journal ? journal.filter((j) => j.amount > 0).reduce((t, j) => t + j.amount, 0) : 0;
-    const spend = journal ? journal.filter((j) => j.amount < 0).reduce((t, j) => t + j.amount, 0) : 0;
-    let html = (allChars.available() ? `<div class="valuation-toolbar"><span class="toolbar-spacer"></span>${allChars.toggle()}</div>` : '') +
-      '<div class="valuation-grid wallet-grid">' +
-      valuationCard('钱包余额', walletOk ? formatPrice(data.wallet) + ' ISK' : '权限不足', '') +
+    // 全部角色：自己角色之间的转账两边一进一出，不算收入和支出
+    const mine = myIds();
+    const internal = (j) => all && mine.has(j.first_party_id) && mine.has(j.second_party_id);
+    const counted = journal ? journal.filter((j) => !internal(j)) : [];
+    const income = counted.filter((j) => j.amount > 0).reduce((t, j) => t + j.amount, 0);
+    const spend = counted.filter((j) => j.amount < 0).reduce((t, j) => t + j.amount, 0);
+    const innerN = journal ? journal.length - counted.length : 0;
+    let html = '<div class="valuation-grid wallet-grid">' +
+      valuationCard(all ? '钱包合计' : '钱包余额', walletOk ? formatPrice(data.wallet) + ' ISK' : '权限不足', all ? state.allData.chars.length + ' 个角色' : '') +
       valuationCard('近期收入', formatISK(income) + ' ISK', '最近 ' + (journal ? journal.length : 0) + ' 条流水', 'is-buy') +
-      valuationCard('近期支出', formatISK(Math.abs(spend)) + ' ISK', '', 'is-sell') +
-      '</div>' + (journal ? walletChartHtml(journal) : '') + (journal ? '<div data-ratting></div>' : '');
+      valuationCard('近期支出', formatISK(Math.abs(spend)) + ' ISK', innerN ? '不含角色间转账 ' + innerN + ' 条' : '', 'is-sell') +
+      '</div>' + (journal ? walletChartHtml(journal, internal) : '') + (journal ? '<div data-ratting></div>' : '') + (all ? acWalletTable(internal) : '');
     if (journal && journal.length) {
       html += '<div class="table-scroll"><table class="pc-mini-table wallet-mini"><thead><tr><th>时间</th><th>类型</th><th>对方</th><th>金额</th></tr></thead><tbody>' +
         journal.slice(0, 50).map((j) => profileRow([
           j.date ? new Date(j.date).toLocaleString('zh-CN', { hour12: false }) : '',
-          esc(zhLabel(JOURNAL_REF_ZH, j.ref_type, j.ref_type || '')),
-          esc(displayName(j.first_party_id)),
+          (all ? ownerTag(j._owner) : '') + esc(zhLabel(JOURNAL_REF_ZH, j.ref_type, j.ref_type || '')) + (internal(j) ? ' <span class="pill">角色间</span>' : ''),
+          esc(displayName(j.amount < 0 && j.first_party_id === (j._owner || myCharacterId()) ? j.second_party_id : j.first_party_id)),   // 支出时对方是收款方
           '<span class="' + (j.amount >= 0 ? 'up' : 'down') + '">' + (j.amount >= 0 ? '+' : '') + formatISK(j.amount) + '</span>'
         ])).join('') + '</tbody></table></div>' +
         (journal.length > 50 ? '<p class="text-muted">仅显示最近 50 条（共 ' + journal.length + ' 条）</p>' : '');
@@ -6094,9 +6245,26 @@ async function renderProfileTab(tab) {
       html += '<p class="text-muted">暂无钱包流水</p>';
     }
     box.innerHTML = html;
+    if (all) bindAcSwitch(box);
     bindWalletChart(box).catch(() => {});
     if (journal) mountRatting(box, journal);
   }
+}
+
+// 全部角色的钱包页：各角色余额与近期收支（角色间转账不算）
+function acWalletTable(internal) {
+  const rows = allChars.list().map((a) => {
+    const d = allCharData(a.id);
+    const journal = Array.isArray(d.journal) ? d.journal.filter((j) => !internal(j)) : null;
+    return { a, d, wallet: typeof d.wallet === 'number' ? d.wallet : null, journal,
+      inc: journal ? journal.filter((j) => j.amount > 0).reduce((t, j) => t + j.amount, 0) : 0,
+      out: journal ? -journal.filter((j) => j.amount < 0).reduce((t, j) => t + j.amount, 0) : 0 };
+  }).sort((x, y) => (y.wallet || 0) - (x.wallet || 0));
+  return '<div class="table-scroll section-gap"><table class="pc-mini-table ac-table"><thead><tr><th>角色</th><th>余额</th><th>近期收入</th><th>近期支出</th></tr></thead><tbody>' +
+    rows.map((r) => '<tr>' + `<td>${acName(r.a)}</td>` +
+      `<td>${r.wallet == null ? acFail(r.d.wallet) : formatPrice(r.wallet)}</td>` +
+      (r.journal ? `<td class="up">+${formatISK(r.inc)}</td><td class="down">−${formatISK(r.out)}</td>` : `<td>${acFail(r.d.journal)}</td><td></td>`) + '</tr>').join('') +
+    '</tbody></table></div>';
 }
 
 // 钱包 · 刷怪收益（ratting.js）：第 1 页流水满了（ESI 每页 2500 条）就补读全部页，赏金可能在后面几页
@@ -6109,6 +6277,15 @@ async function mountRatting(box, journal) {
     const m = await loadRattingModule();
     const cid = myCharacterId();
     let list = journal;
+    if (allMode()) {   // 全部角色：合并的流水一起算，各角色军团税率不同，税按流水里的 tax 字段
+      const draw = () => {
+        if (!slot.isConnected) return;
+        slot.innerHTML = m.rattingHtml(list, { esc, formatISK, formatNumber, valuationCard, corpTaxRate: null, systemName: (id) => officialName(id) || 'ID ' + id });
+        m.bindRatting(slot, draw);
+      };
+      draw();
+      return;
+    }
     if (journal.length >= 2500) {
       if (state.characterData.journalAllFor !== cid) {
         state.characterData.journalAll = await esiAuthFetchPaged('/characters/' + cid + '/wallet/journal/', 20).catch(() => null);
@@ -6142,29 +6319,43 @@ async function mountRatting(box, journal) {
 // 图由 kb-charts.js 的 drawWallet 画（与击杀统计图表同一套样式）
 let walletDays = [];
 const dayStart = (ms) => { const d = new Date(ms); d.setHours(0, 0, 0, 0); return d.getTime(); };
-function walletChartHtml(journal) {
-  const list = journal.filter((j) => j.date && typeof j.balance === 'number').map((j) => ({ t: Date.parse(j.date), id: j.id || 0, b: j.balance, a: j.amount || 0 }))
-    .sort((x, y) => x.t - y.t || x.id - y.id);
-  walletDays = [];
-  if (!list.length) return '';
-  const byDay = new Map();
-  for (const j of list) {
-    const k = dayStart(j.t);
-    const d = byDay.get(k) || { t: k, bal: 0, inc: 0, out: 0 };
-    d.bal = j.b;
-    if (j.a > 0) d.inc += j.a; else d.out -= j.a;
-    byDay.set(k, d);
+// 全部角色：每个角色各自算每天的余额（没有流水的天沿用前一天），再逐日相加；skip 的流水（角色间转账）不算收支
+function walletChartHtml(journal, skip = () => false) {
+  const owners = new Map();
+  for (const j of journal) {
+    if (!j.date || typeof j.balance !== 'number') continue;
+    const k = j._owner || 0;
+    if (!owners.has(k)) owners.set(k, []);
+    owners.get(k).push({ t: Date.parse(j.date), id: j.id || 0, b: j.balance, a: j.amount || 0, skip: skip(j) });
   }
-  const first = dayStart(list[0].t), last = dayStart(Date.now());
-  let bal = list[0].b - list[0].a;   // 第一笔之前的余额
+  walletDays = [];
+  if (!owners.size) return '';
+  const series = [...owners.values()].map((list) => {
+    list.sort((x, y) => x.t - y.t || x.id - y.id);
+    const byDay = new Map();
+    for (const j of list) {
+      const k = dayStart(j.t);
+      const d = byDay.get(k) || { bal: 0, inc: 0, out: 0 };
+      d.bal = j.b;
+      if (!j.skip) { if (j.a > 0) d.inc += j.a; else d.out -= j.a; }
+      byDay.set(k, d);
+    }
+    return { first: dayStart(list[0].t), start: list[0].b - list[0].a, byDay };   // start：第一笔之前的余额
+  });
+  const first = Math.min(...series.map((x) => x.first)), last = dayStart(Date.now());
+  const bal = series.map((x) => x.start);
   for (let t = first; t <= last; t = dayStart(t + 36 * 3600e3)) {   // 加 36 小时再取 0 点：跨夏令时也不会跳过或重复一天
-    const d = byDay.get(t);
-    if (d) bal = d.bal;
-    walletDays.push(d || { t, bal, inc: 0, out: 0 });
+    const day = { t, bal: 0, inc: 0, out: 0 };
+    series.forEach((x, i) => {
+      const d = x.byDay.get(t);
+      if (d) { bal[i] = d.bal; day.inc += d.inc; day.out += d.out; }
+      day.bal += bal[i];
+    });
+    walletDays.push(day);
   }
   if (walletDays.length < 2) return '';
   const inc = walletDays.reduce((s2, d) => s2 + d.inc, 0), out = walletDays.reduce((s2, d) => s2 + d.out, 0);
-  const startBal = list[0].b - list[0].a, endBal = walletDays[walletDays.length - 1].bal;
+  const startBal = series.reduce((t, x) => t + x.start, 0), endBal = walletDays[walletDays.length - 1].bal;
   return `<div class="nw-card wallet-chart">
     <div class="kb-br-chart-head">
       <h4>每日余额与收支<small>最近 ${walletDays.length} 天</small></h4>
@@ -6197,7 +6388,7 @@ function loadSkillsModule() {
 // 个人中心 · 克隆 / 挖矿 / 研究 / 舰队 / 军团：首次打开时加载
 let moreLoading = null;
 function loadMoreModule() {
-  if (!moreLoading) moreLoading = import('./profile-more.js?v=v15').then((m) => {
+  if (!moreLoading) moreLoading = import('./profile-more.js?v=v16').then((m) => {
     m.initProfileMore({
       allChars, esc, formatISK, formatPrice, formatNumber, fetchESI, esiAuthFetch, esiAuthFetchPaged, resolveTypeNames, resolveNames,
       resolveStructureNames, locationName, officialName, gameImage, valuationCard, valuation, getCharacterSkills, getMarketPriceMap,
@@ -6214,12 +6405,12 @@ function loadMoreModule() {
 // 个人中心 · 我的订单（改单小助手 + 订单变化报告）：打开订单页或开了后台监控时加载
 let orderWatchLoading = null;
 function loadOrderWatch() {
-  if (!orderWatchLoading) orderWatchLoading = import('./order-watch.js?v=v27').then((m) => {
+  if (!orderWatchLoading) orderWatchLoading = import('./order-watch.js?v=v28').then((m) => {
     m.initOrderWatch({
       esc, formatISK, formatPrice, formatNumber, showToast, copyText, addToCart, fetchESI, fetchESIPaged, esiAuthFetch, esiAuthFetchPaged, ensureEsiToken,
       hasEsiToken: () => Boolean((state.esiToken || readEsiToken())?.access_token),
       hasScope: (scope) => hasScope(state.esiToken || readEsiToken(), scope),
-      typeName, locationName, resolveTypeNames, store, serverKey,
+      typeName, locationName, resolveTypeNames, store, serverKey, ownerTag,
       selectItem: (typeId) => { switchView('market'); selectItem(typeId); },
       isActive: () => !$('profileView').hidden && activeProfileTab() === 'orders',
       openPush: () => openAlertCenter('push')
@@ -6235,10 +6426,11 @@ function loadOrderWatch() {
 // 个人中心 · 交易记录与盈亏：首次打开时加载
 let tradesLoading = null;
 function loadTradesModule() {
-  if (!tradesLoading) tradesLoading = import('./trades.js?v=v10').then((m) => {
+  if (!tradesLoading) tradesLoading = import('./trades.js?v=v11').then((m) => {
     m.initTrades({
       esc, formatISK, formatPrice, formatNumber, esiAuthFetch, esiAuthFetchPaged, resolveTypeNames, resolveNames,
-      resolveStructureNames, locationName, officialName, gameImage, valuationCard, getJitaPrices,
+      resolveStructureNames, locationName, officialName, gameImage, valuationCard, getJitaPrices, ownerTag,
+      all: () => (allMode() ? { ids: allChars.list().map((a) => a.id), can: allChars.can, fetch: allChars.fetch, paged: allChars.paged } : null),
       tokenInfo: () => state.esiToken || readEsiToken(),
       hasScope: (scope) => hasScope(state.esiToken || readEsiToken(), scope),
       selectItem: (typeId) => { switchView('market'); selectItem(typeId); },
@@ -6316,18 +6508,21 @@ const isAllyContract = (c) => c.availability === 'alliance' || (state.contractAl
 const ALLY_CONTRACT_ROLES = [['all', '全部合同'], ['issuer', '我发起的'], ['acceptor', '我接受的']];
 const CONTRACT_SOURCES = [['me', '个人合同'], ['corp', '军团合同'], ['alliance', '联盟合同']];
 const contractRoleOpts = (src) => (src === 'corp' ? CORP_CONTRACT_ROLES : src === 'alliance' ? ALLY_CONTRACT_ROLES : CONTRACT_ROLES);
-// 当前来源的合同列表（或 { __error }）；没读过时为 null
+// 当前来源的合同列表（或 { __error }）；没读过时为 null。全部角色时「个人」是各角色个人合同合在一起，军团仍是定位角色的军团
+const myContracts = () => (allMode() ? state.allContracts : state.contracts);
 function contractSource(src) {
-  if (src === 'me') return state.contracts;
+  if (src === 'me') return myContracts();
   const corp = state.corpContracts;
   if (src === 'corp') return corp && !corp.__error ? corp.filter((c) => !isAllyContract(c)) : corp;
-  const lists = [state.contracts, hasScopeGroup('corpContracts') ? corp : null].filter(Array.isArray);
-  if (!lists.length) return state.contracts?.__error ? state.contracts : corp?.__error ? corp : null;
+  const mine = myContracts();
+  const lists = [mine, hasScopeGroup('corpContracts') ? corp : null].filter(Array.isArray);
+  if (!lists.length) return mine?.__error ? mine : corp?.__error ? corp : null;
   const seen = new Set();
   return lists.flat().filter((c) => isAllyContract(c) && !seen.has(c.contract_id) && seen.add(c.contract_id));
 }
 
 state.contracts = null;              // 合同列表（或 { __error }）
+state.allContracts = null;           // 全部角色：各角色个人合同合并（同一份只留一条，_char = 读到它的角色）
 state.contractItems = new Map();     // contract_id -> items
 state.contractBids = new Map();      // contract_id -> bids
 state.corpContracts = null;          // 军团合同列表（或 { __error }），每份带 _corp
@@ -6351,18 +6546,19 @@ function contractStatusPill(c) {
   return `<span class="pill status-${key}">${esc(text)}</span>`;
 }
 
-// asCorp：按军团算（军团合同）；联盟合同不管来自哪个接口都按自己算
+// asCorp：按军团算（军团合同）；联盟合同不管来自哪个接口都按自己算。me 可以是一组角色（全部角色）
 function contractRoles(c, me, asCorp = Boolean(c._corp)) {
   const roles = [];
+  const is = (x) => (me instanceof Set ? me.has(x) : x === me);
   if (asCorp) {
     if (c.issuer_corporation_id === me && c.for_corporation) roles.push('issuer');
     if (c.acceptor_id === me) roles.push('acceptor');
     if (c.assignee_id === me) roles.push('assignee');
     return roles;
   }
-  if (c.issuer_id === me) roles.push('issuer');
-  if (c.acceptor_id === me) roles.push('acceptor');
-  if (c.assignee_id === me) roles.push('assignee');
+  if (is(c.issuer_id)) roles.push('issuer');
+  if (is(c.acceptor_id)) roles.push('acceptor');
+  if (is(c.assignee_id)) roles.push('assignee');
   return roles;
 }
 
@@ -6411,6 +6607,24 @@ function loadCorpContracts() {
   if (!state.corpContractsLoading) state.corpContractsLoading = loadCorpContractsImpl().finally(() => { state.corpContractsLoading = null; });
   return state.corpContractsLoading;
 }
+function loadAllContracts() {
+  if (!state.allContractsLoading) state.allContractsLoading = loadAllContractsImpl().finally(() => { state.allContractsLoading = null; });
+  return state.allContractsLoading;
+}
+async function loadAllContractsImpl() {
+  const key = allKey();
+  const chars = allChars.list().filter((a) => allChars.can(a.id, 'esi-contracts.read_character_contracts.v1'));
+  const lists = await Promise.all(chars.map((a) => allChars.paged(a.id, '/characters/' + a.id + '/contracts/')
+    .then((list) => list.map((c) => ({ ...c, _char: a.id }))).catch((error) => ({ __error: error.message }))));
+  if (allKey() !== key) return;
+  const ok = lists.filter(Array.isArray);
+  const seen = new Set();
+  state.allContracts = ok.length ? ok.flat().filter((c) => !seen.has(c.contract_id) && seen.add(c.contract_id))
+    : { __error: lists.find((l) => l?.__error)?.__error || '没有角色有「个人合同」权限' };
+  if (!state.contractAlly) state.contractAlly = (await myAffil().catch(() => null))?.alliance ?? null;
+  await resolveContractParties(state.allContracts);
+}
+
 async function loadCorpContractsImpl() {
   try {
     const { corp, alliance } = await myAffil();
@@ -6439,7 +6653,7 @@ async function renderContractsTab(box) {
   if (view === 'corp' && !corpScope) { renderContractList(box); return; }
   // 联盟合同要个人和军团两份（没有军团权限时只读个人）
   const loads = [
-    view !== 'corp' && (!state.contracts || state.contractsLoading) && loadContracts,
+    view !== 'corp' && (allMode() ? (!state.allContracts || state.allContractsLoading) && loadAllContracts : (!state.contracts || state.contractsLoading) && loadContracts),
     view !== 'me' && corpScope && (!state.corpContracts || state.corpContractsLoading) && loadCorpContracts
   ].filter(Boolean);
   if (loads.length) {
@@ -6459,7 +6673,8 @@ function renderContractList(box) {
   const corp = view.src === 'corp';
   const noScope = corp && !hasScopeGroup('corpContracts');
   const src = noScope ? [] : contractSource(view.src) || [];
-  const me = corp ? state.corpContracts?.[0]?._corp : myCharacterId();
+  const acAll = allMode() && !corp;
+  const me = corp ? state.corpContracts?.[0]?._corp : acAll ? myIds() : myCharacterId();
   const all = (src.__error ? [] : [...src]).sort((a, b) => new Date(b.date_issued) - new Date(a.date_issued));
   const byRoleStatus = all.filter((c) =>
     (view.role === 'all' || contractRoles(c, me, corp).includes(view.role)) &&
@@ -6468,6 +6683,7 @@ function renderContractList(box) {
   byRoleStatus.forEach((c) => { counts[c.type] = (counts[c.type] || 0) + 1; });
   const types = CONTRACT_TYPE_ORDER.filter((t) => t !== 'unknown' && t !== 'loan' || counts[t]);
   const list = byRoleStatus.filter((c) => view.type === 'all' || c.type === view.type);
+  const region = valuationRegion();
 
   const select = (id, options, value) => `<select id="${id}" class="plain-select">` +
     options.map(([v, label]) => `<option value="${v}"${v === value ? ' selected' : ''}>${label}</option>`).join('') + '</select>';
@@ -6477,12 +6693,14 @@ function renderContractList(box) {
     const roleText = corp ? (roles.includes('issuer') ? '军团发起' : roles.includes('acceptor') ? '军团接受' : roles.includes('assignee') ? '指派给军团' : '')
       : roles.includes('issuer') ? '我发起' : roles.includes('acceptor') ? '我接受' : roles.includes('assignee') ? '指派给我' : '';
     const counterpart = roles.includes('issuer') ? (c.acceptor_id || c.assignee_id) : c.issuer_id;
+    // 全部角色：标上是自己哪个角色发起 / 接受 / 被指派的
+    const who = acAll ? (roles.includes('issuer') ? c.issuer_id : roles.includes('acceptor') ? c.acceptor_id : roles.includes('assignee') ? c.assignee_id : c._char) : null;
     return `<tr class="contract-row" data-contract-id="${c.contract_id}" tabindex="0">
         <td><span class="pill type-${c.type}">${esc(zhLabel(CONTRACT_TYPE_ZH, c.type, c.type))}</span></td>
-        <td class="contract-title"><strong><span class="pill type-${c.type} type-inline">${esc(zhLabel(CONTRACT_TYPE_ZH, c.type, c.type))}</span>${esc(c.title || '（无标题）')}</strong><span class="cell-sub">#${c.contract_id}${roleText ? ' · <span>' + roleText + '</span>' : ''}</span></td>
+        <td class="contract-title"><strong><span class="pill type-${c.type} type-inline">${esc(zhLabel(CONTRACT_TYPE_ZH, c.type, c.type))}</span>${esc(c.title || '（无标题）')}</strong><span class="cell-sub">#${c.contract_id}${roleText ? ' · ' + (who ? ownerTag(who) : '') + '<span>' + roleText + '</span>' : ''}</span></td>
         <td>${contractStatusPill(c)}</td>
         <td>${counterpart ? (counterpart === c.issuer_id || counterpart === c.acceptor_id ? ST.badge(ST.entById(counterpart)) : '') + esc(displayName(counterpart)) : '<span class="muted-cell">—</span>'}</td>
-        <td class="num">${contractAmount(c)}</td>
+        <td class="num">${contractAmount(c)}${contractMarkable(c) ? `<span class="contract-mkt" data-cmark="${c.contract_id}">${contractMarketMark(c, region) || ''}</span>` : ''}</td>
         <td class="contract-loc">${contractLocation(c)}</td>
         <td class="num muted">${formatTime(c.date_issued)}</td>
       </tr>`;
@@ -6516,22 +6734,35 @@ function renderContractList(box) {
   });
   $('contractRole').addEventListener('change', (e) => { view.role = e.target.value; renderContractList(box); });
   $('contractStatus').addEventListener('change', (e) => { view.status = e.target.value; renderContractList(box); });
+  if (list.some((c) => contractMarketMark(c, region) === null)) loadContractMarks(list, box);
+  else contractMarkRun++;
+}
+
+// 读合同物品（拍卖还有出价）；列表估值和详情页可能同时要同一份，进行中的请求共用
+const contractFetches = new Map();
+function fetchContractParts(c) {
+  if (contractFetches.has(c.contract_id)) return contractFetches.get(c.contract_id);
+  const who = c._char && c._char !== myCharacterId() ? c._char : null;   // 全部角色：用读到这份合同的角色的令牌
+  const get = who ? (path) => allChars.fetch(who, path) : esiAuthFetch;
+  const base = c._corp ? '/corporations/' + c._corp + '/contracts/' + c.contract_id : '/characters/' + (who || myCharacterId()) + '/contracts/' + c.contract_id;
+  const jobs = [];
+  if (!state.contractItems.has(c.contract_id)) {
+    jobs.push(get(base + '/items/')
+      .then((items) => state.contractItems.set(c.contract_id, items || []))
+      .catch((error) => state.contractItems.set(c.contract_id, { __error: error.message, status: error.status })));
+  }
+  if (c.type === 'auction' && !state.contractBids.has(c.contract_id)) {
+    jobs.push(get(base + '/bids/')
+      .then((bids) => state.contractBids.set(c.contract_id, bids || []))
+      .catch(() => state.contractBids.set(c.contract_id, [])));
+  }
+  const p = Promise.all(jobs).finally(() => contractFetches.delete(c.contract_id));
+  contractFetches.set(c.contract_id, p);
+  return p;
 }
 
 async function loadContractDetailData(c) {
-  const base = c._corp ? '/corporations/' + c._corp + '/contracts/' + c.contract_id : '/characters/' + myCharacterId() + '/contracts/' + c.contract_id;
-  const jobs = [];
-  if (!state.contractItems.has(c.contract_id)) {
-    jobs.push(esiAuthFetch(base + '/items/')
-      .then((items) => state.contractItems.set(c.contract_id, items))
-      .catch((error) => state.contractItems.set(c.contract_id, { __error: error.message })));
-  }
-  if (c.type === 'auction' && !state.contractBids.has(c.contract_id)) {
-    jobs.push(esiAuthFetch(base + '/bids/')
-      .then((bids) => state.contractBids.set(c.contract_id, bids))
-      .catch(() => state.contractBids.set(c.contract_id, [])));
-  }
-  await Promise.all(jobs);
+  await fetchContractParts(c);
   const items = state.contractItems.get(c.contract_id);
   if (Array.isArray(items)) {
     const missing = items.map((i) => i.type_id).filter((t) => !state.typeNames?.has(t));
@@ -6583,6 +6814,84 @@ function requestVerdict(pay, wanted) {
   if (wanted.sell && pay >= wanted.sell) return '<span class="verdict good">报酬高于最低卖价</span>';
   if (wanted.buy && pay >= wanted.buy) return '<span class="verdict ok">报酬高于最高收购价</span>';
   return '<span class="verdict bad">报酬低于最高收购价</span>';
+}
+
+// ===== 合同列表的「对比市价」标记 =====
+// 和详情页结论同一口径：合同价（拍卖为最高出价，没人出价为起拍价）对比物品在估值来源的最低卖价估值；收购合同为报酬对比索取物品。
+// 相差 5% 以内算接近市价。快递、既提供又索取物品的交换、价格为 0 的不标。返回 null = 物品或行情还没读到
+const CONTRACT_MKT_NEAR = 0.05;
+const contractMarkable = (c) => (c.type === 'item_exchange' || c.type === 'auction') && c.status !== 'deleted';
+function contractMarketMark(c, region) {
+  if (!contractMarkable(c)) return '';
+  const items = state.contractItems.get(c.contract_id);
+  if (items === undefined || (c.type === 'auction' && !state.contractBids.has(c.contract_id))) return null;
+  if (!Array.isArray(items)) return '';
+  if (items.some((i) => i.raw_quantity !== -2 && !state.hubPriceCache.has(region.id + ':' + i.type_id))) return null;
+  const given = valueContractItems(items.filter((i) => i.is_included), region);
+  const wanted = valueContractItems(items.filter((i) => !i.is_included), region);
+  let price, ref, label;
+  if (given.count && !wanted.count) {
+    const top = c.type === 'auction' ? Math.max(0, ...state.contractBids.get(c.contract_id).map((b) => b.amount)) : 0;
+    price = top || c.price;
+    label = c.type === 'auction' ? (top ? '当前最高出价' : '起拍价') : '合同价格';
+    ref = given;
+  } else if (!given.count && wanted.count) {
+    price = c.reward || c.price;
+    label = '报酬';
+    ref = wanted;
+  } else return '';
+  if (!price) return '';
+  const what = ref === wanted ? '索取物品' : '物品';
+  if (!ref.sell) return `<span class="pill" title="${what}在${esc(region.hub.name)}都没有卖单">无行情</span>`;
+  const r = price / ref.sell;
+  const tip = [label + '为估值的 ' + (r * 100).toFixed(1) + '%', what + '按' + region.hub.name + '最低卖价估值 ' + formatISK(ref.sell) + ' ISK'];
+  if (ref.sellPriced < ref.count) tip.push(ref.sellPriced + '/' + ref.count + ' 项有卖单');
+  const title = esc(tip.join(' · '));
+  if (Math.abs(r - 1) <= CONTRACT_MKT_NEAR) return `<span class="pill mkt-near" title="${title}">接近市价</span>`;
+  if (r > 1) return `<span class="pill sell" title="${title}">${r >= 2 ? '市价的 ' + (r >= 10 ? Math.round(r) : r.toFixed(1)) + ' 倍' : '高于市价 ' + Math.round((r - 1) * 100) + '%'}</span>`;
+  return `<span class="pill buy" title="${title}">低于市价 ${Math.min(99, Math.round((1 - r) * 100))}%</span>`;
+}
+
+// 列表打开后在后台读物品（每批 20 份，4 个并发）和行情，读完一批就把这批的标记填上；切走或重画列表时停下。
+// 连续读失败（多半是权限或合同已不存在）就不再继续，免得一串 4xx
+let contractMarkRun = 0;
+async function loadContractMarks(list, box) {
+  const run = ++contractMarkRun;
+  const region = valuationRegion();
+  const live = () => run === contractMarkRun && box.isConnected && activeProfileTab() === 'contracts' && state.contractView.id == null && valuationRegion() === region;
+  const todo = list.filter((c) => contractMarketMark(c, region) === null);
+  let fails = 0;
+  for (let i = 0; i < todo.length && live() && fails < 3; i += 20) {
+    const batch = todo.slice(i, i + 20);
+    let cursor = 0;
+    const worker = async () => {
+      while (cursor < batch.length && live() && fails < 3) {
+        const c = batch[cursor++];
+        await fetchContractParts(c);
+        const items = state.contractItems.get(c.contract_id);
+        fails = Array.isArray(items) ? 0 : fails + 1;
+      }
+    };
+    await Promise.all(Array.from({ length: 4 }, worker));
+    const types = [...new Set(batch.flatMap((c) => {
+      const items = state.contractItems.get(c.contract_id);
+      return Array.isArray(items) ? items.filter((x) => x.raw_quantity !== -2).map((x) => x.type_id) : [];
+    }))];
+    if (types.length && live()) await fetchHubPrices(region, types).catch(() => {});
+    if (run !== contractMarkRun) return;
+    paintContractMarks(box, region);
+  }
+}
+
+function paintContractMarks(box, region) {
+  const src = contractSource(state.contractView.src);
+  if (!Array.isArray(src)) return;
+  const byId = new Map(src.map((c) => [c.contract_id, c]));
+  box.querySelectorAll('[data-cmark]').forEach((el) => {
+    const c = byId.get(Number(el.dataset.cmark));
+    const mark = c && contractMarketMark(c, region);
+    if (mark != null && el.innerHTML !== mark) el.innerHTML = mark;
+  });
 }
 
 async function renderContractDetail(box, c) {
@@ -6724,7 +7033,7 @@ state.combatFilter = 'all';
 // 再逐个读公开的 /killmails/{id}/{hash}/。价值按 ESI 全服均价估算（舰船 + 物品，蓝图副本不计），格式与 zKillboard 一致以复用击杀列表与详情。
 const KILLMAIL_SCOPE = 'esi-killmails.read_killmails.v1';
 const esiKillCache = new Map();   // killmail_id -> 带估值的击杀（击杀邮件不会变）
-let esiCombat = null;             // { id, at, promise }
+const esiCombat = new Map();      // 角色 ID -> { at, promise }
 
 function killmailWithValue(km, hash, prices) {
   let dropped = 0;
@@ -6743,11 +7052,13 @@ function killmailWithValue(km, hash, prices) {
     solo: players === 1, npc: players === 0, awox: false, locationID: null, valueLabel: '按 ESI 全服均价估值' } };
 }
 
-function loadEsiKills() {
-  const me = myCharacterId();
-  if (esiCombat && esiCombat.id === me && Date.now() - esiCombat.at < 5 * 60e3) return esiCombat.promise;
+// id：全部角色时读其他角色的（用它自己的令牌）
+function loadEsiKills(id = myCharacterId()) {
+  const hit = esiCombat.get(id);
+  if (hit && Date.now() - hit.at < 5 * 60e3) return hit.promise;
   const promise = (async () => {
-    const refs = (await esiAuthFetchPaged('/characters/' + me + '/killmails/recent/', 4)).slice(0, 200);
+    const path = '/characters/' + id + '/killmails/recent/';
+    const refs = (await (id === myCharacterId() ? esiAuthFetchPaged(path, 4) : allChars.paged(id, path, 4))).slice(0, 200);
     const prices = await getMarketPriceMap();
     const kills = [];
     let cursor = 0;
@@ -6766,8 +7077,8 @@ function loadEsiKills() {
     }));
     return kills.sort((a, b) => new Date(b.killmail_time) - new Date(a.killmail_time));
   })();
-  esiCombat = { id: me, at: Date.now(), promise };
-  promise.catch(() => { if (esiCombat?.promise === promise) esiCombat = null; });
+  esiCombat.set(id, { at: Date.now(), promise });
+  promise.catch(() => { if (esiCombat.get(id)?.promise === promise) esiCombat.delete(id); });
   return promise;
 }
 
@@ -6823,7 +7134,59 @@ async function renderEsiCombat(box) {
   kb.bindKillClicks(box.querySelector('.kb-list'), kills, { focus: { kind: 'character', id: me } });
 }
 
+// 全部角色：各角色最近的击杀记录合在一起（同一场只算一次），自己任一角色是受害者就算损失；生涯统计各角色会重复计算同一场，不用
+async function renderAllCombat(box) {
+  const chars = allChars.list();
+  const ids = myIds();
+  box.innerHTML = skCards(6) + skToolbar(3) + skRows(10);
+  let kb, kills;
+  try {
+    kb = await loadKillboard();
+    const lists = await Promise.all(SERVER.kb
+      ? chars.map((a) => kb.fetchZkill(`characterID/${a.id}/`).catch(() => []))
+      : chars.filter((a) => allChars.can(a.id, KILLMAIL_SCOPE)).map((a) => loadEsiKills(a.id).catch(() => [])));
+    const seen = new Set();
+    kills = lists.flat().filter((k) => k && !seen.has(k.killmail_id) && seen.add(k.killmail_id))
+      .sort((a, b) => new Date(b.killmail_time) - new Date(a.killmail_time));
+    if (activeProfileTab() !== 'combat' || !allMode()) return;
+    await kb.prepareKills(kills);
+  } catch (error) {
+    if (activeProfileTab() === 'combat') box.innerHTML = '<p class="text-muted">战斗记录读取失败：' + esc(error.message) + '</p>';
+    return;
+  }
+  if (activeProfileTab() !== 'combat' || !allMode()) return;
+  const isLoss = (k) => ids.has(k.victim.character_id);
+  const losses = kills.filter(isLoss);
+  const wins = kills.filter((k) => !isLoss(k));
+  const finalBlows = wins.filter((k) => (k.attackers || []).some((a) => a.final_blow && ids.has(a.character_id))).length;
+  const solo = wins.filter((k) => k.zkb?.solo).length;
+  const sum = (list) => list.reduce((t, k) => t + (k.zkb?.totalValue || 0), 0);
+  const destroyedIsk = sum(wins), lostIsk = sum(losses);
+  const efficiency = destroyedIsk + lostIsk ? destroyedIsk / (destroyedIsk + lostIsk) * 100 : null;
+  const filter = state.combatFilter;
+  const shown = filter === 'kills' ? wins : filter === 'losses' ? losses : kills;
+  box.innerHTML =
+    '<div class="valuation-grid">' +
+      valuationCard('近期参与击杀', formatNumber(wins.length) + ' 艘', '单刷 ' + formatNumber(solo) + ' 次', 'is-buy') +
+      valuationCard('最后一击', formatNumber(finalBlows) + ' 次', '', 'is-buy') +
+      valuationCard('近期损失', formatNumber(losses.length) + ' 艘', '', 'is-sell') +
+      valuationCard('击毁价值', formatISK(destroyedIsk) + ' ISK', '', 'is-buy') +
+      valuationCard('损失价值', formatISK(lostIsk) + ' ISK', '', 'is-sell') +
+      valuationCard('ISK 效率', efficiency == null ? '—' : efficiency.toFixed(1) + '%', chars.length + ' 个角色合计', 'is-total') +
+    '</div>' +
+    '<div class="valuation-toolbar section-gap">' +
+      '<div class="segmented" role="group" aria-label="战斗记录筛选">' +
+        [['all', '全部', kills.length], ['kills', '参与击杀', wins.length], ['losses', '损失', losses.length]].map(([key, label, n]) =>
+          `<button data-combat-filter="${key}" class="${filter === key ? 'active' : ''}">${label} <span class="seg-count">${n}</span></button>`).join('') +
+      '</div>' +
+    '</div>' +
+    '<div class="kb-list">' + kb.killTableHtml(shown, { me: ids, showSide: true }) + '</div>' +
+    '<p class="text-muted valuation-note">数据：' + (SERVER.kb ? 'zKillboard' : esc(SERVER.full) + ' ESI') + '</p>';
+  kb.bindKillClicks(box.querySelector('.kb-list'), kills, { focus: { kind: 'character', id: ids } });
+}
+
 async function renderCombatTab(box) {
+  if (allMode()) { await renderAllCombat(box); return; }
   const me = myCharacterId();
   if (!SERVER.kb) { await renderEsiCombat(box); return; }
   box.innerHTML = skCards(6) + skToolbar(3) + skRows(10);
@@ -7039,7 +7402,7 @@ function resetCharacterState() {
   state.profileStation = null;
   skillCache = null;
   standingCache = null;
-  esiCombat = null;
+  esiCombat.clear();
   TF.resetCharacter();
   renderProfileStationNav([]);
   if (state.jumps || charLoc.key) {
@@ -7058,7 +7421,7 @@ function switchEsiAccount(id) {
   writeEsiToken(account);
   resetCharacterState();
   loadProfile();
-  showToast('已切换到 ' + (account.character_name || '角色 ' + id), 'success');
+  showToast((allMode() ? '定位角色改为 ' : '已切换到 ') + (account.character_name || '角色 ' + id), 'success');
 }
 
 function renderEsiAccounts() {
@@ -7067,10 +7430,14 @@ function renderEsiAccounts() {
   const list = readEsiAccounts();
   const current = myCharacterId();
   box.hidden = !list.length;
-  box.innerHTML = list.map((a) => {
-    const active = a.character_id === current;
-    return `<button type="button" class="account-chip${active ? ' active' : ''}" data-account="${a.character_id}" aria-pressed="${active}" title="${active ? '当前角色' : '切换到 ' + esc(a.character_name || '')}">
-      <img src="${eveImage('characters/' + a.character_id + '/portrait', 64)}" alt="" width="24" height="24" loading="lazy"><span>${esc(a.character_name || '角色 ' + a.character_id)}</span></button>`;
+  const all = allMode();
+  // 绑了不止一个角色时，最前面是「全部角色」：资产、订单、钱包等合在一起看
+  box.innerHTML = (list.length > 1 ? `<button type="button" class="account-chip account-all${all ? ' active' : ''}" data-account-all aria-pressed="${all}" title="${all ? '正在看全部角色' : '把所有角色合在一起看：资产、订单、钱包、合同、交易、战斗记录'}">${icon('users')}<span>全部角色</span></button>` : '') +
+    list.map((a) => {
+    const active = !all && a.character_id === current;
+    const loc = all && a.character_id === current;   // 全部角色时，定位角色带个定位图标
+    return `<button type="button" class="account-chip${active ? ' active' : ''}${loc ? ' is-loc' : ''}" data-account="${a.character_id}" aria-pressed="${active}" title="${active ? '当前角色' : loc ? '定位角色 · 点击只看这个角色' : '切换到 ' + esc(a.character_name || '')}">
+      <img src="${eveImage('characters/' + a.character_id + '/portrait', 64)}" alt="" width="24" height="24" loading="lazy"><span>${esc(a.character_name || '角色 ' + a.character_id)}</span>${loc ? icon('pin') : ''}</button>`;
   }).join('') + `<button type="button" class="account-chip account-add" data-account-add title="再绑定一个角色">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg><span>添加角色</span></button>`;
 }
@@ -7105,6 +7472,7 @@ function initESIModal() {
     btn.disabled = true;
     btn.classList.add('spinning');
     allCharCache.clear();
+    state.allData = null;
     skillCache = null;
     window.dispatchEvent(new CustomEvent('eve-char-refresh'));   // 技能规划等缓存了角色数据的页面重读
     loadCharacterData()
@@ -7125,8 +7493,16 @@ function initESIModal() {
   });
   $('profileAccounts')?.addEventListener('click', (e) => {
     if (e.target.closest('[data-account-add]')) { openEsiModal(); return; }
+    if (e.target.closest('[data-account-all]')) { if (!allMode()) allChars.set(true); return; }
     const chip = e.target.closest('[data-account]');
-    if (chip) switchEsiAccount(Number(chip.dataset.account));
+    if (!chip) return;
+    if (allMode()) allChars.set(false);
+    switchEsiAccount(Number(chip.dataset.account));
+  });
+  // 全部角色：换定位角色（页面仍是全部角色）
+  $('profileChips').addEventListener('change', (e) => {
+    const sel = e.target.closest('[data-loc-char]');
+    if (sel) switchEsiAccount(Number(sel.value));
   });
   $$('.profile-tabs .tab-link').forEach((link) => link.addEventListener('click', () => switchProfileTab(link.dataset.profile)));
   initMobileProfile(MOBILE_QUERY, (tab) => switchProfileTab(tab));
