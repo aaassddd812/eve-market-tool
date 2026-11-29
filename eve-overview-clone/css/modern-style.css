@@ -7806,9 +7806,11 @@ td .sov-auto-tag { margin-left: 4px; }
 .bz-need .bz-chips { margin: 0 0 8px; }
 .bz-need .bz-chip button { margin-left: 4px; padding: 0 2px; border: 0; background: none; color: var(--text-muted); cursor: pointer; font-size: 0.875rem; line-height: 1; }
 .bz-need .bz-chip button:hover { color: var(--danger, #dc2626); }
-.bz-need-skill { display: flex; gap: 6px; margin: 8px 0; }
-.bz-need-skill [data-bz-need-skill] { flex: 1; min-width: 0; }
+.bz-need .bz-chip.is-not { color: var(--danger, #dc2626); background: color-mix(in srgb, var(--danger, #dc2626) 12%, var(--bg-tertiary)); }
+.bz-need-skill { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.bz-need-skill [data-bz-need-skill] { flex: 1 1 100%; min-width: 0; }   /* 技能名占一整行，下面一行是等级、添加、排除 */
 .bz-need-skill select { width: 58px; flex: none; }
+.bz-need-skill .btn { flex: 1; }
 .bz-need-presets { margin-top: 4px; }
 .bz-need-presets .bz-chip { font-size: 0.75rem; }
 .bz-eq-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: 12px 0; }
@@ -8951,6 +8953,12 @@ a.pz-name:hover { color: var(--accent-primary); }
 .kb-fine button { height: 26px; padding: 0 10px; border-radius: 999px; background: var(--bg-tertiary); color: var(--text-secondary); font-size: 0.78rem; }
 .kb-fine button:hover { color: var(--text-primary); }
 .kb-fine button.active { background: var(--accent-primary); color: #fff; }
+.kb-fine-range { display: inline-flex; align-items: center; gap: 4px; margin-left: 4px; }
+.kb-fine-range i { color: var(--text-muted); font-style: normal; font-size: 0.78rem; }
+.kb-fine-isk { width: 76px; height: 26px; padding: 0 10px; border: 1px solid transparent; border-radius: 999px; background: var(--bg-tertiary); color: var(--text-primary); font: inherit; font-size: 0.78rem; font-variant-numeric: tabular-nums; }
+.kb-fine-isk::placeholder { color: var(--text-muted); }
+.kb-fine-isk:focus { outline: 2px solid var(--accent-primary); outline-offset: 0; }
+.kb-fine-isk:not(:placeholder-shown) { background: color-mix(in srgb, var(--accent-primary) 16%, var(--bg-tertiary)); }
 /* 击杀记录：高安强爆风险 / 热点 */
 .kb-gank { display: flex; flex-direction: column; gap: 10px; margin-bottom: 12px; padding: 14px 16px; border-radius: var(--radius-lg); background: var(--bg-secondary); }
 .kb-gank-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; }

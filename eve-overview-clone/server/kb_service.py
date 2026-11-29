@@ -12,7 +12,7 @@
 接口（除钱包存档外只读，仅监听 127.0.0.1，由 nginx 反代 /api/kb/）
   GET /api/kb/status                          数据覆盖范围与运行状态
   GET /api/kb/gank?system=&days=30            高安疑似强爆：某星系的次数、各时段出现概率、主要团伙；不带 system 时为强爆最多的高安星系
-  GET /api/kb/feed?cursor=&limit=&ship=&system=&constellation=&region=&character=&corporation=&alliance=&side=&min=&space=&solo=&npc=&gank=&sort=time|value&dir=desc|asc
+  GET /api/kb/feed?cursor=&limit=&ship=&system=&constellation=&region=&character=&corporation=&alliance=&side=&min=&max=&space=&solo=&npc=&gank=&sort=time|value&dir=desc|asc
                                               击杀列表（最新在前）；side=kills|losses|all
                                               本地只保留 --days 天；带筛选条件时翻完本地记录后自动改为实时查询 zKillboard（不入库）
   GET /api/kb/live?after=N                    实时收录的新击杀（星图闪烁 / 弹幕），返回新的游标
@@ -2308,10 +2308,12 @@ class Api:
             locs.append(f"region_id IN ({marks(len(regions))})"); loc_args += regions
         if locs:
             where.append("(" + " OR ".join(locs) + ")"); args += loc_args
-        # 细筛选（只查本地收录的记录，不转向 zKillboard）：最低价值、单刷、排除 NPC 击杀、空间类型
+        # 细筛选（只查本地收录的记录，不转向 zKillboard）：价值区间、单刷、排除 NPC 击杀、空间类型
         fine = False
         if q.get("min"):
             where.append(f"{V}>=?"); args.append(float(q["min"])); fine = True
+        if q.get("max"):
+            where.append(f"{V}<=?"); args.append(float(q["max"])); fine = True
         if q.get("solo") == "1":
             where.append("solo=1"); fine = True
         if q.get("npc") == "0":

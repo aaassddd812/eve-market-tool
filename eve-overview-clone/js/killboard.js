@@ -451,7 +451,10 @@ function killImageModel(k, val, near, full = false) {
     value: app.formatISK(z.totalValue), dropped: app.formatISK(z.droppedValue), destroyed: app.formatISK(z.destroyedValue),
     dropShare: z.droppedValue + z.destroyedValue ? z.droppedValue / (z.droppedValue + z.destroyedValue) : 0,
     valueNote: z.valueLabel || '',
-    groups: [...groups.values()].filter((gr) => gr.items.size).map((gr) => {
+    // 船体单独一组放最前面（总价值里含船体，列表里也列出来）
+    groups: [{ label: '船体', count: '', more: 0, items: [{ icon: img(`types/${v.ship_type_id}/icon`, 64), name: typeName(v.ship_type_id), qty: '1',
+      value: mid(v.ship_type_id) ? app.formatISK(mid(v.ship_type_id)) : '', dropped: false, part: '' }] },
+    ...[...groups.values()].filter((gr) => gr.items.size).map((gr) => {
       let rows = [...gr.items.values()];
       let more = 0;
       if (!FIT_SLOTS.has(gr.key)) { rows.sort((a, b) => b.value - a.value); if (!full) { more = Math.max(0, rows.length - 6); rows = rows.slice(0, 6); } }
@@ -462,13 +465,13 @@ function killImageModel(k, val, near, full = false) {
           dropped: r.dropped && r.dropped === r.qty, part: r.dropped && r.dropped < r.qty ? '掉落 ' + app.formatNumber(r.dropped) : ''
         }))
       };
-    }),
+    })],
     attackers: top.map((a) => ({
       name: partyName(a.character_id) || (a.ship_type_id ? typeName(a.ship_type_id) : partyName(a.corporation_id || a.faction_id)),
       party: [a.corporation_id ? partyName(a.corporation_id) : partyName(a.faction_id), a.alliance_id ? partyName(a.alliance_id) : ''].filter(Boolean).join(' · '),
       avatar: a.character_id ? img(`characters/${a.character_id}/portrait`, 64) : a.corporation_id ? img(`corporations/${a.corporation_id}/logo`, 64)
         : a.faction_id ? img(`corporations/${a.faction_id}/logo`, 64) : img(`types/${a.ship_type_id}/icon`, 64),
-      round: !!a.character_id, ship: a.ship_type_id ? img(`types/${a.ship_type_id}/icon`, 64) : '',
+      round: !!a.character_id, gear: attackerGear(a),
       final: !!a.final_blow, damage: app.formatNumber(a.damage_done || 0), pct: ((a.damage_done || 0) / total * 100).toFixed(1) + '%', share: (a.damage_done || 0) / total
     })),
     moreAttackers: Math.max(0, k.attackers.length - top.length),
@@ -479,6 +482,14 @@ function killImageModel(k, val, near, full = false) {
     footer: `击杀 #${k.killmail_id}`,
     generated: '生成于 ' + fullIn(now, 'cn') + ' UTC+8'
   };
+}
+
+// 攻击者开的船和用的武器（武器和船相同时是 NPC / 建筑本身，不重复列；NPC 的名字就是船名，船也不重复列）
+function attackerGear(a) {
+  const out = [];
+  if (a.ship_type_id && a.character_id) out.push({ icon: img(`types/${a.ship_type_id}/icon`, 64), name: typeName(a.ship_type_id) });
+  if (a.weapon_type_id && a.weapon_type_id !== a.ship_type_id) out.push({ icon: img(`types/${a.weapon_type_id}/icon`, 64), name: typeName(a.weapon_type_id) });
+  return out;
 }
 
 // 攻击方势力：按联盟（没有联盟按军团 / NPC 势力）合并，取伤害最多的 6 个（完整长图全部列出）
@@ -500,7 +511,7 @@ let shareModules = null;
 function shareKill() {
   const args = shownArgs;
   if (!args) return;
-  if (!shareModules) shareModules = Promise.all([import('./kb-card-image.js?v=12'), import('./share-image.js?v=11')]);
+  if (!shareModules) shareModules = Promise.all([import('./kb-card-image.js?v=13'), import('./share-image.js?v=11')]);
   shareModules.then(async ([{ renderKillImage }, { openShareModal, shareUrl }]) => {
     const [val, near] = await Promise.all([killValuation(args.kill), nearestOf(args.kill)]);
     const k = args.kill;

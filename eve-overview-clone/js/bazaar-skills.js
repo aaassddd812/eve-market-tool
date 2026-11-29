@@ -7,7 +7,7 @@
 // 卖家的属性不公开，按新角色默认属性与「最优属性重置」（主 27、副 21、其余 17）各算一次，不含植入体。
 // 可用装备：市场上需要技能的装备、无人机、舰载机、子系统、弹药、植入体，按物品组列出能用的（可显示还不能用的及所需时间）。
 // 全部技能：按游戏技能分组列出每个技能的等级与技能点（同个人中心 · 技能），可搜索、按已学 / 未满级 / 未学筛选。
-// 列表筛选：「能开某船 / 能用某装备 / 能开某船级任意一艘 / 某技能几级」，按角色技能等级判断（needHtml / meets / bindNeed）。
+// 列表筛选：「能开某船 / 能用某装备 / 能开某船级任意一艘 / 某技能几级」，以及排除某技能达到某级的角色（不想多花钱买用不上的技能），按角色技能等级判断（needHtml / meets / bindNeed）。
 
 import { loadSkillData } from './skills-page.js?v=v36';
 
@@ -515,7 +515,8 @@ export function bindAna(root, getChar, rerender, warn) {
 }
 
 // ---------- 列表筛选：技能要求 ----------
-// 条件：{ k: 'type', id, n }（能开这艘船 / 能用这件装备）、{ k: 'group', id, n }（能开这个船级的任意一艘）、{ k: 'skill', id, lv, n }
+// 条件：{ k: 'type', id, n }（能开这艘船 / 能用这件装备）、{ k: 'group', id, n }（能开这个船级的任意一艘）、{ k: 'skill', id, lv, n }，
+// { k: 'skill', id, lv, n, not: true }（排除：这个技能达到 lv 级的角色不要）；同一个技能只留一个条件
 // n 是显示用的文字，装配数据没加载时侧边栏也能显示
 export const parseSkills = (str) => new Map((str || '').split(',').filter(Boolean).map((x) => x.split(':').map(Number)));
 const groupShips = new Map();
@@ -525,7 +526,7 @@ function shipsOfGroup(data, g) {
 }
 export function meets(data, have, reqs) {
   return reqs.every((r) => {
-    if (r.k === 'skill') return (have.get(r.id) || 0) >= r.lv;
+    if (r.k === 'skill') return r.not ? (have.get(r.id) || 0) < r.lv : (have.get(r.id) || 0) >= r.lv;
     if (r.k === 'group') return shipsOfGroup(data, r.id).some((t) => typeOk(have, t));
     const t = data.types.get(r.id);
     return !!t && typeOk(have, t);
@@ -535,11 +536,12 @@ const PRESETS = [[30, '泰坦'], [659, '超级航母'], [485, '无畏舰'], [547
 export function needHtml(reqs, note) {
   return `<div class="ind-side-section bz-side-form bz-need">
       <h4>技能要求${reqs.length ? `<button class="link-btn" data-bz-need-clear>清空</button>` : ''}</h4>
-      ${reqs.length ? `<div class="bz-chips">${reqs.map((r, i) => `<span class="bz-chip">${esc(r.n)}<button type="button" data-bz-need-del="${i}" aria-label="移除" title="移除">×</button></span>`).join('')}</div>` : ''}
+      ${reqs.length ? `<div class="bz-chips">${reqs.map((r, i) => `<span class="bz-chip${r.not ? ' is-not' : ''}">${esc(r.n)}<button type="button" data-bz-need-del="${i}" aria-label="移除" title="移除">×</button></span>`).join('')}</div>` : ''}
       <input class="input" list="bzNeedList" data-bz-need placeholder="能开的船 / 能用的装备 / 船级" autocomplete="off" aria-label="能开的船或能用的装备"><datalist id="bzNeedList"></datalist>
       <div class="bz-need-skill"><input class="input" list="bzNeedSkills" data-bz-need-skill placeholder="技能名" autocomplete="off" aria-label="技能"><datalist id="bzNeedSkills"></datalist>
         <select class="input" data-bz-need-lv aria-label="等级">${[1, 2, 3, 4, 5].map((l) => `<option value="${l}"${l === 5 ? ' selected' : ''}>${ROMAN[l]}</option>`).join('')}</select>
-        <button type="button" class="btn btn-sm" data-bz-need-add>添加</button></div>
+        <button type="button" class="btn btn-sm" data-bz-need-add title="只看这个技能达到所选等级的角色">添加</button>
+        <button type="button" class="btn btn-sm" data-bz-need-add="not" title="这个技能达到所选等级的角色不要">排除</button></div>
       <div class="bz-chips bz-need-presets">${PRESETS.filter(([g]) => !reqs.some((r) => r.k === 'group' && r.id === g)).map(([g, n]) => `<button type="button" class="bz-chip is-btn" data-bz-need-group="${g}">${n}</button>`).join('')}</div>
       ${note ? `<p class="bz-side-note">${note}</p>` : ''}
     </div>`;
@@ -600,6 +602,7 @@ export function bindNeed(root, opts) {
     const sk = data.byName.get(input.value.trim().toLowerCase());
     if (!sk || sk.category !== 16) { input.setCustomValidity('没有找到这个技能'); input.reportValidity(); input.addEventListener('input', () => input.setCustomValidity(''), { once: true }); return; }
     const lv = Number(box.querySelector('[data-bz-need-lv]').value);
-    add({ k: 'skill', id: sk.id, lv, n: sk.name + ' ' + ROMAN[lv] });
+    if (t.closest('[data-bz-need-add]').dataset.bzNeedAdd === 'not') add({ k: 'skill', id: sk.id, lv, not: true, n: `排除 ${sk.name} ${ROMAN[lv]} 及以上` });
+    else add({ k: 'skill', id: sk.id, lv, n: sk.name + ' ' + ROMAN[lv] });
   });
 }

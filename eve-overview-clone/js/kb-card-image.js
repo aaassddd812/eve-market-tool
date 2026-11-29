@@ -3,6 +3,7 @@
 import { W, SCALE, THEMES, loadImages, rr, alpha, makeCanvas, crop, painter, qrSize } from './share-image.js?v=11';
 
 const PAD = 40, IW = W - PAD * 2, GAP = 20;
+const ATK_ROW = 74;   // 攻击者一行的高度：名字、军团联盟、开的船和武器、伤害条
 // 安全等级颜色（页面里是 CSS 变量，画布读不了，按图片配色取）
 const secColor = (C, sec) => (sec == null ? '#9b7bd4' : sec >= 0.5 ? C.good : sec > 0 ? C.gold : C.b);
 
@@ -68,8 +69,7 @@ function killRows(g, C, P, images) {
     },
     attacker(a, x, cy, w) {
       P.pic(images.get(a.avatar), x, cy + 6, 38, a.round ? 19 : 8);
-      if (a.ship) P.pic(images.get(a.ship), x + w - 118, cy + 9, 30, 6);
-      const tw = w - 50 - 128;
+      const tw = w - 50 - 76;
       const nx = x + 50 + P.text(a.name, x + 50, cy + 21, { size: 14, weight: 700, max: tw - (a.final ? 70 : 0) });
       if (a.final) {
         const fw = P.measure('最后一击', 11, 700) + 14;
@@ -79,7 +79,16 @@ function killRows(g, C, P, images) {
         P.text('最后一击', nx + 15, cy + 21, { size: 11, weight: 700, color: C.gold });
       }
       P.text(a.party, x + 50, cy + 38, { size: 12, color: C.muted, max: tw });
-      P.bar(x + 50, cy + 45, tw, 4, a.share, C.a);
+      // 开的船、用的武器：小图标 + 名字；两样都有时船名最多占一半
+      let gx = x + 50;
+      const end = x + 50 + tw;
+      a.gear.forEach((it, i) => {
+        const room = (i === 0 && a.gear.length > 1 ? (end - gx) / 2 : end - gx) - 22;
+        if (room < 24) return;
+        P.pic(images.get(it.icon), gx, cy + 45, 18, 4);
+        gx += 22 + P.text(it.name, gx + 22, cy + 58, { size: 12, weight: 500, color: C.sub, max: room }) + 12;
+      });
+      P.bar(x + 50, cy + 66, tw, 4, a.share, C.a);
       P.text(a.damage, x + w, cy + 24, { size: 14, weight: 700, align: 'right' });
       P.text(a.pct, x + w, cy + 41, { size: 12, color: C.muted, align: 'right' });
     },
@@ -106,7 +115,7 @@ function killRows(g, C, P, images) {
 function shortBody(m) {
   const leftH = 64 + m.groups.reduce((s, gr) => s + 30 + gr.items.length * 36 + (gr.more ? 24 : 0) + 8, 0) + 8;
   const shipRows = Math.ceil(m.ships.length / 2);
-  const rightH = 64 + m.attackers.length * 54 + (m.moreAttackers ? 26 : 0) +
+  const rightH = 64 + m.attackers.length * ATK_ROW + (m.moreAttackers ? 26 : 0) +
     (m.parties.length ? 66 + m.parties.length * 44 : 0) + (shipRows ? 66 + shipRows * 42 : 0) + 14;
   const ch = Math.max(leftH, rightH, 120);
   return {
@@ -132,7 +141,7 @@ function shortBody(m) {
       x = rx0 + 24; w = rw - 48;
       P.title(`攻击者 ${m.attackerCount}`, x, y + 38, { color: C.a, right: '伤害', rightX: x + w });
       cy = y + 56;
-      for (const a of m.attackers) { R.attacker(a, x, cy, w); cy += 54; }
+      for (const a of m.attackers) { R.attacker(a, x, cy, w); cy += ATK_ROW; }
       if (m.moreAttackers) { P.text(`另有 ${m.moreAttackers} 名攻击者`, x + 50, cy + 16, { size: 12, color: C.muted }); cy += 26; }
       // 攻击方势力
       if (m.parties.length) {
@@ -185,7 +194,7 @@ function longBody(m) {
   const partiesH = partyRows ? 56 + partyRows * 44 + 10 : 0;
   // 攻击者：放不下时只列伤害最高的（最后一击总要在里面）
   const fixed = itemsH + (partiesH ? GAP + partiesH : 0) + (shipsH ? GAP + shipsH : 0) + GAP + 56 + 14 + 26;
-  const maxRows = Math.max(10, Math.floor((LONG_MAX - 600 - fixed) / 54));
+  const maxRows = Math.max(10, Math.floor((LONG_MAX - 600 - fixed) / ATK_ROW));
   let attackers = m.attackers;
   if (Math.ceil(attackers.length / 2) > maxRows) {
     attackers = attackers.slice(0, maxRows * 2);
@@ -194,7 +203,7 @@ function longBody(m) {
   }
   const more = m.attackerCount - attackers.length;
   const atkRows = Math.ceil(attackers.length / 2);
-  const atkH = 56 + atkRows * 54 + (more ? 26 : 0) + 14;
+  const atkH = 56 + atkRows * ATK_ROW + (more ? 26 : 0) + 14;
   const cols = (list, n, rowH, x0, y0, w, draw, gap = CGAP) => {
     const per = Math.ceil(list.length / n);
     list.forEach((r, i) => draw(r, x0 + Math.floor(i / per) * (w + gap), y0 + (i % per) * rowH, w));
@@ -220,8 +229,8 @@ function longBody(m) {
       // ---------- 攻击者 ----------
       P.card(PAD, y, IW, atkH);
       P.title(`攻击者 ${m.attackerCount}`, IX, y + 38, { color: C.a, right: '伤害', rightX: IX + IIW });
-      cols(attackers, 2, 54, IX, y + 56, w2, R.attacker);
-      if (more) P.text(`另有 ${more} 名攻击者（图片太长，只列出伤害最高的 ${attackers.length} 名）`, IX + 50, y + 56 + atkRows * 54 + 16, { size: 12, color: C.muted });
+      cols(attackers, 2, ATK_ROW, IX, y + 56, w2, R.attacker);
+      if (more) P.text(`另有 ${more} 名攻击者（图片太长，只列出伤害最高的 ${attackers.length} 名）`, IX + 50, y + 56 + atkRows * ATK_ROW + 16, { size: 12, color: C.muted });
       y += atkH;
       // ---------- 攻击方势力 ----------
       if (partiesH) {
@@ -260,7 +269,7 @@ function longCanvas(H) {
 export async function renderKillImage(m, theme = 'light') {
   const C = THEMES[theme] || THEMES.light;
   const images = await loadImages([m.render, m.victim.avatar, m.victim.corpLogo, m.victim.allianceLogo,
-    ...m.groups.flatMap((gr) => gr.items.map((it) => it.icon)), ...m.attackers.flatMap((a) => [a.avatar, a.ship]),
+    ...m.groups.flatMap((gr) => gr.items.map((it) => it.icon)), ...m.attackers.flatMap((a) => [a.avatar, ...a.gear.map((it) => it.icon)]),
     ...m.parties.map((p) => p.logo), ...m.ships.map((s) => s.icon)]);
   // 先用一块小画布量文字、算总高度，再建画布（完整长图的高度要先算出来）
   const MP = painter(document.createElement('canvas').getContext('2d'), C);

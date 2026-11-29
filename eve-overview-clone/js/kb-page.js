@@ -57,7 +57,7 @@ const S = {
   names: new Map(),          // 玩家角色 / 军团 / 联盟原名
   types: new Map(),
   filters: { ships: [], locs: [], ents: [], shipSide: 'losses' },   // shipSide：舰船筛选看「被击毁」(losses) 还是「参与击杀」(kills)   // 首页击杀列表筛选，可多选：舰船 { id, name }、地点 { kind, id, name }、人物 / 军团 / 联盟 { kind, id, name }
-  fine: { min: 0, space: '', solo: false, npc: false, gank: false },   // 细筛选：最低价值、空间、单刷、排除 NPC 击杀、疑似强爆（只查本站收录）
+  fine: { min: 0, max: 0, space: '', solo: false, npc: false, gank: false },   // 细筛选：价值区间（0 = 不限）、空间、单刷、排除 NPC 击杀、疑似强爆（只查本站收录）
   gank: { days: 30, seq: 0 },   // 高安强爆面板：统计天数、请求序号（只渲染最新一次）
   feed: [], cursor: null, feedSeq: 0, boardSeq: 0,
   lb: { side: 'losses', by: 'character', metric: 'value' },
@@ -413,23 +413,42 @@ function feedQuery() {
   for (const k of ['character', 'corporation', 'alliance']) put(k, f0.ents.filter((x) => x.kind === k));
   const f = S.fine;
   if (f.min) q.set('min', f.min);
+  if (f.max) q.set('max', f.max);
   if (f.space) q.set('space', f.space);
   if (f.solo) q.set('solo', 1);
   if (f.npc) q.set('npc', 0);
   if (f.gank) q.set('gank', 1);
   return sortParams(q, S.feedSort);
 }
-const fineOn = () => !!(S.fine.min || S.fine.space || S.fine.solo || S.fine.npc || S.fine.gank);
+const fineOn = () => !!(S.fine.min || S.fine.max || S.fine.space || S.fine.solo || S.fine.npc || S.fine.gank);
 
-// 细筛选条：价值门槛、空间类型、单刷、排除 NPC 击杀
+// 细筛选条：价值门槛（常用档位 + 自己填的最低 / 最高）、空间类型、单刷、排除 NPC 击杀
 const FINE_MIN = [[0, '不限'], [1e7, '1000万+'], [1e8, '1亿+'], [1e9, '10亿+'], [1e10, '100亿+']];
+// 自己填的金额：「5亿」「3000万」「500m」「2.5b」「1,000,000」都认，没写单位按 ISK；空 = 不限，认不出返回 null
+const ISK_UNIT = { '': 1, k: 1e3, m: 1e6, b: 1e9, t: 1e12, '千': 1e3, '万': 1e4, '亿': 1e8 };
+function parseIskAmount(text) {
+  const t = String(text || '').replace(/[,，\s]/g, '').replace(/isk$/i, '').toLowerCase();
+  if (!t) return 0;
+  const m = /^(\d+(?:\.\d+)?)([kmbt千万亿]?)$/.exec(t);
+  return m ? Math.round(Number(m[1]) * ISK_UNIT[m[2]]) : null;
+}
+// 填回输入框的写法：中文用亿 / 万，英文用 B / M / K
+function iskAmount(v) {
+  if (!v) return '';
+  const units = window.I18N?.lang === 'en' ? [[1e12, 'T'], [1e9, 'B'], [1e6, 'M'], [1e3, 'K']] : [[1e8, '亿'], [1e4, '万']];
+  const [n, u] = units.find(([n]) => v >= n) || [1, ''];
+  return +(v / n).toFixed(2) + u;
+}
+const minActive = (v) => !S.fine.max && S.fine.min === v;
 const FINE_SPACE = [['', '全部'], ['k', 'K 空间'], ['wh', '虫洞'], ['abyss', '深渊']];
 function renderFine() {
   const box = $('kbFine');
   if (!box) return;
   const f = S.fine;
-  const seg = (key, opts) => opts.map(([v, l]) => `<button type="button" data-fine="${key}:${v}"${String(f[key]) === String(v) ? ' class="active"' : ''}>${l}</button>`).join('');
-  box.innerHTML = `<span class="kb-fine-group"><small>价值</small>${seg('min', FINE_MIN)}</span>` +
+  const seg = (key, opts) => opts.map(([v, l]) => `<button type="button" data-fine="${key}:${v}"${key === 'min' ? (minActive(v) ? ' class="active"' : '') : String(f[key]) === String(v) ? ' class="active"' : ''}>${l}</button>`).join('');
+  const isk = (key, label, ph) => `<input class="kb-fine-isk" type="text" data-fine-isk="${key}" value="${iskAmount(f[key])}" placeholder="${ph}" aria-label="${label}" autocomplete="off" spellcheck="false">`;
+  box.innerHTML = `<span class="kb-fine-group"><small>价值</small>${seg('min', FINE_MIN)}` +
+    `<span class="kb-fine-range">${isk('min', '最低价值', '最低')}<i>~</i>${isk('max', '最高价值', '最高')}</span></span>` +
     `<span class="kb-fine-group"><small>空间</small>${seg('space', FINE_SPACE)}</span>` +
     `<span class="kb-fine-group"><button type="button" data-fine="solo"${f.solo ? ' class="active"' : ''} title="只看一个人完成的击杀">单刷</button>` +
     `<button type="button" data-fine="npc"${f.npc ? ' class="active"' : ''} title="去掉被 NPC 打死的记录">排除 NPC 击杀</button>` +
@@ -438,8 +457,30 @@ function renderFine() {
 function setFine(spec) {
   const [key, v] = spec.split(':');
   if (key === 'solo' || key === 'npc' || key === 'gank') S.fine[key] = !S.fine[key];
-  else S.fine[key] = key === 'min' ? Number(v) : v;
+  else if (key === 'min') { S.fine.min = Number(v); S.fine.max = 0; }   // 档位只有下限
+  else S.fine[key] = v;
   renderFine();
+  loadFeed(true);
+  loadGank();
+}
+// 价值输入框改完（回车或离开输入框）：两个框一起读，填反了就对调；不重画整条，免得按 Tab 换到另一个框时丢焦点
+function setFineIsk() {
+  const box = $('kbFine');
+  const els = [...box.querySelectorAll('[data-fine-isk]')];
+  const vals = els.map((el) => parseIskAmount(el.value));
+  const bad = els.find((el, i) => vals[i] == null);
+  if (bad) {
+    bad.setCustomValidity(window.I18N?.lang === 'en' && window.I18N.t ? window.I18N.t('看不懂这个金额，可以写 5亿、3000万 或 2b') : '看不懂这个金额，可以写 5亿、3000万 或 2b');   // 浏览器的提示气泡不走自动翻译
+    bad.reportValidity();
+    bad.addEventListener('input', () => bad.setCustomValidity(''), { once: true });
+    return;
+  }
+  let [min, max] = vals;
+  if (min && max && min > max) [min, max] = [max, min];
+  els[0].value = iskAmount(min); els[1].value = iskAmount(max);
+  if (min === S.fine.min && max === S.fine.max) return;
+  S.fine.min = min; S.fine.max = max;
+  box.querySelectorAll('[data-fine^="min:"]').forEach((b) => b.classList.toggle('active', minActive(Number(b.dataset.fine.slice(4)))));
   loadFeed(true);
   loadGank();
 }
@@ -1399,7 +1440,7 @@ let shareModules = null;
 function shareEntity() {
   const e = S.entity;
   if (!e?.stats) return;
-  if (!shareModules) shareModules = Promise.all([import('./kb-card-image.js?v=12'), import('./share-image.js?v=11')]);
+  if (!shareModules) shareModules = Promise.all([import('./kb-card-image.js?v=13'), import('./share-image.js?v=11')]);
   const model = entityImageModel(e);
   shareModules.then(([{ renderEntityImage }, { openShareModal, shareUrl }]) => openShareModal({
     title: `分享${KIND_ZH[e.kind]}图片`, app,
@@ -2035,6 +2076,7 @@ export function initKbPage(context) {
     if (kill) openKill(Number(kill.dataset.kill));
   });
   $('kbView').addEventListener('change', (e) => {
+    if (e.target.matches('[data-fine-isk]')) { setFineIsk(); return; }
     if (S.bh && location.hash.startsWith('#kb/battles') && e.target.matches('[data-bh-region], [data-bh-sort]')) {
       S.bh[e.target.matches('[data-bh-region]') ? 'region' : 'sort'] = e.target.value;
       S.bh.shown = BH_PAGE;
