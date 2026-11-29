@@ -23,8 +23,20 @@ export function initKillboard(context) {
   app = context;
   $('killModal').addEventListener('click', (e) => {
     if (e.target.closest('.modal-backdrop, [data-close-kill]')) closeKill();
-    // 人物 / 军团 / 联盟链接：关闭弹窗，地址栏切到 #kb/... 后由击杀记录页打开对应统计页
-    if (e.target.closest('a[data-kb-entity]')) closeKill();
+    // 相关击杀里点一条：在弹窗里打开那条
+    const rel = e.target.closest('[data-related-kill]');
+    if (rel) { if (Number(rel.dataset.relatedKill) !== shownKill?.killmail_id) openServiceKill(Number(rel.dataset.relatedKill)); return; }
+    // 人物 / 军团 / 联盟链接、生成现场还原报告：关闭弹窗，地址栏切到 #kb/... 后由击杀记录页打开对应统计页 / 战场统计。
+    // 手机上弹窗开着时压了一条历史（back-nav.js，返回键关弹窗用），直接跟着链接走会被当成按了返回、地址又改回去；
+    // 所以自己 pushState（顶上是弹窗那条时会替换掉它），再发 popstate 让页面路由切过去。按住 Ctrl / ⌘ / Shift 点的照旧在新标签页打开
+    const link = e.target.closest('a[data-kb-entity], a[data-kill-br]');
+    if (link && !(e.ctrlKey || e.metaKey || e.shiftKey)) {
+      e.preventDefault();
+      closeKill();
+      history.pushState(null, '', link.getAttribute('href'));
+      dispatchEvent(new PopStateEvent('popstate', { state: history.state }));
+      return;
+    }
     const fit = e.target.closest('[data-kill-tab]');
     if (fit) switchKillTab(fit.dataset.killTab);
     if (e.target.closest('[data-share-kill]') && shownKill) { shareKill(); return; }
@@ -586,8 +598,90 @@ function mountKillRadial(kill) {
 function switchKillTab(tab) {
   $$('#killBody [data-kill-tab]').forEach((b) => b.classList.toggle('active', b.dataset.killTab === tab));
   $$('#killBody .kb-pane').forEach((p) => { p.hidden = p.dataset.pane !== tab; });
+  if (tab === 'related' && shownKill) showRelated(shownKill);
 }
 const $$ = (sel) => document.querySelectorAll(sel);
+
+// ---------- 相关击杀：同一星系前后 1 小时（和 zKillboard 的 Related 一样），一键生成现场还原报告（战场统计 + 战局复盘）----------
+// 数据：击杀记录服务 /feed?system=，游标从这条击杀后 1 小时开始往前翻，翻到前 1 小时为止；
+// 超出本站保存期的宁静服击杀由服务端转查 zKillboard（保存期内的不往下翻，免得白查 zKillboard）。
+// 报告的时间段：从这条击杀往前后找，相邻两次击杀间隔不超过 15 分钟算同一场，前后各留 5 分钟
+const REL_SPAN = 3600, REL_GAP = 900, REL_PAD = 300, REL_PAGES = 5, REL_KEEP_DAYS = 29;
+const relatedCache = new Map();   // 击杀 ID -> Promise<{ t, kills, start, end }>
+function loadRelated(kill) {
+  const id = kill.killmail_id;
+  if (relatedCache.has(id)) return relatedCache.get(id);
+  const job = (async () => {
+    const t = Math.floor(Date.parse(kill.killmail_time) / 1000), from = t - REL_SPAN;
+    const old = from < Date.now() / 1000 - REL_KEEP_DAYS * 86400;
+    const kills = [];
+    let cursor = `${t + REL_SPAN + 1}:0`;
+    for (let n = 0; n < REL_PAGES && cursor; n++) {
+      const q = new URLSearchParams({ system: kill.solar_system_id, limit: 200, cursor });
+      if (!IS_TQ) q.set('server', SERVER.id);
+      if (window.__kbPriceSell) q.set('price', 'sell');
+      const res = await fetch('/api/kb/feed?' + q);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error((typeof data.error === 'string' ? data.error : data.error?.message) || '击杀记录服务 ' + res.status);
+      for (const [k, v] of Object.entries(data.names || {})) if (v) names.set(Number(k), v);
+      const inside = data.kills.filter((k) => Date.parse(k.time) / 1000 >= from);
+      kills.push(...inside);
+      if (inside.length < data.kills.length || (String(data.cursor).startsWith('z:') && !old)) break;
+      cursor = data.cursor;
+    }
+    kills.sort((a, b) => Date.parse(a.time) - Date.parse(b.time) || a.id - b.id);
+    // 战场统计只算玩家击杀：时间段按玩家击杀（和这一条）连起来算，前后的 NPC 击杀不把时间段拉长
+    const times = [...new Set([t, ...kills.filter((k) => !k.npc).map((k) => Date.parse(k.time) / 1000)])].sort((a, b) => a - b);
+    let i = times.indexOf(t), j = i;
+    while (i > 0 && times[i] - times[i - 1] <= REL_GAP) i--;
+    while (j < times.length - 1 && times[j + 1] - times[j] <= REL_GAP) j++;
+    const ships = [...new Set(kills.map((k) => k.ship_type_id))].filter((x) => x && !typeNames.has(x));
+    if (ships.length) for (const [k, v] of await app.resolveTypeNames(ships)) typeNames.set(k, v);
+    return { t, kills, start: times[i] - REL_PAD, end: times[j] + REL_PAD };
+  })();
+  relatedCache.set(id, job);
+  job.catch(() => relatedCache.delete(id));
+  if (relatedCache.size > 30) relatedCache.delete(relatedCache.keys().next().value);
+  return job;
+}
+
+function showRelated(kill) {
+  const box = $('killBody').querySelector('[data-kill-related]');
+  if (!box || box.dataset.loaded === String(kill.killmail_id)) return;
+  box.dataset.loaded = kill.killmail_id;
+  box.innerHTML = '<p class="text-muted kb-empty">正在读取相关击杀…</p>';
+  loadRelated(kill).then((r) => {
+    if (shownKill !== kill) return;
+    box.innerHTML = relatedHtml(kill, r);
+    const tab = $('killBody').querySelector('[data-kill-tab="related"]');
+    if (tab) tab.textContent = `相关击杀（${r.kills.length}）`;
+  }, (error) => {
+    if (shownKill !== kill) return;
+    box.dataset.loaded = '';
+    box.innerHTML = `<p class="text-muted kb-empty">相关击杀读取失败：${app.esc(error.message)}</p>`;
+  });
+}
+
+function relatedHtml(kill, r) {
+  const total = r.kills.reduce((s, k) => s + (k.value || 0), 0);
+  const rows = r.kills.map((k) => {
+    const sec = Date.parse(k.time) / 1000, d = Math.round(Math.abs(sec - r.t) / 60), cur = k.id === kill.killmail_id;
+    const v = k.victim || {};
+    const who = partyName(v.character_id || v.corporation_id);
+    const org = v.character_id ? partyName(v.alliance_id || v.corporation_id) : partyName(v.alliance_id);
+    return `<button type="button" class="kb-rel-row${cur ? ' is-current' : ''}" data-related-kill="${k.id}">
+        <span class="kb-rel-time">${fullIn(sec, 'cn').slice(11, 16)}<small>${cur ? '当前' : `${sec < r.t ? '−' : '+'}${d} 分钟`}</small></span>
+        <img src="${img(`types/${k.ship_type_id}/icon`, 32)}" alt="" width="28" height="28" loading="lazy">
+        <span class="kb-rel-main"><b>${app.esc(typeName(k.ship_type_id))}${k.npc ? '<span class="kb-tag npc">NPC</span>' : ''}</b><small translate="no">${app.esc(who)}${org ? ' · ' + app.esc(org) : ''}</small></span>
+        <span class="kb-rel-val">${app.formatISK(k.value)}</span>
+      </button>`;
+  }).join('');
+  return `<div class="kb-rel-head">
+      <div class="kb-rel-sum"><span>同星系前后 1 小时</span><span><b>${r.kills.length}</b> 次击杀</span><span><b>${app.formatISK(total)}</b> ISK</span></div>
+      <a class="btn btn-primary btn-sm" href="#kb/br/${kill.solar_system_id}/${r.start}-${r.end}" data-kill-br title="按这场战斗的时间段打开战场统计：双方阵营、损失明细、战局复盘">生成现场还原报告</a>
+    </div>
+    ${rows ? `<div class="kb-rel-list">${rows}</div>` : '<p class="text-muted kb-empty">没有读到相关击杀</p>'}`;
+}
 
 function itemRows(items, val, depth = 0) {
   return items.map((it) => {
@@ -748,9 +842,11 @@ function renderKill(k, val, priceNote, focus = null) {
     <div class="segmented kb-tabs">
       <button data-kill-tab="fit" class="active">装配与物品</button>
       <button data-kill-tab="attackers">攻击者（${k.attackers.length}）${focus && k.attackers.some(isFocus) ? '<span class="kb-tab-dot" title="当前查看的在攻击者里"></span>' : ''}</button>
+      <button data-kill-tab="related" title="同一星系前后 1 小时内的击杀，可生成现场还原报告">相关击杀</button>
     </div>
     <div class="kb-pane" data-pane="fit"><div class="kb-fit-wrap"><div class="kb-radial" data-kill-radial hidden></div><div class="kb-fit-list"><div class="kb-fit-cols"><span>最低卖价</span><span>最高收价</span></div>${fit}<p class="valuation-note" title="${app.esc(priceNote || (SERVER.kb ? '总价值为 zKillboard 估值' : '总价值按 ESI 全服均价估算'))}">按${app.esc(val.region.hub.name)}估值</p></div></div></div>
-    <div class="kb-pane" data-pane="attackers" hidden>${attackers}</div>`;
+    <div class="kb-pane" data-pane="attackers" hidden>${attackers}</div>
+    <div class="kb-pane" data-pane="related" hidden><div class="kb-rel" data-kill-related></div></div>`;
 }
 
 // ---------- 常用装配（舰船近期损失统计）----------

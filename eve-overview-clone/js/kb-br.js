@@ -4,6 +4,8 @@
 // 路由：#kb/br（设置）、#kb/br/<星系,…>/<开始>-<结束>[/<A 方,…>/<B 方,…>[/<C 方,…>[/<D 方,…>]]]（时间为 Unix 秒，可分享）
 // 也可以按指定的击杀统计（「按击杀链接」：粘贴游戏里的击杀链接，或在击杀列表里多选）：#kb/br/km/<击杀 ID,…>[/<A 方,…>/…]，
 //   数据来自 POST /api/kb/br/km；击杀的 hash 不放进链接（太长），记在本标签页的 sessionStorage，本站没有的击杀靠它向 ESI 取原文
+// 上面的完整链接太长：出结果后存到服务端（POST /api/kb/br/link，连同已知的击杀 hash），地址栏、复制链接、二维码都换成短链接
+//   #kb/br/s/<编号>，打开时 GET /api/kb/br/link?id= 取回完整链接再统计；服务端没有这个接口或出错时照旧用完整链接
 import { initReplay, mountReplay, stopReplay, resizeReplay } from './kb-br-replay.js?v=v6';
 import { getTz, setTz, tzLabel, isoIn, parseIn } from './eve-time.js?v=v1';
 let ctx;                       // kb-page 提供的工具：app, kb, request, absorbNames, partyName, typeName, loadTypes, avatar, entityLink, IMG
@@ -17,6 +19,7 @@ const NARROW_KEY = 'eve-br-narrow';
 const KM_MAX = 1000;       // 按击杀统计：一次最多多少条（和服务端 BR_KM_MAX 一致）
 const KM_HASH_KEY = 'eve-br-km-hash';
 const BR = {
+  shortFail: false,          // 短链接接口用不了（服务端还没更新）：复制完整链接
   mode: 'area',              // area 按星系和时间 / km 按指定的击杀
   km: new Map(),             // 按击杀统计：击杀 ID -> hash（不知道时为 null）
   kmInfo: new Map(),         // 已知的击杀摘要（列表显示用）：ID -> { t, sys, ship, value, vc, vcorp, va }
@@ -177,9 +180,59 @@ function selectedSystems() {
   return [...new Set([...BR.picked, ...BR.checked])];
 }
 
+// ---------- 短链接 ----------
+const SHORT_RE = /^#kb\/br\/s\/([0-9A-Za-z]{8,16})$/;
+const SHORT = new Map();      // 完整链接 -> Promise<编号>（同样的内容服务端总是给同一个编号）
+const SHORT_ID = new Map();   // 完整链接 -> 已拿到的编号（复制链接要在点击里同步写剪贴板）
+const LONG = new Map();       // 编号 -> 完整链接（前进 / 后退回到短链接时不用再问服务端）
+function shortFor(hash) {
+  if (SHORT_ID.has(hash)) return Promise.resolve('#kb/br/s/' + SHORT_ID.get(hash));
+  if (!SHORT.has(hash)) {
+    const kms = BR.mode === 'km' ? Object.fromEntries([...BR.km].filter(([, h]) => h)) : {};
+    SHORT.set(hash, ctx.request('br/link', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ hash, kms }) })
+      .then((r) => { SHORT_ID.set(hash, r.id); LONG.set(r.id, hash); return r.id; }, (e) => { SHORT.delete(hash); throw e; }));
+  }
+  return SHORT.get(hash).then((id) => '#kb/br/s/' + id);
+}
+const linkNow = () => location.origin + location.pathname + (SHORT_ID.has(hashFor()) ? '#kb/br/s/' + SHORT_ID.get(hashFor()) : hashFor());
+// 地址栏：先放完整链接，拿到编号后换成短的（这期间地址又变了就不换）
+function setHash() {
+  const long = hashFor();
+  history.replaceState(null, '', long);
+  shortFor(long).then((h) => { if (location.hash === long) history.replaceState(null, '', h); }, () => {});
+}
+const brHead = `<div class="kb-br-head">
+        <a class="btn kb-br-back" href="#kb" data-kb-home>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5M12 19l-7-7 7-7"/></svg><span>返回击杀记录</span>
+        </a>
+        <h2>战场统计</h2>
+      </div>`;
+// 打开短链接：取回完整链接；链接里存的击杀 hash 记进本标签页（按击杀统计时本站没有的击杀靠它取原文）
+async function resolveShort(id) {
+  if (LONG.has(id)) return LONG.get(id);
+  const main = $('kbMain');
+  main.innerHTML = `<section class="kb-br">${brHead}<div class="kb-br-loading"><span class="spinner"></span>正在打开战场统计链接…</div></section>`;
+  try {
+    const r = await ctx.request('br/link?id=' + id);
+    if (r.kms && Object.keys(r.kms).length) { try { sessionStorage.setItem(KM_HASH_KEY, JSON.stringify({ ...savedHashes(), ...r.kms })); } catch { /* 隐私模式 */ } }
+    LONG.set(id, r.hash);
+    SHORT_ID.set(r.hash, id);
+    return r.hash;
+  } catch (error) {
+    if ($('kbMain') === main) main.innerHTML = `<section class="kb-br">${brHead}<p class="kb-empty text-muted">${error.status === 404 ? '这个战场统计链接不存在' : '读取失败：' + ctx.app.esc(error.message)}</p></section>`;
+    return null;
+  }
+}
+
 // 进入战场统计页：hash 带参数时直接生成统计
 export async function renderBr(hash) {
   closePicker();
+  const short = SHORT_RE.exec(hash);
+  if (short) {
+    const long = await resolveShort(short[1]);
+    if (!long || location.hash !== hash) return;
+    hash = long;
+  }
   const p = parseHash(hash) || {};
   if (p.km?.length) {
     // 按击杀统计的链接：hash 先用这次添加时记下的，再用本标签页存的
@@ -201,12 +254,7 @@ export async function renderBr(hash) {
   const main = $('kbMain');
   main.innerHTML = `
     <section class="kb-br">
-      <div class="kb-br-head">
-        <a class="btn kb-br-back" href="#kb" data-kb-home>
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5M12 19l-7-7 7-7"/></svg><span>返回击杀记录</span>
-        </a>
-        <h2>战场统计</h2>
-      </div>
+      ${brHead}
       <div class="kb-br-form" id="brForm"></div>
       <div id="brResult"></div>
     </section>`;
@@ -249,6 +297,7 @@ const sysNames = (ids, max) => {
 const tt = (s) => ctx.app.esc(window.I18N?.t ? window.I18N.t(s) : s);
 const ICON_PLUS = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
 const ICON_X = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
+const ICON_REFRESH = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>';
 
 // 「按指定的击杀」：添加击杀（弹窗：从击杀记录里搜索勾选 / 粘贴链接或 ID）+ 已添加的击杀列表（可逐条移除）
 const KM_LIST = 200;   // 已添加列表先画多少行
@@ -731,13 +780,15 @@ async function fillNames(data) {
   }
 }
 
-async function loadResult(p) {
+// refresh（会战还在打时点「刷新」）：不清空当前结果、不用上次的结果，已经分好的阵营保持不动；失败只提示
+async function loadResult(p, refresh = null) {
   const box = $('brResult');
   const km = p.km?.length ? p.km : null;
-  box.innerHTML = `<div class="kb-br-loading"><span class="spinner"></span>${km ? `正在读取 ${km.length} 条击杀…本站没有的要向 ESI 取，条数多时要等一会儿` : '正在读取击杀记录…'}</div>`;
+  if (!refresh) box.innerHTML = `<div class="kb-br-loading"><span class="spinner"></span>${km ? `正在读取 ${km.length} 条击杀…本站没有的要向 ESI 取，条数多时要等一会儿` : '正在读取击杀记录…'}</div>`;
   const key = km ? 'km|' + km.join(',') : `${p.systems.join(',')}|${p.start}|${p.end}`;
   try {
-    let data = BR.key === key && BR.data ? BR.data : km ? await requestKm(km) : await ctx.request(`br?systems=${p.systems.join(',')}&start=${p.start}&end=${p.end}`);
+    let data = !refresh && BR.key === key && BR.data ? BR.data : km ? await requestKm(km) : await ctx.request(`br?systems=${p.systems.join(',')}&start=${p.start}&end=${p.end}`, refresh ? { cache: 'no-cache' } : undefined);
+    if (!box.isConnected) return;   // 读取期间离开了战场统计页
     // 开始时间早于本站保存期限：整段改由浏览器直接从 zKillboard 读取，只放在本页内存里，服务器不存
     if (!km && !data.zk && beyondRetention(data, p.start)) data = await zkBattle(p, data, box);
     if (BR.key !== key) BR.zkAll = false;
@@ -749,21 +800,22 @@ async function loadResult(p) {
     for (const k of data.kills) { types.add(k[3]); for (const a of k[8]) if (a[3]) types.add(a[3]); }
     await ctx.loadTypes([...types]);
   } catch (error) {
-    box.innerHTML = `<p class="kb-empty text-muted">读取失败：${ctx.app.esc(error.message)}</p>`;
+    if (refresh) ctx.app.showToast('刷新失败：' + error.message, 'error');
+    else box.innerHTML = `<p class="kb-empty text-muted">读取失败：${ctx.app.esc(error.message)}</p>`;
     return;
   }
+  if (!box.isConnected) return;
   summarize();
   if (p.a?.length || p.b?.length) {
     BR.side.clear();
     SIDE_ALL.forEach((s) => (p[s.toLowerCase()] || []).forEach((id) => BR.side.set(id, s)));
     compactSides();
-  } else {
-    autoSides();
-    history.replaceState(null, '', hashFor());
-  }
+  } else if (refresh) { autoSides(refresh.keep); compactSides(); } else autoSides();
+  setHash();
   renderResult();
   if (km) redrawKm();
   refreshDamage();
+  return true;
 }
 
 // ---------- 超出保存期限：浏览器直接读 zKillboard ----------
@@ -896,12 +948,15 @@ function summarize() {
   BR.parties = P;
 }
 
-// 自动划分阵营：参与度最高的势力为 A 方；其余按与已分配势力的敌对 / 友好关系依次加入，与双方都无交集的不分配
-function autoSides() {
+// 自动划分阵营：参与度最高的势力为 A 方；其余按与已分配势力的敌对 / 友好关系依次加入，与双方都无交集的不分配。
+// keep（刷新会战时）：已经分好的势力保持原来那方，只给新出现的势力归边
+function autoSides(keep = null) {
   BR.side.clear();
   const list = [...BR.parties.values()].sort((a, b) => b.pilots.size - a.pilots.size || b.lost - a.lost);
   if (!list.length) return;
-  BR.side.set(list[0].id, 'A');
+  const fixed = new Set();
+  for (const [id, s] of keep || []) if (BR.parties.has(id)) { BR.side.set(id, s); fixed.add(id); }
+  if (!fixed.size) { BR.side.set(list[0].id, 'A'); fixed.add(list[0].id); }
   const score = (p, s) => {
     let v = 0;
     for (const [id, side] of BR.side) {
@@ -914,18 +969,18 @@ function autoSides() {
   for (let pass = 0; pass < 3; pass++) {
     let changed = false;
     for (const p of list) {
-      if (BR.side.get(p.id) && pass === 0) continue;
+      if (fixed.has(p.id) || (BR.side.get(p.id) && pass === 0)) continue;
       const a = score(p, 'A'), b = score(p, 'B');
       let side = null;
       if (a > 0 || b > 0) side = a >= b ? 'A' : 'B';
       else if (a < 0 || b < 0) side = a < b ? 'B' : 'A';
-      if (side && BR.side.get(p.id) !== side && !(p.id === list[0].id)) { BR.side.set(p.id, side); changed = true; }
+      if (side && BR.side.get(p.id) !== side) { BR.side.set(p.id, side); changed = true; }
     }
     if (!changed) break;
   }
   // 第三方：对 A、B 两边都下过手（各至少 3 次，且少的一边不低于多的三成）的势力单独算 C 方
   const hostileTo = (p, s) => { let v = 0; for (const [id, n] of p.hostile) if (BR.side.get(id) === s && id !== p.id) v += n; return v; };
-  const third = list.filter((p) => p.id !== list[0].id).filter((p) => {
+  const third = list.filter((p) => !fixed.has(p.id)).filter((p) => {
     const a = hostileTo(p, 'A'), b = hostileTo(p, 'B');
     return a >= 3 && b >= 3 && Math.min(a, b) >= 0.3 * Math.max(a, b);
   });
@@ -982,6 +1037,7 @@ function renderResult() {
           <button data-br-narrow="0" class="${BR.narrow ? '' : 'active'}" title="铺满页面宽度">铺满</button>
           <button data-br-narrow="1" class="${BR.narrow ? 'active' : ''}" title="像 zKillboard 那样居中、限宽">窄版</button>
         </div>
+        <button class="btn btn-ghost kb-br-refresh" data-br-refresh title="会战还在打：结束时间改成现在，重新统计（已分好的阵营不变）"${liveBattle() ? '' : ' hidden'}>${ICON_REFRESH}<span>刷新</span></button>
         <button class="btn btn-ghost" data-br-auto title="按击杀关系重新推测各方">重新分阵营</button>
         <button class="btn btn-ghost${BR.replay ? ' active' : ''}" data-br-replay title="按击杀邮件的时间点回放这场会战">战局复盘</button>
         <button class="btn btn-ghost" data-br-share>复制链接</button>
@@ -1021,6 +1077,35 @@ function renderResult() {
   if (BR.replay) mountReplay($('brReplay'), replayModel(sides, stats)); else stopReplay();
   drawTimeline();
   observeChart();
+}
+
+// ---------- 会战还在打：「刷新」把结束时间改成现在 ----------
+// 还在打 = 结果里的星系有一场疑似会战（battles.js 每 6 秒更新，20 分钟没有新击杀就算结束、不再列出），且结果的时间段没有早于这场会战（会战卡片打开时前面多留 10 分钟）
+function liveBattle() {
+  const d = BR.data;
+  if (!d || d.km || !d.systems) return null;
+  return (ctx.liveBattles?.() || []).find((b) => d.systems.includes(b.system_id) && d.end >= Date.parse(b.start) / 1000 - 600) || null;
+}
+// 会战列表更新时（kb-page.js 调用）：会战结束了就去掉刷新按钮
+export function battlesChanged() {
+  const btn = document.querySelector('#brResult [data-br-refresh]');
+  if (btn && !btn.disabled) btn.hidden = !liveBattle();
+}
+async function refreshBattle(btn) {
+  const d = BR.data;
+  if (!d || d.km || btn.disabled) return;
+  const before = d.kills.length;
+  const end = Math.max(d.end, Math.ceil(Date.now() / 60000) * 60);
+  btn.disabled = true;
+  btn.classList.add('spinning');
+  BR.start = Math.max(d.start, end - MAX_HOURS * 3600);
+  BR.end = end;
+  renderForm();
+  const ok = await loadResult({ systems: d.systems, start: BR.start, end }, { keep: new Map(BR.side) });
+  // 成功时结果整块重画（按钮是新的）；失败时恢复旧按钮
+  if (!ok) { btn.disabled = false; btn.classList.remove('spinning'); return; }
+  const n = BR.data.kills.length - before;
+  ctx.app.showToast(n > 0 ? `已刷新到 ${fmtClock(end)}，新增 ${n} 次击杀` : `已刷新到 ${fmtClock(end)}，暂无新击杀`, 'success');
 }
 
 // 按击杀统计：没取到的、没去取的、NPC 击杀各几条
@@ -1558,11 +1643,12 @@ function onResultClick(e) {
     const [id, side] = x.dataset.brMove.split(':');
     if (side === '-') BR.side.delete(Number(id)); else BR.side.set(Number(id), side);
     compactSides();
-    history.replaceState(null, '', hashFor());
+    setHash();
     renderResult();
     return;
   }
-  if (el('[data-br-auto]')) { autoSides(); history.replaceState(null, '', hashFor()); renderResult(); return; }
+  if (el('[data-br-auto]')) { autoSides(); setHash(); renderResult(); return; }
+  if ((x = el('[data-br-refresh]'))) { refreshBattle(x); return; }
   if (el('[data-br-image]')) { shareImage(); return; }
   if (el('[data-br-sim]')) { openSim(); return; }
   if (el('[data-br-replay]') || el('[data-br-replay-close]')) {
@@ -1571,7 +1657,12 @@ function onResultClick(e) {
     if (BR.replay) $('brReplay')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     return;
   }
-  if (el('[data-br-share]')) { ctx.app.copyText(location.origin + location.pathname + hashFor(), '战场统计链接已复制'); return; }
+  if (el('[data-br-share]')) {
+    // 短链接一般出结果时就拿到了，直接同步复制；还没拿到（服务端慢）再等一下
+    if (SHORT_ID.has(hashFor()) || BR.shortFail) ctx.app.copyText(linkNow(), '战场统计链接已复制');
+    else shortFor(hashFor()).catch(() => { BR.shortFail = true; }).then(() => ctx.app.copyText(linkNow(), '战场统计链接已复制'));
+    return;
+  }
   if ((x = el('[data-br-view]'))) { BR.view = x.dataset.brView; renderResult(); return; }
   if (el('[data-br-zkall]')) { BR.zkAll = true; redrawLists(); return; }
   if ((x = el('[data-br-tab]'))) { if (BR.tab !== x.dataset.brTab) { BR.tab = x.dataset.brTab; renderResult(); } return; }
@@ -1724,8 +1815,11 @@ function shareImage() {
     title: '分享战况图片', fileName: name, app: ctx.app,
     // 默认精简（每方前 6 个势力、最贵 10 艘损失、前 30 名玩家）；「完整长图」列出全部玩家和舰船损失
     toggle: { label: '完整长图', off: '精简', title: '列出全部势力、舰船损失和参战玩家，图片会变长', suffix: '-完整' },
-    render: (theme, opt) => renderBrImage({ ...(opt?.full ? (long ||= imageModel(true)) : model), url: hashFor().length > 900 ? null : shareUrl(hashFor()) }, theme),   // 按击杀统计的链接太长放不进二维码
-    link: () => location.origin + location.pathname + hashFor()
+    render: async (theme, opt) => {
+      const h = await shortFor(hashFor()).catch(() => hashFor());
+      return renderBrImage({ ...(opt?.full ? (long ||= imageModel(true)) : model), url: h.length > 900 ? null : shareUrl(h) }, theme);   // 没有短链接时，按击杀统计的完整链接太长放不进二维码
+    },
+    link: linkNow
   })).catch((error) => {
     imageModule = null;
     ctx.app.showToast('生成图片失败：' + error.message, 'error', 4000);

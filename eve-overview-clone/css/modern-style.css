@@ -2375,6 +2375,23 @@ td.loc {
 .kb-attacker-party span { display: inline-flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .kb-party-logo { border-radius: 3px; background: #0d1219; flex: none; }
 .kb-attacker.is-focus { background: color-mix(in srgb, var(--accent-primary) 14%, transparent); border-color: color-mix(in srgb, var(--accent-primary) 55%, var(--border-primary)); }
+/* 击杀详情 · 相关击杀（同星系前后 1 小时）：圆角填充行，当前这条加深 */
+.kb-rel { display: flex; flex-direction: column; gap: 10px; }
+.kb-rel-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; }
+.kb-rel-sum { display: flex; flex-wrap: wrap; gap: 4px 14px; flex: 1; min-width: 0; color: var(--text-secondary); font-size: 0.8125rem; }
+.kb-rel-sum b { color: var(--text-primary); font-variant-numeric: tabular-nums; }
+.kb-rel-list { display: flex; flex-direction: column; gap: 6px; }
+.kb-rel-row { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 12px; border: 0; border-radius: var(--radius-md); background: var(--bg-tertiary); color: var(--text-primary); font: inherit; font-size: 0.8125rem; text-align: left; cursor: pointer; }
+.kb-rel-row:hover { background: color-mix(in srgb, var(--accent-primary) 10%, var(--bg-tertiary)); }
+.kb-rel-row.is-current { background: color-mix(in srgb, var(--accent-primary) 20%, var(--bg-tertiary)); cursor: default; }
+.kb-rel-time { display: flex; flex-direction: column; width: 64px; flex: none; font-weight: 600; font-variant-numeric: tabular-nums; }
+.kb-rel-time small { color: var(--text-muted); font-size: 0.72rem; font-weight: 400; }
+.kb-rel-row img { flex: none; border-radius: 6px; }
+.kb-rel-main { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.kb-rel-main b, .kb-rel-main small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kb-rel-main b { font-weight: 600; }
+.kb-rel-main small { color: var(--text-secondary); }
+.kb-rel-val { flex: none; font-weight: 700; font-variant-numeric: tabular-nums; }
 .kb-tag.focus { background: color-mix(in srgb, var(--accent-primary) 22%, transparent); color: var(--accent-primary); }
 .kb-tab-dot { display: inline-block; width: 6px; height: 6px; margin-left: 6px; border-radius: 50%; background: var(--accent-primary); vertical-align: middle; }
 .kb-attacker-gear { display: flex; gap: 4px; }
@@ -3811,7 +3828,7 @@ body.fit-dragging, body.fit-dragging * { cursor: grabbing !important; user-selec
   .kb-br-entry { height: 36px; }
 }
 .kb-br-tools .btn svg { width: 15px; height: 15px; }
-.kb-br-tools .btn-primary { gap: 6px; }
+.kb-br-tools .btn-primary, .kb-br-tools .kb-br-refresh { gap: 6px; }
 /* 分享图片：盖在击杀详情等弹窗之上；预览区固定高度（生成前后不跳动），图片按原始宽度 1200 显示，窄屏缩放 */
 .modal.share-image-modal { z-index: 1050; }
 .share-image-modal .modal-content { max-width: min(1260px, calc(100vw - 32px)); width: calc(100vw - 32px); }

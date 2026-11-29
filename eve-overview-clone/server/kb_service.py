@@ -17,6 +17,8 @@
                                               本地只保留 --days 天；带筛选条件时翻完本地记录后自动改为实时查询 zKillboard（不入库）
   GET /api/kb/live?after=N                    实时收录的新击杀（星图闪烁 / 弹幕），返回新的游标
   GET /api/kb/br?systems=1,2&start=T&end=T     战场统计：指定星系与时间段（Unix 秒）内的全部玩家击杀及攻击者（前端按联盟分阵营统计）
+  POST /api/kb/br/link                         战场统计短链接：body {hash: "#kb/br/…", kms: {击杀ID: hash}}，返回 {id}（网页地址 #kb/br/s/<id>）
+  GET  /api/kb/br/link?id=                     取回短链接对应的完整参数 {hash, kms}
   POST /api/kb/br/km[?server=]                 战场统计：按指定的击杀（粘贴的游戏内击杀链接、列表里选中的击杀）统计，body {kills: [[id, hash], …]}
   GET /api/kb/battles?window=60&min=20        疑似会战：时间窗（分钟）内同一星系被击毁舰船数 ≥ min（不含太空舱与 1000 万 ISK 以下的击杀）
   GET /api/kb/battles/history?days=30         最近 N 天全部疑似会战，含双方阵营划分、损失 / 击毁与战损比（缓存 10 分钟）
@@ -293,6 +295,8 @@ BR_KM_FETCH = 300             # 按击杀统计：库里没有、要向 ESI 取�
 BR_KM_ZKILL = 20              # 按击杀统计：库里没有、也没带 hash 的，宁静服最多向 zKillboard 查多少条（zKillboard 要排队，每条约 1 秒）
 BR_KM_FAILS = 10              # 按击杀统计：ESI 连续失败这么多次就不再取（国服 ESI 每 IP 每分钟最多 100 次错误）
 BR_KM_RATE = 20               # 按击杀统计：每 IP 每分钟次数（令牌桶）
+BR_LINK_RATE = 30             # 战场统计短链接：每 IP 每分钟生成次数（令牌桶；同样的内容不新增记录）
+BR_LINK_MAX = 16000           # 战场统计短链接：完整链接最长字符数（1000 个击杀 ID 约 1.1 万字）
 BR_DMG_WAIT = 12              # 战场统计：旧击杀缺伤害时向 ESI 补，最多等这么多秒，没补完的在后台继续
 BATTLE_CACHE = 5              # 会战结果缓存（秒），前端与实时击杀同为 6 秒轮询
 BATTLE_MIN_VALUE = 10_000_000  # 会战只统计价值 ≥ 1000 万 ISK 的击杀（过滤小船 / 诱饵等刷数）
@@ -9077,6 +9081,81 @@ class Assistant:
         return res
 
 
+# ---------------------------------------------------------------- 战场统计短链接
+# 战场统计的完整链接写满星系、时间和各方联盟 / 军团 ID（按击杀统计时是几百个击杀 ID），太长不好分享。
+# 网页把完整链接交给 POST /br/link 存下，地址栏和复制、二维码都用 #kb/br/s/<编号>；打开时 GET /br/link?id= 取回再统计。
+# 编号由内容算出（sha256 转 62 进制取前 8 位，被别的内容占了再加长），同样的统计总是同一个编号，重复提交不新增记录。
+# 按击杀统计时顺带存下各击杀的 hash（网页知道的 + 该服务器库里有的）：收到链接的人、或超过本站保存期以后，本站没有的击杀也能向 ESI 取原文。
+# 都存在主库；链接本身不含服务器（和长链接一样由网址的 ?server= 决定），但编号按服务器分开算（各服的击杀 ID 和 hash 不能混）。
+BR_LINK_RE = re.compile(r"#kb/br/(?:km/\d+(?:,\d+)*|\d+(?:,\d+)*/\d+-\d+)(?:/(?:\d+(?:,\d+)*|-)){0,4}")
+BR_LINK_ID = re.compile(r"[0-9A-Za-z]{8,16}")
+B62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+
+
+class BrLink:
+    def __init__(self, store):
+        self.store = store
+        c = store.conn()
+        with store.write_lock:
+            c.execute("CREATE TABLE IF NOT EXISTS br_link(id TEXT PRIMARY KEY, hash TEXT, kms TEXT, server TEXT, created INTEGER) WITHOUT ROWID")
+            if "server" not in {r[1] for r in c.execute("PRAGMA table_info(br_link)")}:
+                c.execute("ALTER TABLE br_link ADD COLUMN server TEXT")
+            c.commit()
+
+    @staticmethod
+    def code(text, n):
+        v = int.from_bytes(hashlib.sha256(text.encode()).digest(), "big")
+        out = []
+        for _ in range(n):
+            v, r = divmod(v, 62)
+            out.append(B62[r])
+        return "".join(out)
+
+    def save(self, body, kstore=None, server="tq"):
+        """kstore：链接所属服务器（server）的击杀库，用来补上网页不知道的击杀 hash"""
+        h = body.get("hash") if isinstance(body, dict) else None
+        if not isinstance(h, str) or len(h) > BR_LINK_MAX or not BR_LINK_RE.fullmatch(h):
+            raise ValueError("战场统计链接格式不对")
+        raw = body.get("kms") or {}
+        if not isinstance(raw, dict):
+            raise ValueError("kms 应为 {击杀ID: hash}")
+        kms = {}
+        if h.startswith("#kb/br/km/"):
+            ids = set(h[len("#kb/br/km/"):].split("/")[0].split(","))
+            kms = {k: v.lower() for k, v in raw.items() if k in ids and isinstance(v, str) and re.fullmatch(r"[0-9a-fA-F]{40}", v)}
+            miss = [int(k) for k in ids if k not in kms]
+            for i in range(0, len(miss) if kstore else 0, 500):
+                part = miss[i:i + 500]
+                for kid, kh in kstore.conn().execute(f"SELECT id, hash FROM killmails WHERE id IN ({','.join('?' * len(part))})", part):
+                    if kh:
+                        kms[str(kid)] = kh
+        c = self.store.conn()
+        with self.store.write_lock:
+            key = h if server == "tq" else server + ":" + h
+            for n in (8, 10, 12, 16):
+                cid = self.code(key, n)
+                row = c.execute("SELECT hash, kms, server FROM br_link WHERE id=?", (cid,)).fetchone()
+                if row is None:
+                    c.execute("INSERT INTO br_link(id, hash, kms, server, created) VALUES (?, ?, ?, ?, ?)",
+                              (cid, h, json.dumps(kms, separators=(",", ":")) if kms else None, server, int(time.time())))
+                    c.commit()
+                    return {"id": cid}
+                if row[0] == h and (row[2] or "tq") == server:
+                    old = json.loads(row[1]) if row[1] else {}
+                    if any(k not in old for k in kms):   # 后来又知道了一些击杀的 hash：补进去
+                        c.execute("UPDATE br_link SET kms=? WHERE id=?", (json.dumps({**old, **kms}, separators=(",", ":")), cid))
+                        c.commit()
+                    return {"id": cid}
+        raise ValueError("生成短链接失败")
+
+    def get(self, q):
+        cid = q.get("id") or ""
+        row = self.store.conn().execute("SELECT hash, kms FROM br_link WHERE id=?", (cid,)).fetchone() if BR_LINK_ID.fullmatch(cid) else None
+        if not row:
+            raise KeyError("这个战场统计链接不存在")
+        return {"hash": row[0], "kms": json.loads(row[1]) if row[1] else {}}
+
+
 # ---------------------------------------------------------------- 工单 / 反馈
 # 右上角「定制」里提交：问题类型 + 内容 + 可选联系方式，存进 feedback 表（不记 IP）；按 IP 限流并限每日条数。
 # 提交时返回一个随机凭证（库里只存哈希），浏览器记下 id + 凭证，用来查看自己的工单历史、处理状态和站长回复。
@@ -9683,7 +9762,7 @@ def make_handler(api, static_dir, industry, abyssal, cn_apis=None, bazaar=None, 
               "bazaar/skillset": bazaar.skillset, "bazaar/cbg/skillset": cbg.skillset,
               "bazaar/sale": lambda q: api.sale.items(q), "bazaar/sale/detail": lambda q: api.sale.detail(q),
               "bazaar/sale/skillset": lambda q: api.sale.skillset(q), "wh/sos": lambda q: api.sos.items(q),
-              "plaza": lambda q: api.plaza.items(q), "notice": lambda q: api.notice.items(q)}
+              "plaza": lambda q: api.plaza.items(q), "notice": lambda q: api.notice.items(q), "br/link": lambda q: api.brlink.get(q)}
     kb = {s: kb_routes(a) for s, a in apis.items()}
 
     def kb_server(q):
@@ -9703,6 +9782,7 @@ def make_handler(api, static_dir, industry, abyssal, cn_apis=None, bazaar=None, 
     feedback_posts = WindowLimiter(*FEEDBACK_POSTS)
     feedback_read_limiter = RateLimiter(30)
     br_km_limiter = RateLimiter(BR_KM_RATE)
+    br_link_limiter = RateLimiter(BR_LINK_RATE)
     lite_limiter = RateLimiter(6)          # 收益助手启动上报：每个 IP 每分钟 6 次（网吧 / 同一出口多台电脑也够）
     chat_tr_limiter = RateLimiter(CHAT_TR_RATE)
     ai_limiter = RateLimiter(AI_RATE * 3)
@@ -10024,6 +10104,27 @@ def make_handler(api, static_dir, industry, abyssal, cn_apis=None, bazaar=None, 
                 log.exception("按击杀统计错误")
                 return self.send_json(500, {"error": "服务器内部错误"})
 
+        def br_link(self, q):
+            # 战场统计短链接（同源调用）：按 IP 限流；同样的内容不新增记录；?server= 决定从哪个库补击杀 hash
+            ok, _, retry = br_link_limiter.take(self.client_ip())
+            if not ok:
+                return self.send_json(429, {"error": f"请求太频繁，请 {retry} 秒后再试"}, {"Retry-After": str(retry)})
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+                if not 0 < length <= 131072:
+                    raise ValueError("请求体应为 JSON")
+                try:
+                    body = json.loads(self.rfile.read(length))
+                except ValueError:
+                    raise ValueError("请求体应为 JSON") from None
+                srv = kb_server(q)
+                return self.send_json(200, api.brlink.save(body, apis[srv].store, srv))
+            except ValueError as e:
+                return self.send_json(400, {"error": str(e) or "请求体应为 JSON"})
+            except Exception:
+                log.exception("战场统计短链接错误")
+                return self.send_json(500, {"error": "服务器内部错误"})
+
         def notice(self, path):
             # 站点公告管理（同源调用）：和工单管理同一套站长判断（站长 IP，或云同步账号的登录密钥在 body.user / body.auth 里），别人看到 404
             op = path[len("/api/kb/notice/"):]
@@ -10240,6 +10341,8 @@ def make_handler(api, static_dir, industry, abyssal, cn_apis=None, bazaar=None, 
                 return self.notice(url.path.rstrip("/"))
             if url.path.rstrip("/") == "/api/kb/br/km":
                 return self.br_km(dict(urllib.parse.parse_qsl(url.query)))
+            if url.path.rstrip("/") == "/api/kb/br/link":
+                return self.br_link(dict(urllib.parse.parse_qsl(url.query)))
             if url.path.rstrip("/") == "/api/kb/lite/ping":
                 return self.lite_ping()
             if url.path.rstrip("/") in ("/api/kb/translate", "/api/kb/translate/models"):
@@ -10472,6 +10575,7 @@ def main():
     api.feedback = Feedback(store, api.push)
     api.feedback.sync = api.sync
     api.notice = Notice(store)
+    api.brlink = BrLink(store)
     api.lite = LiteStats(store)
     abyssal = Abyssal(store)
     abyssal.model = store.abyssal_model
