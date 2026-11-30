@@ -4660,6 +4660,29 @@ button.server-status[aria-expanded="true"] .server-caret { transform: rotate(180
 .server-menu button[aria-checked="true"] b { color: var(--accent-primary); }
 .server-menu button[aria-checked="true"] .sm-check { visibility: visible; }
 .server-menu button:hover, .server-menu button:focus-visible { background: var(--bg-hover); outline: none; }
+/* 快捷切换角色：服务器切换旁边，头像 + 名字，下拉和服务器菜单同一套 */
+.char-switch { position: relative; flex: none; min-width: 0; }
+.char-switch[hidden] { display: none; }
+.char-btn { display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 8px 0 4px; border: 0; border-radius: var(--radius-md); background: transparent; color: var(--text-primary); font: inherit; font-size: 0.8125rem; font-weight: 600; white-space: nowrap; cursor: pointer; transition: background 0.15s; }
+.char-btn:hover, .char-btn[aria-expanded="true"] { background: var(--bg-hover); }
+.char-btn:focus-visible { outline: 2px solid var(--accent-ring); outline-offset: 2px; }
+.char-btn img { width: 24px; height: 24px; flex: none; border-radius: 50%; background: var(--bg-tertiary); }
+.char-btn .char-name { min-width: 0; max-width: 120px; overflow: hidden; text-overflow: ellipsis; }
+.app-header.nav-tight .char-btn .char-name { max-width: 72px; }
+.char-btn .server-caret { width: 12px; height: 12px; flex: none; opacity: 0.6; transition: transform var(--transition-fast); }
+.char-btn[aria-expanded="true"] .server-caret { transform: rotate(180deg); }
+.char-menu { min-width: 240px; max-height: min(70vh, 520px); overflow-y: auto; }
+.char-menu img { width: 28px; height: 28px; flex: none; border-radius: 50%; }
+.char-menu .sm-text b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.char-menu .cm-sep { height: 1px; margin: 6px 4px; background: var(--border-primary); }
+.char-menu button.cm-act { color: var(--text-secondary); font-size: 0.875rem; }
+.char-menu .cm-act svg { width: 16px; height: 16px; flex: none; margin: 0 6px; }
+@media (max-width: 768px) {
+  .char-btn { padding: 0 4px; }
+  .char-btn .char-name, .char-btn .server-caret { display: none; }
+  .char-btn img { width: 26px; height: 26px; }
+  .char-menu { max-width: calc(100vw - 16px); }
+}
 .server-unsupported { min-height: 50vh; }
 @media (max-width: 480px) {
   .server-status .server-caret { display: none; }
@@ -6294,6 +6317,28 @@ td .sov-auto-tag { margin-left: 4px; }
 }
 .ind-gantt.by-char .ind-gantt-row { grid-template-columns: 150px minmax(480px, 1fr); }
 .ind-gantt.by-char .ind-gantt-label { overflow: hidden; text-overflow: ellipsis; }
+/* 制造规划「建筑」：我的建筑逐个点选，选中的换强调色底；编号小方块在启动清单、时间轴、「送到」里通用 */
+.ind-fac-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.ind-fac-chip { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; padding: 6px 10px; border: 0; border-radius: var(--radius-md); background: var(--bg-tertiary); color: var(--text-secondary); font-size: 0.75rem; text-align: left; cursor: pointer; }
+.ind-fac-chip > span { display: flex; flex-direction: column; min-width: 0; }
+.ind-fac-chip > span > b { color: var(--text-primary); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ind-fac-chip small { color: var(--text-muted); font-size: 0.6875rem; }
+.ind-fac-chip:hover { background: var(--bg-hover); }
+.ind-fac-chip.on { background: var(--accent-soft); }
+.ind-fac-chip.on > span > b { color: var(--accent-primary); }
+.ind-fac-no { display: inline-flex; align-items: center; justify-content: center; flex: none; min-width: 16px; height: 16px; padding: 0 3px; margin-right: 5px; border-radius: 4px; background: var(--accent-primary); color: #fff; font-size: 0.625rem; font-weight: 700; font-style: normal; line-height: 1; vertical-align: 1px; }
+.ind-fac-chip .ind-fac-no { margin-right: 0; }
+.ind-gantt-bar .ind-fac-no { min-width: 14px; height: 14px; margin-right: 4px; background: rgba(0, 0, 0, 0.32); }
+.ind-fac-cell .hc-sub { display: block; margin: 2px 0 0; }
+.ind-fac-cell .ind-assign-sel { min-width: 150px; }
+.ind-jobs tr.ind-fac-group td { padding-top: 10px; padding-bottom: 6px; background: var(--bg-tertiary); }
+.ind-jobs tr.ind-fac-group b { margin-right: 10px; color: var(--text-primary); }
+.ind-jobs tr.ind-fac-group span { color: var(--text-muted); font-size: 0.75rem; }
+.ind-shop-to .ind-shop-fac { display: inline-flex; align-items: center; margin-right: 10px; white-space: nowrap; }
+/* 计算器：自制组件在哪造（材料表一列、生产链方块下面一行） */
+.ind-pfac { min-width: 120px; max-width: 220px; font-size: 0.75rem; }
+.ind-node-fac { margin-top: 4px; }
+.ind-node-fac .ind-pfac { width: 100%; min-width: 0; max-width: none; height: 24px; min-height: 0; padding-top: 0; padding-bottom: 0; font-size: 0.6875rem; }
 .ind-gantt-bar.busy { background: repeating-linear-gradient(135deg, var(--bg-elevated) 0 6px, var(--bg-hover) 6px 12px); color: var(--text-muted); border-color: var(--border-primary); }
 /* 时间轴拖动微调：任务条可拖（触屏长按），拖动中浮起；能放的产线底色变亮；拖过 / 指定过产线的条右上角一个小点 */
 .ind-gantt-bar[data-bk] { cursor: grab; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
@@ -7528,6 +7573,8 @@ td .sov-auto-tag { margin-left: 4px; }
 .link-btn { border: 0; background: none; font-family: inherit; cursor: pointer; text-decoration: none; }
 .ct-repost .link-btn { padding: 0; font-size: inherit; color: var(--accent-primary); }
 .ct-show-sm { display: none; }
+.ct-val-sm { justify-content: flex-end; align-items: center; }
+.ct-val-sm .ct-ratio { margin-left: 2px; }
 @media (max-width: 768px) {
   .ct-hide-sm { display: none; }
   .ct-show-sm { display: flex; gap: 4px; margin: 2px 0; }
@@ -7844,6 +7891,36 @@ td .sov-auto-tag { margin-left: 4px; }
 .bz-cbg-corps li { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-top: 1px solid var(--border-primary); font-size: 0.8125rem; }
 .bz-cbg-corps li span { flex: 1; min-width: 0; }
 .bz-cbg-corps li img { border-radius: 4px; background: var(--bg-tertiary); }
+/* 晨曦藏宝阁：资产分析（钱包 + 舰船 + 物品按吉他价折算）、展示的物品、单船估值 */
+.bz-cbg-assets { padding: 14px 16px; }
+.bz-cbg-assets .bz-replies-h { margin: 0 0 8px; }
+.bz-cbg-atable th, .bz-cbg-atable td { white-space: nowrap; }
+.bz-cbg-atable tbody th { font-weight: 500; text-align: left; color: var(--text-secondary); }
+.bz-cbg-atable tbody th small { margin-left: 4px; font-size: 0.75rem; color: var(--text-muted); }
+.bz-cbg-atable .num { text-align: right; font-variant-numeric: tabular-nums; }
+.bz-cbg-atable tr.bz-cbg-total th, .bz-cbg-atable tr.bz-cbg-total td { font-weight: 700; color: var(--text-primary); }
+.bz-cbg-atable tr.bz-cbg-per th, .bz-cbg-atable tr.bz-cbg-per td { font-size: 0.75rem; color: var(--text-muted); }
+.bz-cbg-val { margin-left: auto; font-size: 0.8125rem; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--text-secondary); white-space: nowrap; }
+.bz-cbg-loc { margin: -4px 0 8px 38px; font-size: 0.75rem; color: var(--text-muted); }
+.bz-cbg-items { margin: 0; padding: 0; list-style: none; }
+.bz-cbg-items li { display: flex; align-items: center; gap: 10px; padding: 6px 0; border-top: 1px solid var(--border-primary); font-size: 0.8125rem; }
+.bz-cbg-items li img { flex: none; border-radius: 4px; background: var(--bg-tertiary); }
+.bz-cbg-items li > span:not(.bz-cbg-val) { display: flex; flex-direction: column; min-width: 0; }
+.bz-cbg-items li small { font-size: 0.75rem; color: var(--text-muted); }
+/* 角色交易：对 NPC 的声望（条从中间往两边画，满格 ±10） */
+.bz-stand { display: flex; flex-direction: column; gap: 6px; }
+.bz-stand-h { display: flex; align-items: baseline; gap: 6px; margin: 12px 0 6px; font-size: 0.75rem; font-weight: 600; color: var(--text-muted); }
+.bz-stand-h:first-child { margin-top: 0; }
+.bz-stand-h small { font-weight: 400; }
+.bz-stand-row { display: grid; grid-template-columns: minmax(0, 1fr) 72px 46px; align-items: center; gap: 8px; font-size: 0.8125rem; }
+.bz-stand-row > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bz-stand-row > b { text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--text-muted); }
+.bz-stand-row > b.st-excellent { color: #1d4ed8; } .bz-stand-row > b.st-good { color: #3b82f6; } .bz-stand-row > b.st-bad { color: #f97316; } .bz-stand-row > b.st-terrible { color: #dc2626; }
+.bz-stand-bar { position: relative; height: 6px; border-radius: 3px; background: var(--bg-tertiary); }
+.bz-stand-bar::after { content: ''; position: absolute; left: 50%; top: -2px; bottom: -2px; width: 1px; background: var(--border-secondary, var(--text-muted)); opacity: .6; }
+.bz-stand-bar i { position: absolute; top: 0; bottom: 0; border-radius: 3px; background: currentColor; }
+.bz-stand-bar i.pos { left: 50%; }
+.bz-stand-bar i.neg { right: 50%; }
 .bz-topic-head .bz-who-head h2 { margin: 0; }
 .bz-board.is-ok { background: color-mix(in srgb, var(--success) 14%, transparent); color: var(--success); }
 .bz-need h4 { display: flex; align-items: center; justify-content: space-between; }
@@ -8369,7 +8446,11 @@ html.desk-rail .header-nav { flex-direction: column; gap: 1px; min-height: 0; ov
 html.desk-rail .app-header .nav-btn { width: 100%; height: 34px; padding: 0 12px; gap: 12px; }
 html.desk-rail .app-header .nav-btn span { display: inline; overflow: hidden; text-overflow: ellipsis; }
 html.desk-rail .header-actions { flex: none; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 5px; padding-top: 10px; border-top: 1px solid var(--border-primary); }
-html.desk-rail .server-switch { grid-column: 1 / -1; }
+html.desk-rail .server-switch, html.desk-rail .char-switch { grid-column: 1 / -1; }
+html.desk-rail .char-btn { width: 100%; padding: 0 10px 0 6px; }
+html.desk-rail .char-btn .char-name { max-width: none; }
+html.desk-rail .char-btn .server-caret { margin-left: auto; transform: rotate(180deg); }
+html.desk-rail .char-btn[aria-expanded="true"] .server-caret { transform: none; }
 /* 底部工具按钮：四列等宽的圆角方块，样式统一（API、联系作者不再单独描边 / 着色） */
 html.desk-rail .header-actions > .icon-btn { width: auto; height: 36px; padding: 0; gap: 0; border: 0; border-radius: var(--radius-md); background: var(--bg-tertiary); color: var(--text-secondary); font-size: 0.8125rem; font-weight: 600; letter-spacing: 0; }
 html.desk-rail .header-actions > .icon-btn:hover { background: var(--bg-hover); color: var(--text-primary); }
@@ -8404,6 +8485,8 @@ html.desk-rail.rail-mini .app-header .nav-btn { justify-content: center; padding
 html.desk-rail.rail-mini .header-actions { grid-template-columns: 1fr; gap: 4px; }
 html.desk-rail.rail-mini .header-actions > .icon-btn { height: 34px; }
 html.desk-rail.rail-mini .server-status { width: 100%; padding: 0; justify-content: center; }
+html.desk-rail.rail-mini .char-btn { justify-content: center; padding: 0; }
+html.desk-rail.rail-mini .char-btn .char-name, html.desk-rail.rail-mini .char-btn .server-caret { display: none; }
 
 /* 下载弹窗：只列下载项 */
 .desktop-content { max-width: 420px; }
@@ -9495,6 +9578,7 @@ html[data-skin="eve"]:not([data-theme="light"]) textarea,
 html[data-skin="eve"]:not([data-theme="light"]) select { background-color: #09090b; border-color: #52525b; }
 /* 原来无边框的下拉框（合同类型、排序等）也统一成黑底灰框，不然黑块没有边很突兀 */
 html[data-skin="eve"]:not([data-theme="light"]) select:not(.region-select) { min-height: 34px; padding: 0 8px; border: 1px solid #52525b; border-radius: var(--radius-md); color: var(--text-primary); }
+html[data-skin="eve"]:not([data-theme="light"]) .ind-node-fac select.ind-pfac { min-height: 0; height: 24px; padding: 0 6px; }
 html[data-skin="eve"]:not([data-theme="light"]) .search-box:focus-within,
 html[data-skin="eve"]:not([data-theme="light"]) input:focus, html[data-skin="eve"]:not([data-theme="light"]) textarea:focus, html[data-skin="eve"]:not([data-theme="light"]) select:focus { border-color: var(--accent-primary); box-shadow: 0 0 0 1px var(--accent-primary); }
 html[data-skin="eve"]:not([data-theme="light"]) .search-box input,

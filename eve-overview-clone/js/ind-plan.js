@@ -7,6 +7,8 @@
 //   发明前先拷 T1 蓝图（每次发明用掉拷贝 1 个流程，P.copy），发明排在科研产线上（T2 成品等发明完成），
 //   每个任务按开工顺序分库存算现在能开几个流程（可先开 N），库存可按位置筛选或按任务所在建筑分开算，购物清单含发明材料并列出送到哪座建筑；
 //   按制造 / 反应产线数排出的时间轴（「自动拆分」：多流程的任务——成品和自制组件都算——按空闲产线自动拆成几批同时造），购物清单可复制；「库存可造」按现有材料反推能造什么（工业清库）；
+// 「建筑」：多选我的建筑（P.structs），每个任务（成品、组件、反应、发明、拷贝）从选中的里挑一座——省钱优先（材料按市价 + 安装费）或省时优先；
+//   启动清单「地点」列显示每个任务在哪座（多座时编号，时间轴任务条、购物清单「送到」用同一个编号），也可以给任务指定建筑，可按建筑分组看。
 // 「粘贴配装」：游戏装配窗口复制的 EFT 文本拆成舰船、装备、无人机 / 货舱物品，能造的按 件数 × 份数 ÷ 每流程产出（向上取整）加入规划，
 //   已在规划里的产品直接加流程；没有蓝图的（势力、官员装备等）列出来。
 // 产线时间轴可以拖动微调：任务条拖到同类的另一条产线、或前后挪动，记下指定的产线（P.assign，自动拆出的批按「任务键#批号」单独记）
@@ -27,7 +29,9 @@ const SK = { science: 3402, research: 3403, metallurgy: 3409, advIndustry: 3388 
 // assign：任务键（自动拆出的批为「任务键#批号」）→ 指定的产线（'c:人物 ID' = 这个人物任意空闲的线；'l:产线 ID' = 某条线）；
 // prio：拖动时放下的开工时间（秒，只用来排先后）；charOff：不参与的人物；charMax：人物各类产线最多用几条；
 // fix：手动分批，任务键（成品「t编号:0」、组件「c产品」）→ 拆成几个任务，不管开没开自动拆分都照它拆
-const P = { items: [], build: [], slots: 10, rslots: 10, islots: 10, lanes: 'manual', auto: true, stock: 'none', stockLoc: 'all', running: true, copy: true, invConf: 'avg', paste: '', tab: 'plan', assign: {}, prio: {}, fix: {}, charOff: [], charMax: {} };
+// structs：规划用的建筑（多选，按选的先后编号）；facMode：挑建筑 'cost' 省钱优先 / 'time' 省时优先；fpin：成品 / 发明 / 拷贝指定的建筑（任务键 → 建筑 key）；
+// jobView：启动清单 'time' 按开工顺序 / 'fac' 按建筑分组
+const P = { items: [], build: [], slots: 10, rslots: 10, islots: 10, lanes: 'manual', auto: true, stock: 'none', stockLoc: 'all', running: true, copy: true, invConf: 'avg', paste: '', tab: 'plan', assign: {}, prio: {}, fix: {}, charOff: [], charMax: {}, structs: [], facMode: 'cost', fpin: {}, jobView: 'time' };
 const FOLD = {};   // 计算器里折叠卡片的展开状态（本次会话内）
 const S = { assets: null, assetsErr: null, assetsBusy: false, owned: null, ownedLoading: null, chars: null, charsLoading: null, bpStock: null, bpStockLoading: null };   // bpStock：「蓝图」统计用的我有的蓝图   // chars：按人物分配产线时各角色的产线数与进行中的任务
 
@@ -38,7 +42,11 @@ export function initPlan(api) {
   // 每个产品一个固定编号（任务键用，删掉前面的产品不会让指定的产线错位）
   let u = Math.max(0, ...P.items.map((it) => it.uid || 0));
   for (const it of P.items) if (!it.uid) it.uid = ++u;
-  P.assign ||= {}; P.prio ||= {}; P.fix ||= {}; P.charOff ||= []; P.charMax ||= {};
+  P.assign ||= {}; P.prio ||= {}; P.fix ||= {}; P.charOff ||= []; P.charMax ||= {}; P.fpin ||= {};
+  if (!Array.isArray(P.structs)) P.structs = [];
+  if (P.facMode !== 'time') P.facMode = 'cost';
+  if (P.jobView !== 'fac') P.jobView = 'time';
+  X.setFacHook?.(facHook);
   // 旧版的成品「分批」（it.split，只在关掉自动拆分时用，任务键是「t编号:批号」）改成手动分批，指定的产线跟着换成新的批键
   for (const it of P.items) {
     if (it.split > 1 && !P.auto) {
@@ -49,7 +57,7 @@ export function initPlan(api) {
   }
 }
 const nextUid = () => Math.max(0, ...P.items.map((it) => it.uid || 0)) + 1;
-const savePlan = () => X.ctx.store.setJSON(PLAN_KEY, { items: P.items, build: P.build, slots: P.slots, rslots: P.rslots, islots: P.islots, lanes: P.lanes, auto: P.auto, stock: P.stock, stockLoc: P.stockLoc, running: P.running, copy: P.copy, invConf: P.invConf, paste: P.paste, tab: P.tab, assign: P.assign, prio: P.prio, fix: P.fix, charOff: P.charOff, charMax: P.charMax });
+const savePlan = () => X.ctx.store.setJSON(PLAN_KEY, { items: P.items, build: P.build, slots: P.slots, rslots: P.rslots, islots: P.islots, lanes: P.lanes, auto: P.auto, stock: P.stock, stockLoc: P.stockLoc, running: P.running, copy: P.copy, invConf: P.invConf, paste: P.paste, tab: P.tab, assign: P.assign, prio: P.prio, fix: P.fix, charOff: P.charOff, charMax: P.charMax, structs: P.structs, facMode: P.facMode, fpin: P.fpin, jobView: P.jobView });
 export const planCount = () => P.items.length;
 
 function newItem(pid, { runs = 1, me = null, te = null, invent = null, dec = 0 } = {}) {
@@ -167,7 +175,7 @@ function scienceJob(pid, kind, mulSum) {
   const base = kind === 'me' ? res[0] : kind === 'te' ? res[1] : res[2];
   const secs = base * mulSum * timeMul;
   const cost = eiv * 0.02 * mulSum * (idx * (1 - fac.cost / 100) + (X.facTaxOf(fac, act) + X.SCC) / 100);
-  return { secs, cost, idx, fac: fac.name, facId: fac.s?.id || null };
+  return { secs, cost, idx, fac: fac.name, facId: fac.s?.id || null, fk: X.facKeyOf?.(fac) || '' };
 }
 const levelSum = (from, to) => { let s = 0; for (let n = from + 1; n <= to; n++) s += LEVEL_MUL[n] / 105; return s; };
 
@@ -353,12 +361,71 @@ function stockMap() {
   return new Map();
 }
 
+// ---------- 建筑 ----------
+// 规划用哪些建筑（P.structs，多选）：选了就每个任务从中挑一座能做这项活动的——
+//   省钱优先（P.facMode 'cost'）：按 10 个流程算 材料（市价）+ 安装费，最低的；差不到百万分之一时比时间，再按选的先后；省时优先（'time'）先比时间再比钱。
+//   指定的照指定、不受多选限制：组件记在 F.pfac（和计算器共用，按组件），成品 / 发明 / 拷贝记在 P.fpin（任务键）。
+//   选中的建筑一座都做不了这项活动（例如没选精炼厂、要做反应）时按制造设置；一座都没选时整个规划按制造设置。
+// 计算期间（S.inPlan）industry.js 的 facilityFor 先问 facHook；S.cur 是正在算的产品，S.force 是正在试的建筑
+const planStructs = () => P.structs.map((k) => X.IS?.get(k)).filter(Boolean);
+const actOf = (j) => (j.copy ? 'c' : j.inv ? 'i' : j.act);
+const pinKey = (act, uid) => (act === 'i' ? `i${uid}` : act === 'c' ? `y${uid}` : `t${uid}:0`);
+function pinOk(k, act) {
+  if (!k) return null;
+  if (k === 'npc') return act !== 'r' ? k : null;
+  const st = String(k).startsWith('s:') ? X.IS.get(k.slice(2)) : null;
+  return st && X.IS.canDo(st, act) ? k : null;
+}
+function facHook(act, pid, role) {
+  if (!S.inPlan) return null;
+  if (S.force) return S.force;
+  if (!S.sts?.length) return null;
+  if (role === 'comp') { if (X.pfacOf(act, pid)) return null; }   // 组件指定过：industry.js 照 F.pfac
+  else if (S.cur && (act === 'i' || act === 'c' || S.cur.pid === pid)) { const k = pinOk(P.fpin[pinKey(act, S.cur.uid)], act); if (k) return k; }
+  return pickFac(act, pid, role)?.key || null;
+}
+// 选中的建筑里给 (活动, 产品) 挑一座，返回 { key, s, rows: 各候选的 cost / secs }；同一次计算内缓存
+function pickFac(act, pid, role) {
+  const ck = `${act}:${pid}:${role || ''}`;
+  if (S.picks.has(ck)) return S.picks.get(ck);
+  const rows = S.sts.filter((st) => X.IS.canDo(st, act)).map((st, i) => ({ key: 's:' + st.key, s: st, i, ...facScore(act, pid, role, 's:' + st.key) })).filter((x) => x.ok);
+  const near = (a, b) => Math.abs(a - b) <= 1e-6 * Math.max(Math.abs(a), Math.abs(b), 1);
+  const by = (k1, k2) => (a, b) => (!near(a[k1], b[k1]) ? a[k1] - b[k1] : !near(a[k2], b[k2]) ? a[k2] - b[k2] : a.i - b.i);
+  rows.sort(P.facMode === 'time' ? by('secs', 'cost') : by('cost', 'secs'));
+  const res = rows.length ? { key: rows[0].key, s: rows[0].s, rows } : null;
+  S.picks.set(ck, res);
+  return res;
+}
+const N_EVAL = 10;
+function facScore(act, pid, role, key) {
+  const keep = S.force;
+  S.force = key;
+  try {
+    if (act === 'm' || act === 'r') {
+      const top = role !== 'comp';
+      const own = act === 'r' || top ? null : ownedBp(pid);
+      const me = act === 'r' ? 0 : top ? S.cur?.me ?? X.F.me : own?.me ?? X.F.subMe;
+      const te = act === 'r' ? 0 : top ? S.cur?.te ?? X.F.te : own?.te ?? 0;
+      const j = X.job(pid, N_EVAL, me, te, undefined, role);
+      const mats = j.items.reduce((t, m) => t + m.qty * (X.matPrice(m.id) ?? X.D.adjusted.get(m.id) ?? 0), 0);
+      return { ok: true, cost: (mats + j.cost) / N_EVAL, secs: j.secs / N_EVAL, per: 'run' };
+    }
+    if (act === 'i') { const v = X.invention(pid, S.cur?.dec || 0); return v ? { ok: true, cost: v.jobCost, secs: v.secs, per: 'job' } : { ok: false }; }
+    const sj = scienceJob(pid, 'copy', 1);
+    return sj ? { ok: true, cost: sj.cost, secs: sj.secs, per: 'job' } : { ok: false };
+  } finally { S.force = keep; }
+}
+
 // ---------- 规划计算 ----------
 // 供应顺序：库存（资产 / 粘贴）+ 正在造的产出（ESI 工业任务，P.running）→ 自制组件 → 购买。
 // 每个任务记下在哪座建筑造（job().fac），购物清单按用到它的建筑列出「送到」。
 // T2 产品还要发明：按「发明进度」里还差的拷贝数算发明次数（默认按平均，可选按 95% 把握，planAttempts），排到科研产线上，成品等发明完成才开工；
 // 数据核心、解码器列进购物清单（费用已含在发明成本里，不重复计入材料费）。
 function planCompute() {
+  S.inPlan = true; S.picks = new Map(); S.sts = planStructs(); S.cur = null; S.force = null;
+  try { return planComputeImpl(); } finally { S.inPlan = false; S.cur = null; S.force = null; }
+}
+function planComputeImpl() {
   const { BP, job } = X;
   const build = new Set(P.build);
   const stock = new Map(stockMap());
@@ -369,23 +436,24 @@ function planCompute() {
   const buy = new Map();        // 购买材料 -> { need, have, to: Set(建筑) }
   const depth = new Map();      // 自制中间产品的最大层级
   const all = P.items.map((it, i) => {
+    S.cur = it;
     const q = quote(it.pid, { runs: it.runs, me: it.me, te: it.te, invent: it.invent, dec: it.dec || 0, build: P.build });
     if (it.off) return { it, q };
     // 分批（手动分批 P.fix 或自动拆分）由排产时拆：拆成几个任务放到不同产线同时造，时间与安装费按流程数等比例分摊
-    jobs.push({ key: `t${it.uid}:0`, pid: it.pid, runs: q.runs, secs: q.j.secs, cost: q.j.cost, act: q.act, depth: 0, me: q.me, te: q.te, top: i, cap: q.act === 'r' ? formulas(it.pid) : 0, fac: q.j.fac, facId: q.j.facId, mats: q.j.items.map((m) => m.id), per: q.j.items.map((m) => [m.id, m.qty / q.runs]) });
+    jobs.push({ key: `t${it.uid}:0`, pid: it.pid, fpid: it.pid, runs: q.runs, secs: q.j.secs, cost: q.j.cost, act: q.act, depth: 0, me: q.me, te: q.te, top: i, cap: q.act === 'r' ? formulas(it.pid) : 0, fac: q.j.fac, facId: q.j.facId, fk: q.j.fk, pin: Boolean(S.sts.length && pinOk(P.fpin[`t${it.uid}:0`], q.act)), mats: q.j.items.map((m) => m.id), per: q.j.items.map((m) => [m.id, m.qty / q.runs]) });
     // 发明任务
     if (q.inv) {
       const left = Math.max(0, Math.ceil(q.runs / q.inv.runs) - (it.invGot || 0));
       const n = left ? planAttempts(left, q.inv.prob) : 0;
       if (Number.isFinite(n) && n > 0) {
         const per = [...q.inv.dcs.map(([id, c]) => [id, c]), ...(it.dec ? [[it.dec, 1]] : [])];
-        jobs.push({ key: `i${it.uid}`, pid: it.pid, bp: q.inv.t1bp, runs: n, secs: q.inv.secs * n, cost: q.inv.jobCost * n, act: 'i', depth: -1, top: i, fac: q.inv.fac, facId: q.inv.facId, mats: per.map(([id]) => id), per, inv: true });
+        jobs.push({ key: `i${it.uid}`, pid: it.pid, fpid: it.pid, bp: q.inv.t1bp, runs: n, secs: q.inv.secs * n, cost: q.inv.jobCost * n, act: 'i', depth: -1, top: i, fac: q.inv.fac, facId: q.inv.facId, fk: q.inv.fk, pin: Boolean(S.sts.length && pinOk(P.fpin[`i${it.uid}`], 'i')), mats: per.map(([id]) => id), per, inv: true });
         // 每次发明用掉 T1 拷贝的 1 个流程：拷贝 ⌈次数 ÷ 每份最多流程⌉ 份（P.copy 关掉 = 已经有拷贝）
         const t1 = P.copy ? t1Prod(q.inv.t1bp) : null;
         const sj = t1 ? scienceJob(t1, 'copy', n) : null;
         if (sj) {
           const max = Math.max(1, X.BP(t1)[4] || 1);
-          jobs.push({ key: `y${it.uid}`, pid: it.pid, bp: q.inv.t1bp, runs: Math.ceil(n / max), copyRuns: Math.min(max, n), secs: sj.secs, cost: sj.cost, act: 'c', depth: -2, top: i, fac: sj.fac, facId: sj.facId, mats: [], per: [], copy: true });
+          jobs.push({ key: `y${it.uid}`, pid: it.pid, fpid: t1, bp: q.inv.t1bp, runs: Math.ceil(n / max), copyRuns: Math.min(max, n), secs: sj.secs, cost: sj.cost, act: 'c', depth: -2, top: i, fac: sj.fac, facId: sj.facId, fk: sj.fk, pin: Boolean(S.sts.length && pinOk(P.fpin[`y${it.uid}`], 'c')), mats: [], per: [], copy: true });
         }
         const inv = [...q.inv.dcs.map(([id, c]) => [id, c * n]), ...(it.dec ? [[it.dec, n]] : [])];
         for (const [id, c] of inv) { const b = buy.get(id) || { need: 0, to: new Set(), inv: true }; b.need += c; b.to.add(q.inv.fac); buy.set(id, b); }
@@ -393,6 +461,7 @@ function planCompute() {
     }
     return { it, q };
   });
+  S.cur = null;
   const items = all.filter(({ it }) => !it.off);   // 启用的产品
   const walk = (pid, d) => {
     for (const [id] of BP(pid)[3]) if (build.has(id) && BP(id)) { if ((depth.get(id) ?? -1) < d) { depth.set(id, d); walk(id, d + 1); } }
@@ -416,7 +485,7 @@ function planCompute() {
     const own = b[5] === 'r' ? null : ownedBp(id);
     const me = b[5] === 'r' ? 0 : own?.me ?? X.F.subMe, te = b[5] === 'r' ? 0 : own?.te ?? 0;
     const j = job(id, runs, me, te, undefined, 'comp');
-    jobs.push({ key: `c${id}`, pid: id, runs, secs: j.secs, cost: j.cost, act: b[5], depth: d, me, te, own: Boolean(own), cap: b[5] === 'r' ? formulas(id) : 0, extra: Math.floor(runs * b[1] - want), fac: j.fac, facId: j.facId, mats: j.items.map((m) => m.id), per: j.items.map((m) => [m.id, m.qty / runs]) });
+    jobs.push({ key: `c${id}`, pid: id, fpid: id, runs, secs: j.secs, cost: j.cost, act: b[5], depth: d, me, te, own: Boolean(own), cap: b[5] === 'r' ? formulas(id) : 0, extra: Math.floor(runs * b[1] - want), fac: j.fac, facId: j.facId, fk: j.fk, pin: Boolean(X.pfacOf(b[5], id)), mats: j.items.map((m) => m.id), per: j.items.map((m) => [m.id, m.qty / runs]) });
     for (const m of j.items) addNeed(m.id, m.qty, j.fac);
   }
   let matCost = 0;
@@ -435,6 +504,9 @@ function planCompute() {
   const bpCost = items.reduce((t, { q }) => t + q.bpCost, 0);
   const revenue = items.reduce((t, { q }) => t + q.revenue, 0);
   const total = matCost + install + invCost + bpCost;
+  // 选了建筑时，每个任务「自动」会挑哪座（指定了的也算出来，下拉里显示）
+  if (S.sts.length) for (const j of jobs) { S.cur = P.items[j.top] || null; j.auto = pickFac(actOf(j), j.fpid, j.depth > 0 ? 'comp' : undefined); }
+  S.cur = null;
   const sch = schedule(jobs);
   jobStatus(sch.bars, new Set(jobs.filter((j) => j.depth > 0).map((j) => j.pid)));
   return { items: all, on: items, off: all.length - items.length, jobs, shop, fromStock, matCost, install, invCost, bpCost, revenue, total, profit: revenue - total, schedule: sch };
@@ -752,26 +824,45 @@ function drawPlan(body, tabs) {
   const STATUS = { ready: ['可开工', 'up'], part: ['可先开', 'warn'], lack: ['缺料', 'down'], wait: ['等组件', ''], invent: ['等发明', ''], copy: ['等拷贝', ''] };
   const tipOf = (j) => ({ ready: j.copy ? '拷贝不用材料' : '材料齐了（库存 / 在造已抵扣）', part: `库存够先开 ${j.can} 个流程，还缺：${(j.short || []).map((id) => X.tName(id)).join('、')}`,
     lack: `还缺：${(j.short || []).map((id) => X.tName(id)).join('、')}`, wait: '要用的组件还没造好', invent: '拷贝还没发明出来', copy: 'T1 蓝图拷贝还没拷好' }[j.status] || '');
-  const facs = new Set(r.schedule.bars.map((j) => j.fac).filter(Boolean));
-  const jobRows = r.schedule.bars.slice().sort((a, b) => a.start - b.start || b.depth - a.depth).map((j) => {
+  // 建筑编号：用到两座以上时，启动清单、时间轴、「送到」都标同一个编号（先按选的先后，再按开工顺序）
+  const facNo = facNumbers(r);
+  const tagOf = (j) => (facNo.size > 1 ? facTag(facNo.get(facIdent(j))) : '');
+  const facSelOn = S.sts.length > 0;
+  const showFac = facSelOn || facNo.size > 1;
+  const byFac = P.jobView === 'fac' && facNo.size > 1;
+  const ordered = r.schedule.bars.slice().sort((a, b) => (byFac ? facNo.get(facIdent(a)) - facNo.get(facIdent(b)) : 0) || a.start - b.start || b.depth - a.depth);
+  S.jobOrder = ordered;
+  const jobCols = 9 + (showFac ? 1 : 0);
+  let lastFac = null;
+  const jobRows = ordered.map((j) => {
+    let head = '';
+    if (byFac && facIdent(j) !== lastFac) {
+      lastFac = facIdent(j);
+      const same = ordered.filter((x) => facIdent(x) === lastFac);
+      const st = j.fk?.startsWith('s:') ? X.IS.get(j.fk.slice(2)) : null;
+      head = `<tr class="ind-fac-group"><td colspan="${jobCols}">${tagOf(j)}<b${own(j.fk)}>${esc(j.fac || '')}</b><span>${st?.system ? X.sysLabel(st.system) + ' · ' : ''}${num(same.length)} 个任务 · 安装费 ${isk(same.reduce((t, x) => t + x.cost, 0))}</span></td></tr>`;
+    }
     let [st, cls] = STATUS[j.status] || ['', ''];
     if (j.status === 'part') st = `可先开 ${num(j.can)}`;
-    return `<tr>
+    return `${head}<tr>
       <td><div class="pi-prod">${j.inv || j.copy ? `<img src="${X.BP_ICON ? X.BP_ICON(j.bp, 32, true) : X.ICON(j.pid)}" alt="" width="20" height="20" loading="lazy">` : icon(j.pid, 20)}<span>${esc(j.inv || j.copy ? X.tName(j.bp) : X.tName(j.pid))}</span></div></td>
       <td>${j.copy ? `拷贝<small class="hc-sub">${esc(X.tName(j.pid))} 发明用 · 每份 ${num(j.copyRuns)} 流程${j.batch ? ` · 第 ${j.batch} / ${j.batches} 批` : ''}</small>` : j.inv ? `发明<small class="hc-sub">${esc(X.tName(j.pid))}${j.batch ? ` · 第 ${j.batch} / ${j.batches} 批` : ''}</small>` : `${j.act === 'r' ? '反应' : '制造'}${j.depth ? `<small class="hc-sub">组件 · 第 ${j.depth} 层${j.batch ? ` · 第 ${j.batch} / ${j.batches} 批` : ''}${j.extra > 0 ? ` · 多出 ${num(j.extra)} 个` : ''}</small>` : j.batch ? `<small class="hc-sub">第 ${j.batch} / ${j.batches} 批</small>` : ''}`}</td>
       <td class="num">${num(j.runs)}${j.inv ? ' 次' : j.copy ? ' 份' : ''}</td>
       <td class="num pi-hide-sm ind-fix">${j.batch > 1 ? '' : `${fixInput(j.key, j, j.all ?? j.runs)}<small class="hc-sub">${P.fix[j.key] ? (P.auto ? `<button type="button" class="link-btn" data-plan-unfix="${esc(j.key)}" title="清掉手动分批，按自动拆分">恢复自动</button>` : `<button type="button" class="link-btn" data-plan-unfix="${esc(j.key)}" title="清掉手动分批，这个任务不拆">改回不拆</button>`) : P.auto ? (j.cap ? `自动 · 有 ${num(j.cap)} 张配方` : '自动') : '不拆'}</small>`}</td><td class="num pi-hide-sm">${j.act === 'r' || j.inv || j.copy ? '—' : `${j.me} / ${j.te}${j.own ? '<small class="hc-sub">我的蓝图</small>' : ''}`}</td>
       <td class="num">${X.fmtTime(j.secs)}</td><td class="num pi-hide-sm">${isk(j.cost)}</td>
-      ${facs.size > 1 ? `<td class="pi-hide-sm">${esc(j.fac || '')}</td>` : ''}
+      ${showFac ? (facSelOn ? `<td class="ind-fac-cell">${jobFacSel(j, tagOf(j))}</td>` : `<td class="pi-hide-sm ind-fac-cell">${tagOf(j)}<span${own(j.fk)}>${esc(j.fac || '')}</span></td>`) : ''}
       <td class="pi-hide-sm ind-assign">${assignSel(j, r.schedule.lanes)}<small class="hc-sub${j.lost ? ' warn' : ''}">${j.lost ? '指定的产线已不可用，已自动安排 · ' : ''}${esc(j.laneLabel)} · ${j.start ? X.fmtTime(j.start) + ' 后' : '立即'}</small></td>
       <td class="${cls}" title="${esc(tipOf(j))}">${st}</td></tr>`;
   }).join('');
   const isPi = (id) => [42, 43].includes(X.D.data.groups[X.T(id)[2]]?.[1]);   // 行星资源 / 行星产品
   const piShop = r.shop.filter((s) => s.toBuy && isPi(s.id));
   const shopFacs = new Set(r.shop.flatMap((s) => s.to).filter(Boolean));
+  const nameNo = new Map(), nameFk = new Map();
+  for (const j of r.jobs) if (j.fac && !nameFk.has(j.fac)) { nameFk.set(j.fac, j.fk); if (facNo.size > 1) nameNo.set(j.fac, facNo.get(facIdent(j))); }
+  const toHtml = (to) => to.map((n) => `<span class="ind-shop-fac">${nameNo.has(n) ? facTag(nameNo.get(n)) : ''}<span${own(nameFk.get(n))}>${esc(n)}</span></span>`).join('');
   const deduct = P.stock !== 'none' || (P.running && S.running?.size);
   const shopRows = r.shop.map((s) => `<tr class="${s.toBuy ? '' : 'is-done'}"><td><div class="pi-prod">${icon(s.id, 20)}<span>${esc(X.tName(s.id))}${s.inv ? '<small title="发明用，费用已算在发明成本里">发明</small>' : ''}${isPi(s.id) ? `<button type="button" class="ind-pi-link" data-plan-pi="${s.id}" title="在行星工业规划里算怎么自己产">行星工业</button>` : ''}</span></div></td>
-      <td class="num">${num(s.need)}</td>${deduct ? `<td class="num">${s.have ? num(s.have) : '—'}</td>` : ''}<td class="num"><b>${num(s.toBuy)}</b></td><td class="num">${isk(s.toBuy * s.unit)}</td>${shopFacs.size > 1 ? `<td class="pi-hide-sm ind-shop-to">${esc(s.to.join('、'))}</td>` : ''}</tr>`).join('');
+      <td class="num">${num(s.need)}</td>${deduct ? `<td class="num">${s.have ? num(s.have) : '—'}</td>` : ''}<td class="num"><b>${num(s.toBuy)}</b></td><td class="num">${isk(s.toBuy * s.unit)}</td>${shopFacs.size > 1 ? `<td class="pi-hide-sm ind-shop-to">${toHtml(s.to)}</td>` : ''}</tr>`).join('');
   // 合计：和计算器、市场中心一样的指标卡片，数字后面的单位小一号
   const unit = (text, u = 'ISK') => (text === '—' ? text : `${text}<span class="unit">${u}</span>`);
   const span = X.fmtTime(r.schedule.span).replace(/(\d+) (天|小时|分钟|分)/g, '$1<span class="unit">$2</span> ').trim();
@@ -796,19 +887,67 @@ function drawPlan(body, tabs) {
       <div class="pi-table-wrap"><table class="pi-table ind-plan-items"><thead><tr><th title="停用的产品照样显示成本和利润，但不计入购物清单、产线和合计">启用</th><th>产品</th><th class="num">流程</th><th class="num pi-hide-sm" title="拆成几个任务放到不同产线同时造。空着 = 自动（灰色数字是自动拆出的批数）；填了就照填的拆，清空恢复自动">分批</th><th class="num pi-hide-sm">ME / TE</th><th class="num">产出</th><th class="num pi-hide-sm">成本</th><th class="num pi-hide-sm">卖出</th><th class="num">利润</th><th></th></tr></thead><tbody>${itemRows}</tbody></table></div>
       ${buildChips ? `<div class="ind-plan-build"><span class="text-muted">组件（点击切换自制 / 购买）：</span><div>${buildChips}</div></div>` : ''}
     </div>
+    ${facsHtml(r, facNo)}
     ${inventHtml(r)}
     ${bpHtml(r)}
     ${stockSourceHtml()}
     <div class="pi-card"><div class="pi-card-head"><h3>产线时间轴</h3>${lanesHtml()}${unpinHtml(r.schedule)}</div>
       ${charsHtml()}
-      ${ganttHtml(r.schedule)}</div>
-    <div class="pi-card"><div class="pi-card-head"><h3>产线启动清单</h3><span class="text-muted">按开工顺序</span><span class="toolbar-spacer"></span><button type="button" class="btn btn-ghost btn-sm" data-plan-copy="jobs">复制清单</button></div>
-      <div class="pi-table-wrap"><table class="pi-table ind-jobs"><thead><tr><th>产品</th><th>类型</th><th class="num">流程</th><th class="num pi-hide-sm" title="这个任务拆成几个同时造。空着 = 自动（灰色数字是自动拆出的批数）；填了就照填的拆，清空恢复自动">分批</th><th class="num pi-hide-sm">ME / TE</th><th class="num">时间</th><th class="num pi-hide-sm">安装费</th>${facs.size > 1 ? '<th class="pi-hide-sm">地点</th>' : ''}<th class="num pi-hide-sm">安排</th><th>状态</th></tr></thead><tbody>${jobRows}</tbody></table></div></div>
+      ${ganttHtml(r.schedule, facNo)}</div>
+    <div class="pi-card"><div class="pi-card-head"><h3>产线启动清单</h3>${facNo.size > 1 ? `<div class="segmented">${[['time', '按开工顺序'], ['fac', '按建筑']].map(([k, l]) => `<button type="button" data-plan-jobview="${k}" class="${(byFac ? 'fac' : 'time') === k ? 'active' : ''}">${l}</button>`).join('')}</div>` : '<span class="text-muted">按开工顺序</span>'}<span class="toolbar-spacer"></span><button type="button" class="btn btn-ghost btn-sm" data-plan-copy="jobs">复制清单</button></div>
+      <div class="pi-table-wrap"><table class="pi-table ind-jobs"><thead><tr><th>产品</th><th>类型</th><th class="num">流程</th><th class="num pi-hide-sm" title="这个任务拆成几个同时造。空着 = 自动（灰色数字是自动拆出的批数）；填了就照填的拆，清空恢复自动">分批</th><th class="num pi-hide-sm">ME / TE</th><th class="num">时间</th><th class="num pi-hide-sm">安装费</th>${showFac ? `<th${facSelOn ? '' : ' class="pi-hide-sm"'}>地点</th>` : ''}<th class="num pi-hide-sm">安排</th><th>状态</th></tr></thead><tbody>${jobRows}</tbody></table></div></div>
     <div class="pi-card"><div class="pi-card-head"><h3>购物清单</h3><span class="text-muted">${r.shop.filter((s) => s.toBuy).length} 种要买${piShop.length ? ` · 其中行星工业产品 ${piShop.length} 种共 ${isk(piShop.reduce((t, x) => t + x.toBuy * x.unit, 0))}` : ''}</span><span class="toolbar-spacer"></span><button type="button" class="btn btn-ghost btn-sm" data-plan-copy="shop" title="可粘贴到游戏多重购买">复制清单</button><button type="button" class="btn btn-ghost btn-sm" data-plan-cart title="要买的材料加入购物车">加入购物车</button></div>
       <div class="pi-table-wrap"><table class="pi-table"><thead><tr><th>材料</th><th class="num">需要</th>${deduct ? '<th class="num">库存抵扣</th>' : ''}<th class="num">要买</th><th class="num">费用</th>${shopFacs.size > 1 ? '<th class="pi-hide-sm">送到</th>' : ''}</tr></thead><tbody>${shopRows}</tbody></table></div>
       ${r.fromStock.size ? `<p class="pi-note">组件用库存${P.running && S.running?.size ? ' / 在造产出' : ''}抵掉：${[...r.fromStock].map(([id, q]) => `${esc(X.tName(id))} ×${num(q)}`).join('、')}</p>` : ''}</div>`;
   S.body = body;
   bindGantt(body);
+}
+
+// 建筑：一个任务在哪（我的建筑 / NPC 用 key，按制造设置的通用设施用名称）、编号、编号小方块
+const facIdent = (j) => j.fk || 'n:' + (j.fac || '');
+const facTag = (n) => (n ? `<b class="ind-fac-no" translate="no">${n}</b>` : '');
+const own = (fk) => (fk?.startsWith('s:') ? ' translate="no"' : '');   // 我的建筑是玩家起的名字，英文界面不翻
+function facNumbers(r) {
+  const no = new Map();
+  const used = new Set(r.jobs.map(facIdent));
+  for (const st of S.sts || []) if (used.has('s:' + st.key)) no.set('s:' + st.key, no.size + 1);
+  for (const j of r.schedule.bars.slice().sort((a, b) => a.start - b.start).concat(r.jobs)) { const k = facIdent(j); if (!no.has(k)) no.set(k, no.size + 1); }
+  return no;
+}
+// 「建筑」卡片：我的建筑逐个点选（选中的按先后编号），每座写出星系、能做什么、这份规划里排了几个任务；选了以后可切换省钱 / 省时优先
+function facsHtml(r, facNo) {
+  const { esc, formatNumber: num } = X.ctx;
+  const all = X.IS?.structs() || [];
+  const sel = new Set((S.sts || []).map((st) => st.key));
+  const count = new Map();   // 按启动清单的行数（分批的每批算一个任务）
+  for (const j of r.schedule.bars) count.set(j.fk, (count.get(j.fk) || 0) + 1);
+  const ACT = [['m', '制造'], ['r', '反应'], ['i', '科研']];
+  const chips = all.map((st) => {
+    const on = sel.has(st.key), k = 's:' + st.key, n = count.get(k) || 0;
+    const acts = ACT.filter(([a]) => X.IS.canDo(st, a)).map(([, l]) => l).join(' / ');
+    return `<button type="button" class="ind-fac-chip${on ? ' on' : ''}" data-plan-struct="${esc(st.key)}" aria-pressed="${on}">${on && facNo.size > 1 ? facTag(facNo.get(k)) : ''}<span><b translate="no">${esc(X.IS.shortName(st))}</b><small>${st.system ? X.sysLabel(st.system) + ' · ' : ''}${acts}${on ? ` · ${n ? num(n) + ' 个任务' : '没用上'}` : ''}</small></span></button>`;
+  }).join('');
+  const mode = sel.size ? `<div class="segmented" title="每个任务从选中的建筑里挑：省钱优先比材料 + 安装费，省时优先比制造时间">${[['cost', '省钱优先'], ['time', '省时优先']].map(([k, l]) => `<button type="button" data-plan-facmode="${k}" class="${P.facMode === k ? 'active' : ''}">${l}</button>`).join('')}</div>` : '';
+  return `<div class="pi-card ind-plan-facs"><div class="pi-card-head"><h3>建筑</h3><span class="text-muted">${sel.size ? `已选 ${sel.size} 座` : '未选，按制造设置'}</span><span class="toolbar-spacer"></span>${mode}<button type="button" class="btn btn-ghost btn-sm" data-ind-structs>管理建筑</button></div>
+    ${all.length ? `<div class="ind-fac-chips">${chips}</div>` : '<p class="text-muted">还没有添加我的建筑</p>'}</div>`;
+}
+// 启动清单「地点」：选了建筑时是下拉（自动 = 挑出来的那座；可指定选中的任一座或 NPC 空间站），下面写编号和星系；
+// 悬停看各候选建筑的花费和时间
+function jobFacSel(j, tag) {
+  const { esc, formatISK: isk } = X.ctx;
+  const act = actOf(j), comp = j.depth > 0;
+  const cur = comp ? X.pfacOf(act, j.pid) || '' : pinOk(P.fpin[j.key], act) || '';
+  const name = (k) => (k === 'npc' ? 'NPC 空间站' : k === 'auto' ? '所有建筑里挑加成最好的' : X.IS.shortName(X.IS.get(k.slice(2))));
+  const opts = [['', `自动 · ${j.auto ? X.IS.shortName(j.auto.s) : '按制造设置'}`], ...S.sts.filter((st) => X.IS.canDo(st, act)).map((st) => ['s:' + st.key, X.IS.shortName(st)])];
+  if (cur && !opts.some(([v]) => v === cur)) opts.push([cur, name(cur)]);
+  if (act !== 'r' && !opts.some(([v]) => v === 'npc')) opts.push(['npc', 'NPC 空间站']);
+  const st = j.fk?.startsWith('s:') ? X.IS.get(j.fk.slice(2)) : null;
+  const sub = `${tag}${st?.system ? X.sysLabel(st.system) : `<span${own(j.fk)}>${esc(j.fac || '')}</span>`}`;
+  if (opts.length < 2) return `<span class="ind-fac-name"${own(j.fk)}>${esc(j.fac || '')}</span><small class="hc-sub">${sub}</small>`;
+  const colon = window.I18N?.lang === 'en' ? ': ' : '：';
+  const tip = (j.auto?.rows || []).map((x) => `${X.IS.shortName(x.s)}${colon}${tr(`${x.per === 'run' ? '每流程约' : '每次约'} ${isk(x.cost)} · ${X.fmtTime(x.secs)}`)}`).join('\n');
+  return `<select class="pi-input ind-assign-sel" data-plan-fac="${esc(comp ? 'c' + j.pid : j.key)}" title="${esc(comp ? '这个组件在哪造（按组件记住，计算器里也照这里）' : '这个任务在哪座建筑做')}" aria-label="地点">${opts.map(([v, l]) => `<option value="${esc(v)}"${v === cur ? ' selected' : ''}${own(v)}>${esc(l)}</option>`).join('')}</select>
+    <small class="hc-sub"${tip ? ` title="${esc(tip)}"` : ''}>${sub}</small>`;
 }
 
 // 分批输入框（成品表、启动清单共用）：填了 = 手动分批（P.fix）；空着 = 自动，灰色数字是排产自动拆出的批数。
@@ -1018,7 +1157,7 @@ function bpHtml(r) {
 }
 
 // 时间轴：用到的每类产线全部列出来（空的线也能拖进去）；任务条可以拖动（见 bindGantt）
-function ganttHtml(sch) {
+function ganttHtml(sch, facNo = new Map()) {
   const { esc } = X.ctx;
   if (!sch.span) return '<p class="text-muted">没有任务</p>';
   const kinds = ['i', 'r', 'm'].filter((k) => sch.bars.some((b) => b.kind === k) || sch.busy.some((b) => b.kind === k));
@@ -1029,7 +1168,7 @@ function ganttHtml(sch) {
     // 每段先各自翻译再拼（整句交给自动翻译会被「{0} 小时{1}」这类宽泛句式误配）
     const tip = [`${b.copy ? '拷贝 ' + X.tName(b.bp) + ' ' : b.inv ? '发明 ' : ''}${X.tName(b.pid)} ×${b.runs}${b.inv ? ' 次' : b.copy ? ' 份' : ''}`, X.fmtTime(b.secs), b.fac,
       pin ? '拖动可换产线、调整先后，双击恢复自动' : '拖动可换产线、调整先后'].filter(Boolean).map((x) => esc(tr(x))).join(' · ');
-    return `<i class="ind-gantt-bar ${b.copy ? 'cp' : b.inv ? 'inv' : 'd' + Math.min(b.depth, 3)}${pin ? ' is-pin' : ''}" data-bk="${esc(k)}" style="left:${(b.start / sch.span) * 100}%;width:${Math.max(0.6, (b.secs / sch.span) * 100)}%" title="${tip}">${b.copy ? '拷贝 · ' : b.inv ? '发明 · ' : ''}${esc(X.tName(b.pid))}</i>`;
+    return `<i class="ind-gantt-bar ${b.copy ? 'cp' : b.inv ? 'inv' : 'd' + Math.min(b.depth, 3)}${pin ? ' is-pin' : ''}" data-bk="${esc(k)}" style="left:${(b.start / sch.span) * 100}%;width:${Math.max(0.6, (b.secs / sch.span) * 100)}%" title="${tip}">${facNo.size > 1 ? facTag(facNo.get(facIdent(b))) : ''}${b.copy ? '拷贝 · ' : b.inv ? '发明 · ' : ''}${esc(X.tName(b.pid))}</i>`;
   };
   const rows = kinds.flatMap((kind) => sch.lanes[kind].map((l, i) => {
     const busy = sch.busy.find((b) => b.kind === kind && b.lane === i)?.end || 0;
@@ -1212,8 +1351,20 @@ export function onPlanEvent(e) {
     const on = t.closest('[data-plan-on]');
     if (on) { const it = P.items[Number(on.dataset.planOn)]; if (on.checked) delete it.off; else it.off = true; savePlan(); return 'plan'; }
     const del = t.closest('[data-plan-del]');
-    if (del) { const [it] = P.items.splice(Number(del.dataset.planDel), 1); if (it) delete P.fix[`t${it.uid}:0`]; savePlan(); return 'plan'; }
-    if (t.closest('[data-plan-clear]')) { if (confirm('清空制造规划？')) { P.items = []; P.fix = {}; savePlan(); return 'plan'; } return 'none'; }
+    if (del) { const [it] = P.items.splice(Number(del.dataset.planDel), 1); if (it) { delete P.fix[`t${it.uid}:0`]; for (const a of ['m', 'i', 'c']) delete P.fpin[pinKey(a, it.uid)]; } savePlan(); return 'plan'; }
+    if (t.closest('[data-plan-clear]')) { if (confirm('清空制造规划？')) { P.items = []; P.fix = {}; P.fpin = {}; savePlan(); return 'plan'; } return 'none'; }
+    const sb = t.closest('[data-plan-struct]');
+    if (sb) {
+      const k = sb.dataset.planStruct;
+      P.structs = P.structs.filter((x) => X.IS.get(x));   // 删掉的建筑顺手清掉
+      P.structs = P.structs.includes(k) ? P.structs.filter((x) => x !== k) : [...P.structs, k];
+      savePlan();
+      return 'plan';
+    }
+    const fm = t.closest('[data-plan-facmode]');
+    if (fm) { P.facMode = fm.dataset.planFacmode === 'time' ? 'time' : 'cost'; savePlan(); return 'plan'; }
+    const jv = t.closest('[data-plan-jobview]');
+    if (jv) { P.jobView = jv.dataset.planJobview === 'fac' ? 'fac' : 'time'; savePlan(); return 'plan'; }
     const unfix = t.closest('[data-plan-unfix]');
     if (unfix) { delete P.fix[unfix.dataset.planUnfix]; savePlan(); return 'plan'; }
     const open = t.closest('[data-plan-open]');
@@ -1248,7 +1399,7 @@ export function onPlanEvent(e) {
       const text = kind === 'bps' ? (S.lastBps || []).map((x) => `${bpName(x.e.bpId)}\t${x.s.text.split(' · ').map(tr).join(' · ')}`).join('\n')
         : kind === 'shop'
         ? S.lastPlan.shop.filter((s) => s.toBuy).map((s) => `${X.tName(s.id)}\t${s.toBuy}`).join('\n')
-        : S.lastPlan.schedule.bars.slice().sort((a, b) => a.start - b.start).map((j) => `${j.inv || j.copy ? X.tName(j.bp) : X.tName(j.pid)}\t${j.runs} ${j.inv ? '次' : j.copy ? `份 × ${j.copyRuns} 流程` : '流程'}\t${j.copy ? '拷贝' : j.inv ? '发明' : j.act === 'r' ? '反应' : '制造'}\t${X.fmtTime(j.secs)}\t${j.laneLabel}\t${j.fac || ''}`).join('\n');
+        : (S.jobOrder || S.lastPlan.schedule.bars.slice().sort((a, b) => a.start - b.start)).map((j) => `${j.inv || j.copy ? X.tName(j.bp) : X.tName(j.pid)}\t${j.runs} ${j.inv ? '次' : j.copy ? `份 × ${j.copyRuns} 流程` : '流程'}\t${j.copy ? '拷贝' : j.inv ? '发明' : j.act === 'r' ? '反应' : '制造'}\t${X.fmtTime(j.secs)}\t${j.laneLabel}\t${j.fac || ''}`).join('\n');
       navigator.clipboard.writeText(text).then(() => X.ctx.showToast('已复制', 'success')).catch(() => X.ctx.showToast('浏览器阻止了复制', 'error'));
       return 'none';
     }
@@ -1272,6 +1423,18 @@ export function onPlanEvent(e) {
     if (n) { P[n.dataset.planNum] = Math.min(100, Math.max(1, Math.round(Number(t.value) || 1))); savePlan(); return 'plan'; }
     if (t.matches('[data-plan-paste]')) { P.paste = t.value; savePlan(); return 'plan'; }
     if (t.matches('[data-plan-loc]')) { P.stockLoc = t.value; savePlan(); return 'plan'; }
+    if (t.matches('[data-plan-fac]')) {
+      const k = t.dataset.planFac;
+      if (k.startsWith('c')) {   // 组件：和计算器共用 F.pfac
+        const id = Number(k.slice(1));
+        if (t.value) X.F.pfac[id] = t.value; else delete X.F.pfac[id];
+        X.saveF();
+      } else {
+        if (t.value) P.fpin[k] = t.value; else delete P.fpin[k];
+        savePlan();
+      }
+      return 'plan';
+    }
     if (t.matches('[data-plan-assign]')) {
       const k = t.dataset.planAssign;
       if (t.value) P.assign[k] = t.value;

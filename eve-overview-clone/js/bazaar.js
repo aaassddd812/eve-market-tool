@@ -5,13 +5,13 @@
 // 帖子详情：楼层正文（白名单清洗后显示，默认显示中文机器翻译 /api/kb/bazaar/translate?id=，可切回原文）、技能展示链接、
 // 发帖角色的 ESI 公开信息（出生日期、军团、安全等级）与估价（卖家报价 + 按吉他价拆成大型技能注入器的价值）。
 // 排序：最新回复 / 最新发布的首屏是后台索引里近 3 个月的全部帖子（合并论坛第 1 页实时数据），加载更多再读更早的论坛页；技能点 / 价格 / 每技能点价格读后端索引（后台慢速读取近期帖子 1 楼解析出的数据）。
-// 卖家贴了 qsna.eu 技能展示时，详情里分析角色定位、可开舰船、开某艘船还要多久（bazaar-skills.js）。
+// 卖家贴了 qsna.eu 技能展示时，详情里分析角色定位、可开舰船、开某艘船还要多久（bazaar-skills.js），侧栏列出角色对 NPC 势力 / 军团 / 代理人的声望（qsna.eu 的 ESI 声望）。
 // 列表标题：中文模式下附带后端批量机器翻译的标题（title_zh），原文作副标题。
 // 晨曦服改用网易藏宝阁的在售角色（bazaar-cbg.js），曙光服是玩家用 ESI 绑定的角色自行挂售（bazaar-sale.js）。
 // 地址栏：#bazaar · #bazaar/t/<帖子ID>（晨曦：#bazaar/c/<藏宝阁订单号>；曙光：#bazaar/s/<角色ID>、#bazaar/sell）
 import { IS_TQ, SERVER } from './server.js?v=s4';
 import { skPage } from './skeleton.js?v=v18';
-import * as BS from './bazaar-skills.js?v=14';
+import * as BS from './bazaar-skills.js?v=15';
 
 let ctx;   // esc, formatNumber, formatISK, showToast, fetchESI, store, getLivePrices(ids) -> Map(id -> { sell, buy }), fitData() -> { data, FE }, closeDrawer
 const $ = (id) => document.getElementById(id);
@@ -58,13 +58,13 @@ function load() {
 }
 function save() { ctx.store.set(STORE_KEY, JSON.stringify({ lang: S.lang, order: S.order, dir: S.dir, kind: S.kind, spMin: S.spMin, spMax: S.spMax, hideClosed: S.hideClosed, need: S.need })); }
 
-export function initBazaar(context) { ctx = context; load(); }
+export function initBazaar(context) { ctx = context; load(); BS.setHelpers({ esc: ctx.esc, formatNumber: ctx.formatNumber }); }
 const IS_CBG = SERVER.id === 'serenity';
 let CBG = null;
-const cbgModule = () => (CBG ||= import('./bazaar-cbg.js?v=16').then((m) => { m.initCbg(ctx); return m; }));
+const cbgModule = () => (CBG ||= import('./bazaar-cbg.js?v=17').then((m) => { m.initCbg(ctx); return m; }));
 const IS_SALE = SERVER.id === 'infinity';
 let SALE = null;
-const saleModule = () => (SALE ||= import('./bazaar-sale.js?v=9').then((m) => { m.initSale(ctx); return m; }));
+const saleModule = () => (SALE ||= import('./bazaar-sale.js?v=10').then((m) => { m.initSale(ctx); return m; }));
 
 async function api(path) {
   const res = await fetch('/api/kb/bazaar' + path);
@@ -327,8 +327,23 @@ function renderAna() {
   const multi = S.ana.chars.length > 1;
   const picker = multi ? `<div class="segmented bz-chars" role="group" aria-label="选择角色">${S.ana.chars.map((y, i) =>
     `<button type="button" data-bz-char="${i}" class="${i === S.ana.cur ? 'active' : ''}"><span translate="no">${esc(y.r?.name || '角色 ' + (i + 1))}</span>${y.c ? ' · ' + (y.c.total / 1e6).toFixed(1) + 'M' : ''}</button>`).join('')}</div>` : '';
+  renderStand();
   if (!x.c) { box.innerHTML = `<div class="pi-card bz-ana"><div class="bz-ana-head"><h3>技能分析</h3>${picker}</div><p class="text-muted">${esc(x.err || '没有技能数据')}</p></div>`; return; }
   box.innerHTML = BS.analysisHtml(x.c, x.r, multi ? null : S.topic.posts[0]?.user?.replace(/_/g, ' '), S.ana.tab, picker);
+}
+// 侧栏「声望」：技能分析里选中的角色（qsna.eu 的 ESI 声望）；没有就不显示
+let NPC = null;   // ctx.npcNames() 的结果（名称表只读一次）
+function renderStand() {
+  const box = $('bazaarStand');
+  const x = curChar();
+  if (!box) return;
+  const list = x?.r?.standings;
+  box.hidden = !list?.length;
+  if (!list?.length) return;
+  const head = `<h4>声望${S.ana.chars.length > 1 ? ` · <span translate="no">${esc(x.r.name || '')}</span>` : ''}</h4>`;
+  const draw = () => { box.innerHTML = head + BS.standingsHtml(list.map(([id, kind, v]) => ({ id, kind, v, name: NPC?.name(id) })), NPC?.factions); };
+  draw();
+  if (!NPC) ctx.npcNames?.().then((N) => { NPC = N; if ($('bazaarStand') === box && curChar() === x) draw(); }).catch(() => {});
 }
 function refreshValue(t) {
   valueHtml(t).then((html) => { const v = $('bazaarValue'); if (v && S.topic === t) v.innerHTML = '<h4>估价</h4>' + html; });
@@ -501,8 +516,10 @@ async function whoCard(user, t) {
   if (!box || !user) return;
   const name = user.replace(/_/g, ' ');
   box.innerHTML = `<div class="pi-card bz-who-card"><h4>发帖角色</h4><p class="text-muted">正在查询 <span translate="no">${esc(name)}</span>…</p></div>
-    <div class="pi-card bz-who-card" id="bazaarValue"><h4>估价</h4><p class="text-muted">计算中…</p></div>`;
+    <div class="pi-card bz-who-card" id="bazaarValue"><h4>估价</h4><p class="text-muted">计算中…</p></div>
+    <div class="pi-card bz-who-card" id="bazaarStand" hidden></div>`;
   refreshValue(t);
+  renderStand();
   const c = await lookup(name);
   if (!$('bazaarWho') || $('bazaarWho') !== box) return;
   const card = box.firstElementChild;

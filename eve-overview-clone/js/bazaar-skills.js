@@ -8,6 +8,7 @@
 // 可用装备：市场上需要技能的装备、无人机、舰载机、子系统、弹药、植入体，按物品组列出能用的（可显示还不能用的及所需时间）。
 // 全部技能：按游戏技能分组列出每个技能的等级与技能点（同个人中心 · 技能），可搜索、按已学 / 未满级 / 未学筛选。
 // 列表筛选：「能开某船 / 能用某装备 / 能开某船级任意一艘 / 某技能几级」，以及排除某技能达到某级的角色（不想多花钱买用不上的技能），按角色技能等级判断（needHtml / meets / bindNeed）。
+// 声望（standingsHtml）：角色对 NPC 势力 / 军团 / 代理人的声望，晨曦来自藏宝阁，宁静来自 qsna.eu。
 
 import { loadSkillData } from './skills-page.js?v=v36';
 
@@ -605,4 +606,22 @@ export function bindNeed(root, opts) {
     if (t.closest('[data-bz-need-add]').dataset.bzNeedAdd === 'not') add({ k: 'skill', id: sk.id, lv, not: true, n: `排除 ${sk.name} ${ROMAN[lv]} 及以上` });
     else add({ k: 'skill', id: sk.id, lv, n: sk.name + ' ' + ROMAN[lv] });
   });
+}
+
+// ---------- 声望 ----------
+// 角色对 NPC 的声望（晨曦：藏宝阁角色快照里对全部 NPC 势力的声望；宁静：qsna.eu 的 ESI 声望，含 NPC 军团与代理人）。
+// list = [{ id, kind: 'faction' | 'npc_corp' | 'agent', v, name }]；给了 factions（势力ID -> 名称）时，没列出的势力按 0 补上（游戏里没有声望就是中立）。
+// 颜色同游戏：≥ 5 深蓝、> 0 浅蓝、< 0 橙、≤ -5 红；条从中间往右（正）/ 往左（负）画，满格 ±10。
+const STAND_KINDS = [['faction', '势力'], ['npc_corp', 'NPC 军团'], ['agent', '代理人']];
+const standCls = (v) => (v >= 5 ? 'st-excellent' : v > 0 ? 'st-good' : v <= -5 ? 'st-terrible' : v < 0 ? 'st-bad' : '');
+export function standingsHtml(list, factions) {
+  const rows = (list || []).filter((x) => x && x.id);
+  if (factions) for (const [id, name] of factions) if (!rows.some((x) => x.kind === 'faction' && x.id === id)) rows.push({ id, kind: 'faction', v: 0, name });
+  const groups = STAND_KINDS.map(([k, label]) => [label, rows.filter((x) => x.kind === k).sort((a, b) => b.v - a.v)]).filter(([, l]) => l.length);
+  if (!groups.length) return '<p class="text-muted">没有声望数据</p>';
+  const row = (x) => {
+    const v = Math.max(-10, Math.min(10, Number(x.v) || 0)), w = Math.abs(v) * 5;
+    return `<div class="bz-stand-row"><span>${esc(x.name || '#' + x.id)}</span><span class="bz-stand-bar">${w ? `<i class="${v > 0 ? 'pos' : 'neg'} ${standCls(v)}" style="width:${w}%"></i>` : ''}</span><b class="${standCls(v)}">${v > 0 ? '+' : ''}${v.toFixed(2)}</b></div>`;
+  };
+  return groups.map(([label, l]) => `${groups.length > 1 ? `<h5 class="bz-stand-h">${label}<small>${l.length}</small></h5>` : ''}<div class="bz-stand">${l.map(row).join('')}</div>`).join('');
 }

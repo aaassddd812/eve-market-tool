@@ -2,12 +2,13 @@
 // 藏宝阁（https://eve.cbg.163.com）是网易官方的角色交易平台，用人民币交易，角色在网易账号之间转移。
 // 页面没有开放跨域，经本站击杀记录服务代理（kb_service.py 的 Cbg）：
 //   /api/kb/bazaar/cbg：在售 + 公示期的全部角色（晨曦一共只有几十个，一次读完，前端筛选排序）；
-//   /api/kb/bazaar/cbg/detail?id=：角色详情（技能等级、钱包、安全等级、所在空间站、军团历史、舰船与装配）。
-// 技能分析与宁静服共用 bazaar-skills.js（藏宝阁只给技能等级，技能点按等级推算）。
+//   /api/kb/bazaar/cbg/detail?id=：角色详情（技能等级、钱包、安全等级、所在空间站、军团历史、舰船与装配、展示的物品、对全部 NPC 势力的声望）。
+// 技能分析与宁静服共用 bazaar-skills.js（藏宝阁只给技能等级，技能点按等级推算）；声望卡片也共用（BS.standingsHtml）。
+// 资产分析：钱包 ISK + 展示的舰船（船体 + 装配）+ 展示的物品，按吉他最低卖价 / 最高收价 / 中间价折算（藏宝阁自带的估价全是 0，不用）。
 // 地址栏：#bazaar · #bazaar/c/<藏宝阁订单号>
 import { HUB_NAME, eveImage } from './server.js?v=s4';
 import { skPage } from './skeleton.js?v=v18';
-import * as BS from './bazaar-skills.js?v=14';
+import * as BS from './bazaar-skills.js?v=15';
 
 let ctx;
 const $ = (id) => document.getElementById(id);
@@ -47,7 +48,7 @@ function load() {
 }
 function save() { ctx.store.set(STORE_KEY, JSON.stringify({ status: C.status, order: C.order, spMin: C.spMin, spMax: C.spMax, need: C.need })); }
 
-export function initCbg(context) { ctx = context; load(); }
+export function initCbg(context) { ctx = context; load(); BS.setHelpers({ esc: ctx.esc, formatNumber: ctx.formatNumber }); }
 
 async function api(path) {
   const res = await fetch('/api/kb/bazaar/cbg' + path);
@@ -225,6 +226,17 @@ async function openDetail(sn) {
   main.innerHTML = detailHtml(d);
   loadSkills(d);
   valueHtml(d).then((html) => { const v = $('cbgValue'); if (v && C.sn === sn) v.innerHTML = '<h4>估价</h4>' + html; });
+  loadAssets(d).then((A) => {
+    if (C.sn !== sn || C.view !== 'detail') return;
+    $('cbgAssets').outerHTML = assetsHtml(d, A);
+    $('cbgShips') && ($('cbgShips').outerHTML = shipsHtml(d, A));
+    $('cbgItems') && ($('cbgItems').outerHTML = itemsHtml(d, A));
+  });
+  ctx.npcNames?.().then((N) => {
+    const box = $('cbgStand');
+    if (!box || C.sn !== sn) return;
+    box.innerHTML = '<h4>声望</h4>' + BS.standingsHtml((d.standings || []).map(([id, v, name]) => ({ id, kind: 'faction', v, name: N.name(id) || name })), N.factions);
+  }).catch(() => {});
 }
 
 function detailHtml(d) {
@@ -242,7 +254,7 @@ function detailHtml(d) {
     </div>
     <div id="bazaarAna"></div>
     <div class="bz-topic-body">
-      <div class="bz-posts">${shipsHtml(d)}${corpHtml(d)}</div>
+      <div class="bz-posts">${assetsHtml(d, null)}${shipsHtml(d, null)}${itemsHtml(d, null)}${corpHtml(d)}</div>
       <aside class="bz-who">
         <div class="pi-card bz-who-card"><h4>角色资料</h4><dl>
           <dt>钱包</dt><dd>${d.isk != null ? ctx.formatISK(d.isk) + ' ISK' : '—'}</dd>
@@ -252,6 +264,7 @@ function detailHtml(d) {
           <dt>未分配技能点</dt><dd>${ctx.formatNumber(d.unallocated_sp || 0)}</dd>
         </dl><p class="text-muted bz-who-note">数据来自网易藏宝阁的角色快照。</p></div>
         <div class="pi-card bz-who-card" id="cbgValue"><h4>估价</h4><p class="text-muted">计算中…</p></div>
+        <div class="pi-card bz-who-card" id="cbgStand"><h4>声望</h4>${BS.standingsHtml((d.standings || []).map(([id, v, name]) => ({ id, kind: 'faction', v, name })))}</div>
       </aside>
     </div>
   </section>`;
@@ -263,14 +276,68 @@ function fitList(list) {
   for (const [id, name] of list) { const x = m.get(id) || { name, n: 0 }; x.n++; m.set(id, x); }
   return [...m].map(([id, x]) => `<span><img src="https://images.evetech.net/types/${id}/icon?size=32" alt="" width="20" height="20" loading="lazy">${esc(x.name)}${x.n > 1 ? ` <b>×${x.n}</b>` : ''}</span>`).join('');
 }
-function shipsHtml(d) {
+function shipsHtml(d, A) {
   if (!d.ships?.length) return '';
-  return `<div class="pi-card bz-cbg-ships"><h3 class="bz-replies-h">展示的舰船<small>${d.ships.length}</small></h3>
+  return `<div class="pi-card bz-cbg-ships" id="cbgShips"><h3 class="bz-replies-h">展示的舰船<small>${d.ships.length}</small></h3>
     ${d.ships.map((s) => `<details class="bz-cbg-ship"><summary><img src="https://images.evetech.net/types/${s.type}/icon?size=32" alt="" width="28" height="28" loading="lazy"><b>${esc(s.name)}</b>
-      ${s.jumps ? `<small class="text-muted">距离 ${s.jumps} 跳</small>` : ''}</summary>
+      ${s.jumps ? `<small class="text-muted">距离 ${s.jumps} 跳</small>` : ''}${A ? `<span class="bz-cbg-val" title="${esc(A.hub)}中间价（船体 + 装配）">${ctx.formatISK(A.sum(shipParts(s)).mid)} ISK</span>` : ''}</summary>
+      ${s.loc ? `<p class="bz-cbg-loc" translate="no">${esc(s.loc)}</p>` : ''}
       ${SLOTS.filter(([k]) => s.slots?.[k]?.length).map(([k, l]) => `<div class="bz-cbg-slot"><h4>${l}</h4><div class="bz-ships">${fitList(s.slots[k])}</div></div>`).join('') || '<p class="text-muted">没有装配</p>'}
     </details>`).join('')}</div>`;
 }
+// ---------- 资产分析 ----------
+// 舰船按船体 + 装上的装备各 1 件；物品按数量
+const shipParts = (s) => [[s.type, 1], ...SLOTS.flatMap(([k]) => (s.slots?.[k] || []).map(([id]) => [id, 1]))];
+async function loadAssets(d) {
+  const parts = [...(d.ships || []).flatMap(shipParts), ...(d.items || []).map(([id, , n]) => [id, n || 1])].filter(([id]) => id);
+  const ids = [...new Set(parts.map(([id]) => Number(id)))];
+  let P = { get: () => null };
+  if (ids.length) P = await ctx.hubPrices(ids).catch(() => P);
+  // 中间价：（最低卖价 + 最高收价）÷ 2；只有一边有单时用那一边
+  const unit = (id) => {
+    const p = P.get(Number(id)) || {};
+    return { sell: p.sell ?? null, buy: p.buy ?? null, mid: p.sell != null && p.buy != null ? (p.sell + p.buy) / 2 : p.sell ?? p.buy ?? null };
+  };
+  const sum = (list) => {
+    const r = { sell: 0, buy: 0, mid: 0, n: 0, miss: 0 };
+    for (const [id, q] of list) {
+      const u = unit(id);
+      r.n += q;
+      if (u.mid == null) { r.miss += q; continue; }
+      r.sell += (u.sell ?? 0) * q; r.buy += (u.buy ?? 0) * q; r.mid += u.mid * q;
+    }
+    return r;
+  };
+  return { hub: HUB_NAME, unit, sum };
+}
+function assetsHtml(d, A) {
+  const head = `<h3 class="bz-replies-h">资产分析</h3>`;
+  if (!A) return `<div class="pi-card bz-cbg-assets" id="cbgAssets">${head}<p class="text-muted">正在读取${esc(HUB_NAME)}行情…</p></div>`;
+  const isk = d.isk || 0;
+  const ships = A.sum((d.ships || []).flatMap(shipParts)), items = A.sum((d.items || []).map(([id, , n]) => [id, n || 1]));
+  const total = { sell: isk + ships.sell + items.sell, buy: isk + ships.buy + items.buy, mid: isk + ships.mid + items.mid };
+  const f = (v) => ctx.formatISK(v);
+  const row = (label, x, cls = '') => `<tr class="${cls}"><th>${label}</th><td class="num">${f(x.sell)}</td><td class="num">${f(x.buy)}</td><td class="num">${f(x.mid)}</td></tr>`;
+  const miss = ships.miss + items.miss;
+  return `<div class="pi-card bz-cbg-assets" id="cbgAssets">${head}
+    <div class="table-scroll"><table class="pc-mini-table bz-cbg-atable"><thead><tr><th></th><th class="num">${esc(A.hub)}卖单</th><th class="num">${esc(A.hub)}买单</th><th class="num" title="（最低卖价 + 最高收价）÷ 2">中间价</th></tr></thead><tbody>
+      ${row('钱包 ISK', { sell: isk, buy: isk, mid: isk })}
+      ${row(`<span>舰船与装配</span> <small>${(d.ships || []).length} 艘</small>`, ships)}
+      ${row(`<span>物品</span> <small>${ctx.formatNumber(items.n)} 件</small>`, items)}
+      ${row('ISK + 资产', total, 'bz-cbg-total')}
+      ${d.price ? `<tr class="bz-cbg-per"><th>每 1 元</th><td class="num">${f(total.sell / d.price)}</td><td class="num">${f(total.buy / d.price)}</td><td class="num">${f(total.mid / d.price)}</td></tr>` : ''}
+    </tbody></table></div>
+    ${miss ? `<p class="text-muted bz-who-note">${ctx.formatNumber(miss)} 件在${esc(A.hub)}没有卖单和买单，没算进去</p>` : ''}
+  </div>`;
+}
+function itemsHtml(d, A) {
+  if (!d.items?.length) return '';
+  return `<div class="pi-card bz-cbg-ships" id="cbgItems"><h3 class="bz-replies-h">展示的物品<small>${d.items.length}</small></h3>
+    <ul class="bz-cbg-items">${d.items.map(([id, name, n, loc, jumps]) => `<li><img src="https://images.evetech.net/types/${id}/icon?size=32" alt="" width="24" height="24" loading="lazy">
+      <span><b>${esc(name)}${n > 1 ? ` ×${ctx.formatNumber(n)}` : ''}</b>${loc ? `<small><span translate="no">${esc(loc)}</span>${jumps ? ` · <span>距离 ${jumps} 跳</span>` : ''}</small>` : ''}</span>
+      ${A ? `<span class="bz-cbg-val" title="${esc(A.hub)}中间价">${A.unit(id).mid != null ? ctx.formatISK(A.unit(id).mid * (n || 1)) + ' ISK' : '—'}</span>` : ''}</li>`).join('')}</ul></div>`;
+}
+
 function corpHtml(d) {
   const list = [...(d.corp_history || [])].sort((a, b) => b.startTime - a.startTime);
   if (!list.length) return '';

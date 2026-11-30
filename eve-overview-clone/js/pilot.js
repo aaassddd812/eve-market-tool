@@ -628,10 +628,12 @@ async function launch() {
     // 同型敌人只算一次装配
     const foes = [];
     const cache = new Map();
+    const bare = new Set();   // 击杀记录里没有装配、只能空船出场的敌人（不会开火）：起飞后提示
     for (const f of S.set.foes) {
       if (!cache.has(f.ship)) cache.set(f.ship, ctx.pilotRow(f.ship));
       const r = await cache.get(f.ship);
       if (r.row.unit) foes.push({ ...r.row, id: 'f' + foes.length, count: f.count });
+      if (!ctx.FE.SLOTS.some((s) => r.row.fit?.slots?.[s]?.length)) bare.add(typeName(f.ship));
     }
     if (!foes.length) throw new Error('先加至少一个敌人');
     // 队友：同型同装配只算一次
@@ -646,6 +648,7 @@ async function launch() {
     S.loading = false;
     start(mine, foes, allies);
     sideMsg(mine.side);
+    if (bare.size) ctx.showToast(`击杀记录里没有 ${[...bare].join('、')} 的装配，按空船出场（不会开火）`, 'info', 5000);
   } catch (error) {
     S.loading = false;
     renderSetup();

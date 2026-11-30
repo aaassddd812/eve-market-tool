@@ -124,14 +124,43 @@ const topDrones = (g) => [...g.drones.values()].sort((a, b) => b.n - a.n)[0]?.li
 
 // 对战模拟（fit-sim.js）用：某型舰船最近 N 天（最近 limit 次损失里）最常见的装配（没有记录时为 null）
 // kills：只看这些击杀（一场会战里这型船的实际损失）
-export async function commonFit(ship, { days = 7, limit = 20, kills = null, top = 12 } = {}) {
-  const r = await fetch(`/api/kb/shipfits?ship=${ship}&days=${days}&limit=${limit}${kills?.length ? '&kills=' + kills.slice(0, 60).join(',') : ''}` + (IS_TQ ? '' : '&server=' + SERVER.id));
+// ammo：武器没装弹药时补上（战场 / 驾驶模拟用，见 fillAmmo）；tq：国服也读宁静服的记录（国服没有这型船的损失时退回用）
+export async function commonFit(ship, { days = 7, limit = 20, kills = null, top = 12, ammo = false, tq = false } = {}) {
+  const r = await fetch(`/api/kb/shipfits?ship=${ship}&days=${days}&limit=${limit}${kills?.length ? '&kills=' + kills.slice(0, 60).join(',') : ''}` + (IS_TQ || tq ? '' : '&server=' + SERVER.id));
   if (!r.ok) throw new Error(r.status === 404 ? '需要击杀记录服务' : 'HTTP ' + r.status);
   const groups = merge((await r.json()).fits || []);
   if (!groups.length) return null;
+  const pool = ammo ? chargePool(groups) : null;
   // list：全部装配分组（按出现次数），第一套即最常见的
-  const list = groups.slice(0, top).map((g) => ({ fit: toFit(g, ship, []), n: g.n, last: g.last, value: g.value, kill: g.ids[0] }));
-  return { ...list[0], list, total: groups.reduce((t, g) => t + g.n, 0) };
+  const list = groups.slice(0, top).map((g) => ({ fit: pool ? fillAmmo(toFit(g, ship, []), pool) : toFit(g, ship, []), n: g.n, last: g.last, value: g.value, kill: g.ids[0] }));
+  return { ...list[0], list, total: groups.reduce((t, g) => t + g.n, 0), tq: !IS_TQ && tq };
+}
+
+// 击杀邮件里武器经常没装弹药（弹药打光了，或国服记录少、最常见的那套正好是空炮），模拟里这艘船就打不出伤害。
+// 补一种：先用同型船其它损失里装过、能装上的弹药（按出现次数），没有就用市场上能装的一级弹药里伤害最高的。
+const DAMAGE_ATTRS = [114, 116, 117, 118];
+function chargePool(groups) {
+  const n = new Map();
+  for (const g of groups) for (const map of Object.values(g.charges)) for (const [id, k] of map) n.set(id, (n.get(id) || 0) + k);
+  return [...n].sort((a, b) => b[1] - a[1]).map(([id]) => ctx.data.types.get(id)).filter(Boolean);
+}
+let marketCharges = null;
+function fillAmmo(fit, pool) {
+  const { data, FE } = ctx;
+  const dmg = (c) => DAMAGE_ATTRS.reduce((t, a) => t + (c.attrs.get(a) || 0), 0);
+  for (const s of FE.SLOTS) {
+    for (const m of fit.slots[s]) {
+      const t = data.types.get(m.type);
+      if (m.charge || !t || !(t.turret || t.launcher)) continue;
+      let c = pool.find((x) => FE.chargeFits(t, x));
+      if (!c) {
+        marketCharges ||= [...data.types.values()].filter((x) => x.category === FE.CAT.charge && x.market && dmg(x) > 0);
+        c = marketCharges.filter((x) => FE.chargeFits(t, x)).sort((a, b) => (b.meta === 1) - (a.meta === 1) || dmg(b) - dmg(a) || a.id - b.id)[0];
+      }
+      if (c) m.charge = c.id;
+    }
+  }
+  return fit;
 }
 
 function toFit(g, ship = K.ship, implants = ctx.getFit()?.implants || []) {

@@ -33,9 +33,9 @@
   GET /api/kb/bazaar?page=&order=activity|created&q=   官方论坛角色交易版块（宁静服）帖子列表 / 搜索（代理，缓存 2 分钟）
   GET /api/kb/bazaar/topic?id=                帖子详情（全部楼层，最多 200 层）
   GET /api/kb/bazaar/translate?id=            帖子各楼层的中文机器翻译（Google 翻译，按原文缓存）
-  GET /api/kb/bazaar/skills?id=               卖家贴的 qsna.eu 技能展示（技能 ID、等级、技能点）
+  GET /api/kb/bazaar/skills?id=               卖家贴的 qsna.eu 技能展示（技能 ID、等级、技能点、植入体、声望）
   GET /api/kb/bazaar/cbg                      晨曦：网易藏宝阁在售与公示期角色（缓存 10 分钟）
-  GET /api/kb/bazaar/cbg/detail?id=           藏宝阁角色详情：技能、钱包、安全等级、军团历史、舰船与装配
+  GET /api/kb/bazaar/cbg/detail?id=           藏宝阁角色详情：技能、钱包、安全等级、军团历史、舰船与装配、展示的物品、对各 NPC 势力的声望
   GET /api/kb/bazaar/skillset                 宁静：索引里各帖技能展示角色的技能等级（列表按「能开什么船 / 技能几级」筛选）
   GET /api/kb/bazaar/cbg/skillset             晨曦：藏宝阁各角色的技能等级（后台每 10 分钟补齐）
   GET /api/kb/bazaar/sale?server=infinity     曙光：玩家自挂的在售角色（POST /api/kb/bazaar/sale/save|delete 带 ESI 令牌挂售 / 下架）
@@ -3608,10 +3608,15 @@ class Cbg:
                 "isk": d.get("iskInWallet"), "sec": d.get("securityLevel"), "station": d.get("stationName"),
                 "corp_history": d.get("corpHistory") or [],
                 "skills": [[x["skillTypeId"], x.get("level") or 0, 0] for g in d.get("learnedSkills") or [] for x in g.get("skills") or []],
-                "ships": [{"type": x.get("shipTypeId"), "name": x.get("shipTypeName"), "jumps": x.get("jumpCount"),
+                "ships": [{"type": x.get("shipTypeId"), "name": x.get("shipTypeName"), "jumps": x.get("jumpCount"), "loc": x.get("locationName"),
                            "slots": {k: slot(x, k) for k in ("highSlot", "mediumSlot", "lowSlot", "rigSlot", "subsystemSlot")}}
                           for x in d.get("shipsToShow") or []],
-                "items": [[x.get("itemTypeId"), x.get("itemTypeName"), x.get("quantity") or x.get("count")] for x in d.get("itemsToShow") or []]}
+                # 展示的物品：[物品ID, 名称, 数量, 所在空间站, 跳数]
+                "items": [[x.get("itemTypeId"), x.get("itemTypeName"), x.get("quantity") or x.get("count") or 1, x.get("locationName"), x.get("jumpCount")]
+                          for x in d.get("itemsToShow") or []],
+                # 对全部 NPC 势力的声望：[势力ID, 声望, 名称]
+                "standings": [[x.get("factionId"), round(float(x.get("standing") or 0), 2), x.get("factionName")]
+                              for x in d.get("allNpcFactionStandings") or [] if x.get("factionId")]}
 
 
 # ---------------------------------------------------------------- 角色交易（宁静服官方论坛 Character Bazaar）
@@ -4650,7 +4655,10 @@ class Bazaar:
         return {"source": "qsna.eu", "url": f"https://www.qsna.eu/eve/characters/{cid}/information", "character_id": cid,
                 "name": d.get("characterName") or info.get("name"), "birthday": info.get("birthday"), "updated_at": d.get("updatedAt"),
                 "total_sp": board_sp(d), "unallocated_sp": (esi.get("skills_info") or {}).get("unallocated_sp"),
-                "implants": esi.get("implants_info") or [], "skills": skills if skills else None}
+                "implants": esi.get("implants_info") or [], "skills": skills if skills else None,
+                # 声望（ESI 格式）：[来源ID, faction / npc_corp / agent, 声望]
+                "standings": [[x["from_id"], x.get("from_type"), round(float(x.get("standing") or 0), 2)]
+                              for x in esi.get("standings") or [] if x.get("from_id")]}
 
     def skillset(self, q):
         """索引里各帖技能展示角色的技能等级：{帖子ID: [[角色ID, 角色名, 总技能点, "技能ID:等级,…"], …]}"""

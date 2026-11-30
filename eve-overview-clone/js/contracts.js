@@ -5,6 +5,7 @@
 // 我的合同（绑定 ESI）：个人 /characters/{id}/contracts/，军团 /corporations/{id}/contracts/（「军团合同」权限）。
 //   ESI 没有联盟合同接口，「联盟」列出的是这两处里可见范围为联盟的合同（指派给联盟、但自己与军团都不是发起方 / 接受方的合同读不到）。
 //   军团接口也会返回给联盟的合同（可见范围为联盟，或「私人」合同指派给自己的联盟），这些只归「联盟」，不在「军团」里重复。
+//   我的合同和公开合同显示同样的列（主物品、类型、地点与发起人、价格、估值与价格占估值的比例、体积、时间）：物品在后台逐份读（见 loadParts）。
 
 import * as ST from './standings.js?v=v6';
 
@@ -31,6 +32,7 @@ const S = {
   list: [], total: 0, counts: {}, snapshot: null, sold: null, loading: false, error: null, seq: 0,
   esi: new Map(),            // 'me' / 'corp' -> { list } | { error } | { scope: true }
   me: null,                  // { id, corp, alliance }
+  gen: 0,                    // 换角色时 +1：上个角色还没读完的合同不再写进来
   names: new Map(), types: new Map(), detail: null
 };
 const $ = (id) => document.getElementById(id);
@@ -48,6 +50,14 @@ export function initContracts(context) {
   S.favRegions = (Array.isArray(saved.fav) ? saved.fav : []).map(Number).filter(Boolean);
   if (!ctx.archive && isPublic()) S.tab = 'me';
   ST.onStandings(renderBody);   // 发起人声望查到后重画
+  // 换了角色（顶栏或个人中心）：清掉上个角色的「我的合同」和物品缓存，正在看的话按新角色重读
+  window.addEventListener('eve-account-change', () => {
+    S.gen++;
+    S.esi.clear();
+    S.me = null;
+    P.got.clear(); P.wait.clear(); P.stop.clear(); P.busy = ''; P.run++;
+    if (!isPublic()) renderBody();
+  });
 }
 const save = () => ctx.store.setJSON(KEY, { tab: S.tab, type: S.type, regions: S.regions, fav: S.favRegions });
 const isPublic = (tab = S.tab) => PUBLIC_TABS.some(([k]) => k === tab);
@@ -151,40 +161,63 @@ async function loadPublic(more) {
   renderBody();
 }
 
+// 物品列：items 为 [[物品, 数量, 是否提供], …]（公开合同存档的格式；我的合同由 ESI 物品换算），main_type 为价值最高的提供物品
 function itemsSummary(c) {
   const given = (c.items || []).filter((i) => i[2]);
   const main = c.main_type || given[0]?.[0];
-  if (c.type === 'courier') return { main: null, text: '快递合同', sub: '', vol: ctx.formatNumber(Math.round(c.volume || 0)) + ' m³', title: c.title };
+  if (c.type === 'courier') return { main: null, text: '快递合同', sub: c.title || '', courier: true };
   if (!main) {
-    const want = (c.items || []).filter((i) => !i[2]);
+    // 我的合同物品还没读到（或读不到）：先显示合同标题
+    if (!c.items) return { main: null, text: c.title ? unent(c.title) : '（无标题）', own: Boolean(c.title), sub: '' };
+    const want = c.items.filter((i) => !i[2]);
     return want.length ? { main: want[0][0], text: '收购 ' + typeName(want[0][0]), sub: c.title } : { main: null, text: '（无物品）', sub: c.title };
   }
   const qty = given.find((i) => i[0] === main)?.[1] || 1;
   const kinds = c.n_items || given.length;
   return { main, text: typeName(main) + (qty > 1 ? ' ×' + ctx.formatNumber(qty) : ''), more: kinds > 1 ? kinds : 0, sub: c.title || '' };
 }
+const volText = (v) => (v ? ctx.formatNumber(v >= 10 ? Math.round(v) : +v.toFixed(2)) + ' m³' : '');
+// 价格 ÷ 估值的小标签：≤ 90% 绿，≥ 120% 红
+function ratioTag(price, value, title) {
+  const r = value && price ? price / value : null;
+  return r == null ? '' : `<span class="ct-ratio ${r <= 0.9 ? 'up' : r >= 1.2 ? 'down' : ''}" title="${esc(title)}">${r >= 10 ? '≥10×' : Math.round(r * 100) + '%'}</span>`;
+}
+// 公开合同和我的合同共用一行：物品 / 类型 / 地点与发起人 / 价格 / 估值 / 体积 / 时间
+function rowHtml(c, o) {
+  const { formatISK } = ctx;
+  const it = itemsSummary(c);
+  const typePill = `<span class="pill ct-type-${c.type}">${esc(TYPE_ZH[c.type] || c.type)}</span>`;
+  const vol = volText(c.volume);
+  const subs = [it.more ? `<span>等 ${it.more} 项</span>` : '', it.sub ? `<span translate="no">${esc(unent(it.sub))}</span>` : ''].filter(Boolean);
+  const value = c.type === 'courier' ? '<span class="muted-cell">—</span>'
+    : o.value === undefined ? '<span class="muted-cell" title="正在读取合同物品">…</span>'
+      : (o.value ? formatISK(o.value) : '—') + ratioTag(o.price, o.value, o.valueTip) + (o.valueSub ? `<span class="cell-sub">${esc(o.valueSub)}</span>` : '');
+  return `<tr class="ct-row" ${o.attr} tabindex="0">
+      <td><div class="ct-item">${it.main ? `<img src="${ctx.icon(it.main)}" data-item-pop="${it.main}" onerror="if(!this.dataset.bp){this.dataset.bp=1;this.src=this.src.replace('/icon','/bp')}" alt="" width="32" height="32" loading="lazy">` : '<span class="ct-noimg"></span>'}
+        <span><b${it.own ? ' translate="no"' : ''}>${esc(it.text)}</b><span class="ct-show-sm">${typePill}${o.status ? ' ' + o.status : ''}</span>${it.courier && vol ? `<span class="cell-sub ct-show-sm">${vol}</span>` : ''}${subs.length ? `<span class="cell-sub">${subs.join(' · ')}</span>` : ''}</span></div></td>
+      <td class="ct-hide-sm">${typePill}${o.status ? ' ' + o.status : ''}</td>
+      <td class="ct-hide-sm">${o.place}</td>
+      <td class="num"><strong>${o.price ? formatISK(o.price) : '—'}</strong>${o.priceSub ? `<span class="cell-sub">${esc(o.priceSub)}</span>` : ''}${c.type !== 'courier' && o.value ? `<span class="cell-sub ct-show-sm ct-val-sm"><span>估值</span> ${formatISK(o.value)}${ratioTag(o.price, o.value, o.valueTip)}</span>` : ''}</td>
+      <td class="num ct-hide-sm">${value}</td>
+      <td class="num ct-hide-sm">${vol || '<span class="muted-cell">—</span>'}</td>
+      <td class="ct-time">${o.time}</td>
+    </tr>`;
+}
 
 function publicRows() {
   const { formatISK } = ctx;
   return S.list.map((c) => {
-    const it = itemsSummary(c);
     const price = priceOf(c);
-    const ratio = c.value && price && c.type !== 'courier' ? price / c.value : null;
-    const tag = ratio == null ? '' : `<span class="ct-ratio ${ratio <= 0.9 ? 'up' : ratio >= 1.2 ? 'down' : ''}" title="价格为估值（吉他中间价）的百分比">${ratio >= 10 ? '≥10×' : Math.round(ratio * 100) + '%'}</span>`;
     const priceSub = c.type === 'courier' ? '抵押 ' + formatISK(c.collateral)
       : c.type === 'auction' ? (c.status === 'done' ? (c.final === c.buyout ? '一口价' : '最高出价') : c.top_bid ? `${c.bids} 次出价` : '起拍价') + (c.buyout && c.status !== 'done' ? ' · 一口价 ' + formatISK(c.buyout) : '')
       : !c.price && c.reward ? '收购报酬' : '';
     const time = c.status === 'open' ? `<span>${esc(ago(c.issued))}</span><span class="cell-sub">${esc(left(c.expires))}</span>`
       : `<span>${esc(ago(c.ended))}</span><span class="cell-sub"><span>发布于</span> <span>${esc(ago(c.issued))}</span></span>`;
-    return `<tr class="ct-row" data-ct="${c.contract_id}" tabindex="0">
-      <td><div class="ct-item">${it.main ? `<img src="${ctx.icon(it.main)}" data-item-pop="${it.main}" onerror="if(!this.dataset.bp){this.dataset.bp=1;this.src=this.src.replace('/icon','/bp')}" alt="" width="32" height="32" loading="lazy">` : '<span class="ct-noimg"></span>'}
-        <span><b>${esc(it.text)}</b><span class="ct-show-sm"><span class="pill ct-type-${c.type}">${esc(TYPE_ZH[c.type] || c.type)}</span></span>${it.vol ? `<span class="cell-sub">${it.vol}${it.title ? ` · <span translate="no">${esc(unent(it.title))}</span>` : ''}</span>` : ''}${it.sub || it.more ? `<span class="cell-sub">${it.more ? `<span>等 ${it.more} 项</span>${it.sub ? ' · ' : ''}` : ''}${it.sub ? `<span translate="no">${esc(unent(it.sub))}</span>` : ''}</span>` : ''}</span></div></td>
-      <td class="ct-hide-sm"><span class="pill ct-type-${c.type}">${esc(TYPE_ZH[c.type] || c.type)}</span>${S.tab !== c.status ? ` <span class="pill">${esc(STATUS_ZH[c.status] || c.status)}</span>` : ''}</td>
-      <td class="ct-hide-sm"><span>${esc(place(c))}</span><span class="cell-sub">${ST.badge(ST.entById(c.issuer_id))}${esc(nameOf(c.issuer_id))}${c.for_corp ? ' · <span>军团</span>' : ''}</span></td>
-      <td class="num"><strong>${price ? formatISK(price) : '—'}</strong>${priceSub ? `<span class="cell-sub">${esc(priceSub)}</span>` : ''}</td>
-      <td class="num ct-hide-sm">${c.type === 'courier' ? '<span class="muted-cell">—</span>' : (c.value ? formatISK(c.value) : '—') + tag}</td>
-      <td class="ct-time">${time}</td>
-    </tr>`;
+    return rowHtml(c, {
+      attr: `data-ct="${c.contract_id}"`, price, priceSub, time, value: c.value || 0, valueTip: '价格为估值（吉他中间价）的百分比',
+      status: S.tab !== c.status ? `<span class="pill">${esc(STATUS_ZH[c.status] || c.status)}</span>` : '',
+      place: `<span>${esc(place(c))}</span><span class="cell-sub">${ST.badge(ST.entById(c.issuer_id))}${esc(nameOf(c.issuer_id))}${c.for_corp ? ' · <span>军团</span>' : ''}</span>`
+    });
   }).join('');
 }
 
@@ -210,6 +243,8 @@ async function loadEsi(kind, force) {
   if (!force && S.esi.has(kind)) return;
   S.esi.set(kind, { loading: true });
   renderBody();
+  const gen = S.gen;
+  const put = (v) => { if (gen === S.gen) S.esi.set(kind, v); };
   try {
     const me = await myInfo();
     let list;
@@ -221,7 +256,7 @@ async function loadEsi(kind, force) {
         const corp = await ctx.esiAuthFetchPaged(`/corporations/${me.corp}/contracts/`);
         corp.forEach((c) => { if (!out.some((x) => x.contract_id === c.contract_id)) out.push({ ...c, _src: 'corp' }); });
       } else if (kind === 'corp') {
-        S.esi.set(kind, { scope: true });
+        put({ scope: true });
         renderBody();
         return;
       }
@@ -232,12 +267,12 @@ async function loadEsi(kind, force) {
       list = (await ctx.esiAuthFetchPaged(`/characters/${me.id}/contracts/`)).map((c) => ({ ...c, _src: 'me' }));
     }
     list.sort((a, b) => new Date(b.date_issued) - new Date(a.date_issued));
-    S.esi.set(kind, { list });
+    put({ list });
     await Promise.all([fillNames(list.flatMap((c) => [c.issuer_id, c.acceptor_id, c.assignee_id])), ctx.loadNpcNames?.()]);
     const structs = [...new Set(list.map((c) => c.start_location_id).filter((id) => id > 1e12))];
     if (structs.length) ctx.resolveStructures(structs).then(() => renderBody()).catch(() => {});
   } catch (error) {
-    S.esi.set(kind, { error: error.status === 403 ? '没有「军团合同」权限' : error.message });
+    put({ error: error.status === 403 ? '没有「军团合同」权限' : error.message });
   }
   renderBody();
 }
@@ -246,21 +281,109 @@ function esiStatus(c) {
   if (c.status === 'outstanding' && c.date_expired && new Date(c.date_expired) < new Date()) return ['expired', '已过期'];
   return [c.status, ESI_STATUS_ZH[c.status] || c.status];
 }
-function esiRows(list) {
+// ---------------- 我的合同的物品与估值
+// ESI 合同列表不带物品，每份合同单独读 /contracts/{id}/items/（拍卖再读出价）。列表打开后在后台读：每批 20 份、4 个并发，
+// 读完一批就按估值来源的价格算估值、重画列表；连续 3 份读失败（多半是权限或合同已不存在）就停下，免得一串 4xx。
+// 估值和公开合同同一口径：提供物品按中间价（（最低卖价 + 最高收价）÷ 2；卖价是收价 10 倍以上时用成交中位价，只有一边时用那一边）
+const P = { got: new Map(), wait: new Map(), run: 0, busy: '', stop: new Set(), region: 0 };   // got：合同 ID -> { items, bids } | { error }
+const partsOk = (c) => (c.type === 'item_exchange' || c.type === 'auction') && c.status !== 'deleted';
+const esiPath = (c, me) => `${c._src === 'corp' ? `/corporations/${me.corp}` : `/characters/${me.id}`}/contracts/${c.contract_id}`;
+function fetchParts(c) {
+  const id = c.contract_id;
+  if (P.got.has(id)) return Promise.resolve(P.got.get(id));
+  if (P.wait.has(id)) return P.wait.get(id);
+  const p = (async () => {
+    try {
+      const me = await myInfo();
+      const base = esiPath(c, me);
+      const [items, bids] = await Promise.all([
+        c.type === 'courier' ? [] : ctx.esiAuthFetch(base + '/items/').then((x) => x || []),
+        c.type === 'auction' ? ctx.esiAuthFetch(base + '/bids/').then((x) => x || []).catch(() => null) : null
+      ]);
+      P.got.set(id, { items: items.map((i) => ({ ...i, is_blueprint_copy: i.raw_quantity === -2 })), bids });
+    } catch (error) {
+      P.got.set(id, { error: error.message });
+    }
+    P.wait.delete(id);
+    return P.got.get(id);
+  })();
+  P.wait.set(id, p);
+  return p;
+}
+// 单价（估值来源的交易中心）：见上面的口径说明
+function unitPrice(id) {
+  const p = P.price?.(id);
+  if (!p) return 0;
+  if (p.sell != null && p.buy != null) return p.sell > p.buy * 10 && p.mid != null ? p.mid : (p.sell + p.buy) / 2;
+  return p.sell ?? p.buy ?? p.mid ?? 0;
+}
+async function priceParts(list) {
+  const items = list.flatMap((c) => P.got.get(c.contract_id)?.items || []);
+  if (!items.length) return;
+  await fillTypes(items.map((i) => i.type_id));
+  const v = await ctx.valuation.items(items).catch(() => null);
+  if (v) { P.price = v.price; P.region = v.region.id; P.hub = v.region.hub.name; }
+}
+async function loadParts(kind) {
+  const run = ++P.run;
+  P.busy = kind;
+  const live = () => run === P.run && S.tab === kind && Boolean($('ctBody')?.isConnected);
+  const todo = (S.esi.get(kind)?.list || []).filter((c) => partsOk(c) && !P.got.has(c.contract_id));
+  // 估值来源换过：已读到的物品按新来源重新取价
+  if (P.region && P.region !== ctx.valuation.region().id) { P.region = ctx.valuation.region().id; await priceParts(S.esi.get(kind)?.list || []); }
+  let fails = 0;
+  for (let i = 0; i < todo.length && live() && fails < 3; i += 20) {
+    const batch = todo.slice(i, i + 20);
+    let cur = 0;
+    const worker = async () => {
+      while (cur < batch.length && live() && fails < 3) fails = (await fetchParts(batch[cur++])).error ? fails + 1 : 0;
+    };
+    await Promise.all(Array.from({ length: 4 }, worker));
+    if (live()) await priceParts(batch);
+    if (live()) renderBody();
+  }
+  if (fails >= 3 && run === P.run) P.stop.add(kind);
+  if (run === P.run) { P.busy = ''; if (live()) renderBody(); }
+}
+// ESI 合同 -> 和公开合同同样的一行
+function esiRow(c) {
   const { formatISK } = ctx;
+  const [st, label] = esiStatus(c);
+  const got = P.got.get(c.contract_id);
+  const items = got?.items?.map((i) => [i.type_id, i.quantity, i.is_included, i.is_blueprint_copy]);
+  const val = (list) => list.reduce((s, [t, q, , bpc]) => s + (bpc ? 0 : unitPrice(t) * q), 0);
+  const given = (items || []).filter((i) => i[2]), want = (items || []).filter((i) => !i[2]);
+  // 主物品：价值最高的提供物品（价格还没读到时取第一件）
+  const main = given.reduce((best, i) => (!best || unitPrice(i[0]) * i[1] > unitPrice(best[0]) * best[1] ? i : best), null)?.[0];
+  const top = got?.bids?.length ? Math.max(...got.bids.map((b) => b.amount)) : 0;
+  const price = c.type === 'courier' ? c.reward : c.type === 'auction' ? top || c.price : c.price || c.reward;
+  const priceSub = c.type === 'courier' ? '抵押 ' + formatISK(c.collateral)
+    : c.type === 'auction' ? (top ? `${got.bids.length} 次出价` : '起拍价') + (c.buyout ? ' · 一口价 ' + formatISK(c.buyout) : '')
+      : !c.price && c.reward ? '收购报酬' : '';
+  // 估值：提供物品；只索取物品（收购合同）时为索取物品的估值。undefined = 还在读
+  const priced = P.price && items;
+  let value, valueSub = '';
+  if (c.type !== 'courier') {
+    if (!got) value = partsOk(c) && !P.stop.has(S.tab) ? undefined : 0;
+    else if (got.error) value = 0;
+    else if (!priced) value = undefined;
+    else if (given.length) value = val(given);
+    else if (want.length) { value = val(want); valueSub = '索取物品'; }
+    else value = 0;
+  }
+  const end = c.type === 'courier' && c.end_location_id && c.end_location_id !== c.start_location_id ? c.end_location_id : null;
+  return rowHtml({ type: c.type, title: c.title, volume: c.volume, items, main_type: main, n_items: given.length }, {
+    attr: `data-ct-esi="${c.contract_id}"`, price, priceSub, value, valueSub,
+    valueTip: `价格为估值（${P.hub || '吉他'}中间价）的百分比`,
+    status: `<span class="pill status-${st}">${esc(label)}</span>`,
+    place: `<span>${esc(ctx.locationName(c.start_location_id))}</span>${end ? `<span class="cell-sub">→ ${esc(ctx.locationName(end))}</span>` : ''}`
+      + `<span class="cell-sub">${ST.badge(ST.entById(c.issuer_id))}${esc(nameOf(c.issuer_id))}${c.for_corporation ? ' · <span>代表军团</span>' : ''} · <span>${esc(AVAIL_ZH[c.availability] || c.availability)}</span>${c.assignee_id && c.availability !== 'public' ? ' → ' + esc(nameOf(c.assignee_id)) : ''}</span>`,
+    time: `<span>${esc(ago(c.date_issued))}</span><span class="cell-sub">${c.status === 'outstanding' ? esc(left(c.date_expired)) : esc(fmtTime(c.date_completed || c.date_accepted || c.date_expired))}</span>`
+  });
+}
+function esiRows(list) {
   const q = S.q.toLowerCase();
-  return list.filter((c) => (!S.type || c.type === S.type) && (!q || (c.title || '').toLowerCase().includes(q))).map((c) => {
-    const [st, label] = esiStatus(c);
-    const price = c.type === 'courier' ? c.reward : c.type === 'auction' ? c.price : c.price || c.reward;
-    return `<tr class="ct-row" data-ct-esi="${c.contract_id}" tabindex="0">
-      <td><div class="ct-item"><span class="ct-noimg"></span><span>${c.title ? `<b translate="no">${esc(unent(c.title))}</b>` : '<b>（无标题）</b>'}<span class="ct-show-sm"><span class="pill ct-type-${c.type}">${esc(TYPE_ZH[c.type] || c.type)}</span> <span class="pill status-${st}">${esc(label)}</span></span><span class="cell-sub">${ST.badge(ST.entById(c.issuer_id))}${esc(nameOf(c.issuer_id))} · ${esc(AVAIL_ZH[c.availability] || c.availability)}${c.assignee_id && c.availability !== 'public' ? ' → ' + esc(nameOf(c.assignee_id)) : ''}</span></span></div></td>
-      <td class="ct-hide-sm"><span class="pill ct-type-${c.type}">${esc(TYPE_ZH[c.type] || c.type)}</span> <span class="pill status-${st}">${esc(label)}</span></td>
-      <td class="ct-hide-sm"><span>${esc(ctx.locationName(c.start_location_id))}</span>${c.type === 'courier' && c.end_location_id ? `<span class="cell-sub">→ ${esc(ctx.locationName(c.end_location_id))}</span>` : ''}</td>
-      <td class="num"><strong>${price ? formatISK(price) : '—'}</strong>${c.type === 'courier' ? `<span class="cell-sub">抵押 ${formatISK(c.collateral)}</span>` : ''}</td>
-      <td class="num ct-hide-sm">${c.volume ? ctx.formatNumber(Math.round(c.volume)) + ' m³' : '—'}</td>
-      <td class="ct-time"><span>${esc(ago(c.date_issued))}</span><span class="cell-sub">${c.status === 'outstanding' ? esc(left(c.date_expired)) : esc(fmtTime(c.date_completed || c.date_accepted || c.date_expired))}</span></td>
-    </tr>`;
-  }).join('');
+  return list.filter((c) => (!S.type || c.type === S.type) && (!q || (c.title || '').toLowerCase().includes(q))).map(esiRow).join('');
 }
 
 // ---------------- 页面
@@ -366,7 +489,7 @@ function renderFilters() {
 }
 
 function tableHead(pub) {
-  return `<thead><tr><th>${pub ? '物品' : '合同'}</th><th class="ct-hide-sm">类型</th><th class="ct-hide-sm">地点</th><th class="num">价格</th><th class="num ct-hide-sm">${pub ? '估值' : '体积'}</th><th>${pub && S.tab !== 'open' ? '结束' : '发布'}</th></tr></thead>`;
+  return `<thead><tr><th>物品</th><th class="ct-hide-sm">类型</th><th class="ct-hide-sm">地点</th><th class="num">价格</th><th class="num ct-hide-sm">估值</th><th class="num ct-hide-sm">体积</th><th>${pub && S.tab !== 'open' ? '结束' : '发布'}</th></tr></thead>`;
 }
 
 function renderBody() {
@@ -399,6 +522,9 @@ function renderBody() {
       : '<p class="text-muted ct-note">仅 30 天内的合同</p>';
   const rows = esiRows(st.list);
   box.innerHTML = note + (rows ? `<div class="table-scroll"><table class="pc-mini-table ct-table">${tableHead(false)}<tbody>${rows}</tbody></table></div>` : '<p class="text-muted">没有合同</p>');
+  // 后台读物品算估值（已在读这一页就不重复开始）
+  const stale = P.region && P.region !== ctx.valuation.region().id;
+  if (P.busy !== S.tab && !P.stop.has(S.tab) && (stale || st.list.some((c) => partsOk(c) && !P.got.has(c.contract_id)))) loadParts(S.tab);
 }
 
 // ---------------- 详情
@@ -423,7 +549,7 @@ function modal() {
     if (j) openPublic(Number(j.dataset.ctJump));
   });
   m.addEventListener('change', (e) => {
-    if (e.target.closest('.val-src')) { ctx.valuation.set(e.target.value); if (S.detail) renderDetail(S.detail); }
+    if (e.target.closest('.val-src')) { ctx.valuation.set(e.target.value); if (S.detail) renderDetail(S.detail); if (!isPublic()) renderBody(); }
   });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !m.hidden) { e.stopImmediatePropagation(); m.hidden = true; } }, true);
   return m;
@@ -458,14 +584,12 @@ async function openEsi(c) {
   $('ctTitle').setAttribute('translate', c.title ? 'no' : 'yes');
   $('ctDetail').innerHTML = '<div class="pi-loading">读取合同物品…</div>';
   try {
-    const me = await myInfo();
-    const base = c._src === 'corp' ? `/corporations/${me.corp}/contracts/${c.contract_id}` : `/characters/${me.id}/contracts/${c.contract_id}`;
-    const [items, bids] = await Promise.all([
-      c.type === 'courier' ? [] : ctx.esiAuthFetch(base + '/items/').then((x) => x || []).catch(() => []),
-      c.type === 'auction' ? ctx.esiAuthFetch(base + '/bids/').then((x) => x || []).catch(() => null) : null
-    ]);
+    // 和列表估值共用读到的物品；列表里读失败的这里再试一次
+    if (P.got.get(c.contract_id)?.error) P.got.delete(c.contract_id);
+    const got = await fetchParts(c);
+    const items = got.items || [], bids = got.bids ?? null;
     await Promise.all([fillNames([c.issuer_id, c.issuer_corporation_id, c.acceptor_id, c.assignee_id]), fillTypes(items.map((i) => i.type_id))]);
-    S.detail = { kind: 'esi', c, items: items.map((i) => ({ ...i, is_blueprint_copy: i.raw_quantity === -2 })), bids };
+    S.detail = { kind: 'esi', c, items, bids };
     renderDetail(S.detail);
   } catch (error) {
     $('ctDetail').innerHTML = '<p class="text-muted">读取失败：' + esc(error.message) + '</p>';
@@ -592,7 +716,14 @@ export async function showContracts() {
     }
     if (e.target.closest('[data-ct-more]')) { loadPublic(true); return; }
     if (e.target.closest('[data-ct-order]')) { S.order = S.order === 'asc' ? 'desc' : 'asc'; renderFilters(); loadPublic(); return; }
-    if (e.target.closest('[data-ct-reload]')) { if (isPublic()) loadPublic(); else loadEsi(S.tab, true); return; }
+    if (e.target.closest('[data-ct-reload]')) {
+      if (isPublic()) { loadPublic(); return; }
+      // 刷新：之前读失败的物品也重新读
+      P.stop.delete(S.tab);
+      for (const [k, v] of P.got) if (v.error) P.got.delete(k);
+      loadEsi(S.tab, true);
+      return;
+    }
     if (e.target.closest('[data-ct-bind]')) { ctx.openEsiBind(); return; }
     const row = e.target.closest('[data-ct]');
     if (row) { openPublic(Number(row.dataset.ct)); return; }

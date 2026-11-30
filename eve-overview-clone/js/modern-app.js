@@ -531,8 +531,8 @@ function applyMenuLayout() {
     MENU.navWrap.hidden = st.nav.length === st.navAll.length;
     fitNav();
   }
-  // 小按钮：留在外面的按顺序放在服务器切换后面，其余进「⋯」
-  let at = MENU.actions.querySelector('.server-switch');
+  // 小按钮：留在外面的按顺序放在服务器切换（和角色切换）后面，其余进「⋯」
+  let at = MENU.actions.querySelector('.char-switch') || MENU.actions.querySelector('.server-switch');
   for (const id of st.act) {
     const el = MENU.acts.get(id);
     el.classList.remove('hm-row');
@@ -589,7 +589,7 @@ function initNavMore(header, nav) {
     MENU.langRow = row;
   }
   // 「⋯」放在留在外面的按钮后面（桌面版的收起菜单、更新按钮之前）
-  const last = [...actions.children].filter((c) => [...MENU.acts.values()].includes(c) || c.classList.contains('server-switch')).pop();
+  const last = [...actions.children].filter((c) => [...MENU.acts.values()].includes(c) || c.classList.contains('server-switch') || c.classList.contains('char-switch')).pop();
   last.after(more);
   hoverMenu(more, more.firstElementChild, more.querySelector('.hm-panel'), DESK_RAIL ? 'up' : 'right');
   applyMenuLayout();
@@ -903,7 +903,7 @@ async function openPlaza() {
 // AI 助手：首次进入时加载；工具在浏览器里执行（装配引擎、击杀记录接口、ESI）
 let aiLoading = null;
 function loadAiModule() {
-  if (!aiLoading) aiLoading = import('./ai.js?v=v25').then((m) => {
+  if (!aiLoading) aiLoading = import('./ai.js?v=v26').then((m) => {
     m.initAi({
       esc, formatISK, formatNumber, showToast, copyText, store, server: SERVER, fetchESI, esiAuthFetch, esiAuthFetchPaged, resolveTypeNames, resolveNames,
       hasEsiToken: () => Boolean((state.esiToken || readEsiToken())?.access_token),
@@ -956,11 +956,14 @@ function loadAbyssModule() {
 // 角色交易（宁静服：官方论坛 Character Bazaar）：首次进入时加载
 let bazaarLoading = null;
 function loadBazaarModule() {
-  if (!bazaarLoading) bazaarLoading = import('./bazaar.js?v=v23').then((m) => {
+  if (!bazaarLoading) bazaarLoading = import('./bazaar.js?v=v24').then((m) => {
     m.initBazaar({ esc, formatNumber, formatISK, iskFull: isIskFull, showToast, fetchESI, store, getLivePrices: getLiveHubPrices, fitData: () => loadFittingModule().then((f) => f.fitData()), closeDrawer: () => { if (MOBILE_QUERY.matches) closeDrawer(); },
       // 曙光服角色挂售：已绑定的角色与各自的令牌
       copyText, accountToken, openEsiBind: () => { switchView('profile'); openEsiModal(); },
-      esiAccounts: () => readEsiAccounts().map((a) => ({ id: a.character_id, name: a.character_name || String(a.character_id) })) });
+      esiAccounts: () => readEsiAccounts().map((a) => ({ id: a.character_id, name: a.character_name || String(a.character_id) })),
+      // 资产分析：默认交易中心（宁静 / 晨曦为吉他）的最低卖价、最高收价，和全站估值共用缓存；声望：NPC 势力 / 军团名称
+      hubPrices: async (ids) => { const r = REGIONS[0]; await fetchHubPrices(r, ids); return { hub: r.hub.name, get: (id) => hubPrice(r, id) || null }; },
+      npcNames: npcNamer });
     return m;
   }).catch((error) => { bazaarLoading = null; throw error; });
   return bazaarLoading;
@@ -1082,7 +1085,7 @@ async function getHubSellOrders(ids) {
 // 制造：首次进入时加载
 let industryLoading = null;
 function loadIndustryModule() {
-  if (!industryLoading) industryLoading = import('./industry.js?v=v82').then((m) => {
+  if (!industryLoading) industryLoading = import('./industry.js?v=v83').then((m) => {
     m.initIndustry({ addToCart, allChars,
       esc, formatISK, formatNumber, formatPrice, showToast, copyText, store, fetchESI,
       getHubPrices: getJitaPrices, getLiveHubPrices, getHubSellOrders, getCharacterSkills, getCharacterImplants, esiAuthFetch, esiAuthFetchPaged, ensureEsiToken,
@@ -1192,7 +1195,7 @@ async function openCourier() {
 // 合同（公开合同存档 + 我的个人 / 军团 / 联盟合同）：首次进入时加载
 let contractsLoading = null;
 function loadContractsModule() {
-  if (!contractsLoading) contractsLoading = import('./contracts.js?v=v14').then((m) => {
+  if (!contractsLoading) contractsLoading = import('./contracts.js?v=v15').then((m) => {
     m.initContracts({
       esc, formatISK, formatPrice, formatNumber, fetchESI, resolveTypeNames, resolveNames, officialName, locationName, loadNpcNames, typeName,
       valuation, valuationCard, store, game: gameActions, regions: REGIONS, marketRegions: () => state.marketRegions, loadMarketRegions,
@@ -1289,7 +1292,7 @@ async function openPi() {
 // 模拟装配：模块与数据（约 450 KB 压缩后）首屏后空闲时预加载，或首次进入时加载
 let fittingLoading = null;
 function loadFittingModule() {
-  if (!fittingLoading) fittingLoading = import('./fitting.js?v=v361').then((m) => {
+  if (!fittingLoading) fittingLoading = import('./fitting.js?v=v362').then((m) => {
     m.initFitting({ addToCart,
       esc, formatNumber, formatISK, showToast, copyText, store, debounce, getMarketPriceMap, getInsurance, valuation, fetchESI,
       getCharacterSkills, getCharacterImplants, getCurrentShip, esiFetch: esiAuthFetch, getEsiToken: ensureEsiToken,
@@ -4251,6 +4254,7 @@ function writeEsiToken(token) {
   if (token) localStorage.setItem(serverKey('eve-esi-token'), JSON.stringify(token));
   else localStorage.removeItem(serverKey('eve-esi-token'));
   updateLocRegionBtn();
+  renderCharSwitch();
   ST.refresh();   // 换了角色 / 重新绑定后重读声望
   if (!token && state.jumps) { state.jumps = null; charLoc.key = ''; updateJumpsColumn(); renderOrders(); }
 }
@@ -4553,11 +4557,11 @@ function getInsurance() {
 // ESI 的 NPC 军团资料没有阵营字段，军团 -> 阵营取 SDE 生成的 npc-corp-faction.json（build_npc.mjs）
 const stationOwners = new Map();
 let corpFactionPromise = null;
+const loadCorpFaction = () => (corpFactionPromise ||= fetch('./npc-corp-faction.json?v=2').then((r) => r.json()).catch(() => { corpFactionPromise = null; return { corps: {}, factions: {} }; }));
 function stationOwner(stationId) {
   if (!stationOwners.has(stationId)) {
-    if (!corpFactionPromise) corpFactionPromise = fetch('./npc-corp-faction.json?v=2').then((r) => r.json()).catch(() => { corpFactionPromise = null; return { corps: {}, factions: {} }; });
     const p = (async () => {
-      const [st, table] = await Promise.all([fetchESI('/universe/stations/' + stationId + '/'), corpFactionPromise]);
+      const [st, table] = await Promise.all([fetchESI('/universe/stations/' + stationId + '/'), loadCorpFaction()]);
       const faction = table.corps[st.owner] || 0;
       return { corp: st.owner, faction, factionName: table.factions[faction] || '' };
     })();
@@ -4565,6 +4569,13 @@ function stationOwner(stationId) {
     stationOwners.set(stationId, p);
   }
   return stationOwners.get(stationId);
+}
+
+// NPC 势力 / 军团 / 代理人的官方名称（角色交易里的声望用）：{ factions: Map(势力ID -> 名称，不含「未知」), name(id) }
+async function npcNamer() {
+  const [table] = await Promise.all([loadCorpFaction(), loadNpcNames()]);
+  const factions = new Map(Object.entries(table.factions || {}).filter(([id]) => id !== '500021').map(([id, n]) => [Number(id), n]));
+  return { factions, name: (id) => factions.get(Number(id)) || officialName(id) || null };
 }
 
 // 已绑定角色当前的植入体（需要 esi-clones.read_implants.v1）
@@ -7425,6 +7436,7 @@ function switchEsiAccount(id) {
 }
 
 function renderEsiAccounts() {
+  renderCharSwitch();
   const box = $('profileAccounts');
   if (!box) return;
   const list = readEsiAccounts();
@@ -7440,6 +7452,101 @@ function renderEsiAccounts() {
       <img src="${eveImage('characters/' + a.character_id + '/portrait', 64)}" alt="" width="24" height="24" loading="lazy"><span>${esc(a.character_name || '角色 ' + a.character_id)}</span>${loc ? icon('pin') : ''}</button>`;
   }).join('') + `<button type="button" class="account-chip account-add" data-account-add title="再绑定一个角色">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg><span>添加角色</span></button>`;
+}
+
+// 顶栏快捷切换角色（服务器切换旁边）：游戏内邮件、星图设定目的地等都发给这里选中的角色，多开时不用进个人中心换
+// 全部角色模式下只换定位角色，页面仍合在一起看
+function charSwitchHtml() {
+  const list = readEsiAccounts();
+  const me = myCharacterId();
+  const all = allMode();
+  const CHECK = '<svg class="sm-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>';
+  return `<div class="server-menu-head">${all ? '全部角色 · 选择定位角色' : '切换角色'}</div>` +
+    list.map((a) => {
+      const on = a.character_id === me;
+      return `<button type="button" role="menuitemradio" aria-checked="${on}" data-char-switch="${a.character_id}">` +
+        `<img src="${eveImage('characters/' + a.character_id + '/portrait', 64)}" alt="" width="28" height="28" loading="lazy">` +
+        `<span class="sm-text"><b translate="no">${esc(a.character_name || '角色 ' + a.character_id)}</b></span>${CHECK}</button>`;
+    }).join('') +
+    '<div class="cm-sep" role="separator"></div>' +
+    `<button type="button" role="menuitem" class="cm-act" data-char-add><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg><span class="sm-text">添加角色</span></button>` +
+    `<button type="button" role="menuitem" class="cm-act" data-char-profile>${icon('user')}<span class="sm-text">个人中心</span></button>`;
+}
+
+let charMenuHtml = '';
+function renderCharSwitch() {
+  const box = $('charSwitch');
+  if (!box) return;
+  const list = readEsiAccounts();
+  const me = list.find((a) => a.character_id === myCharacterId()) || null;
+  box.hidden = !me;
+  if (!me) { closeCharMenu(); return; }
+  const name = me.character_name || '角色 ' + me.character_id;
+  const img = $('charSwitchAvatar');
+  const src = eveImage('characters/' + me.character_id + '/portrait', 64);
+  if (img.getAttribute('src') !== src) img.src = src;
+  $('charSwitchName').textContent = name;
+  const btn = $('charSwitchBtn');
+  btn.title = (allMode() ? '全部角色 · 定位角色 ' : '当前角色 ') + name + (list.length > 1 ? ' · 点击切换' : '');
+  btn.setAttribute('aria-label', btn.title);   // 手机上只有头像
+  const menu = $('charMenu');
+  if (menu.hidden) return;
+  // 菜单开着时内容有变才重画（全部角色合并数据时会反复调到这里），焦点留在原来那一行
+  const html = charSwitchHtml();
+  if (html === charMenuHtml) return;
+  const at = document.activeElement?.closest?.('#charMenu [data-char-switch]')?.dataset.charSwitch;
+  menu.innerHTML = charMenuHtml = html;
+  if (at) menu.querySelector(`[data-char-switch="${at}"]`)?.focus();
+}
+
+function closeCharMenu() {
+  const menu = $('charMenu');
+  if (!menu || menu.hidden) return;
+  menu.hidden = true;
+  $('charSwitchBtn').setAttribute('aria-expanded', 'false');
+}
+
+function initCharSwitch() {
+  const server = document.querySelector('.header-actions .server-switch');
+  if (!server) return;
+  server.insertAdjacentHTML('afterend', `<div class="char-switch" id="charSwitch" hidden>
+      <button class="char-btn" id="charSwitchBtn" type="button" aria-haspopup="menu" aria-expanded="false">
+        <img id="charSwitchAvatar" alt="" width="24" height="24"><span class="char-name" id="charSwitchName" translate="no"></span>
+        <svg class="server-caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+      </button>
+      <div class="server-menu char-menu" id="charMenu" role="menu" aria-label="切换角色" hidden></div>
+    </div>`);
+  const btn = $('charSwitchBtn'), menu = $('charMenu');
+  const open = () => {
+    menu.innerHTML = charMenuHtml = charSwitchHtml();
+    menu.hidden = false;
+    menu.style.right = '';
+    const left = menu.getBoundingClientRect().left;
+    if (left < 8) menu.style.right = `${left - 8}px`;   // 很窄的手机上往右挪，不出屏幕左边
+    btn.setAttribute('aria-expanded', 'true');
+    (menu.querySelector('[aria-checked="true"]') || menu.querySelector('button'))?.focus();
+  };
+  btn.addEventListener('click', () => (menu.hidden ? open() : closeCharMenu()));
+  $('serverStatus')?.addEventListener('click', closeCharMenu);   // 服务器按钮会拦住冒泡，打开它时这里先收起
+  document.addEventListener('click', (e) => { if (!e.target.closest('#charSwitch')) closeCharMenu(); });
+  menu.addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    closeCharMenu();
+    if (b.hasAttribute('data-char-add')) { switchView('profile'); openEsiModal(); return; }
+    if (b.hasAttribute('data-char-profile')) { switchView('profile'); return; }
+    if (b.dataset.charSwitch) switchEsiAccount(Number(b.dataset.charSwitch));
+  });
+  menu.addEventListener('keydown', (e) => {
+    const items = [...menu.querySelectorAll('button')];
+    const i = items.indexOf(document.activeElement);
+    if (e.key === 'Escape') { closeCharMenu(); btn.focus(); }
+    else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      items[(i + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length].focus();
+    }
+  });
+  renderCharSwitch();
 }
 
 function openEsiModal(scopeFocus) {
@@ -7839,6 +7946,7 @@ function init() {
   initTheme();
   if (ECHOES) hidePcOnly();
   initServerSwitch();
+  if (!ECHOES) initCharSwitch();   // 要在 initNavigation 之前：小按钮排在它后面
   if (!ECHOES) initBattleWatch();
   initNavigation();
   initMobileNav();

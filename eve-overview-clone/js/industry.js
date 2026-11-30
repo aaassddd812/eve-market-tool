@@ -7,6 +7,7 @@
 //   有军团蓝图权限时再列军团机库里的蓝图（ind-plan.js 的 loadCorpBps），可按机库分部筛选。
 // 制造规划 / 库存可造、计算器里的解码器对比、发明次数、ME 影响、研究与拷贝：见 ind-plan.js。
 // 设施：成品（F.fac，可选「自动」按产品挑我的建筑里加成最好的）、自制组件（F.cfac）、发明 / 研究 / 拷贝（F.ifac）、反应（F.rfac）分开选，见 facilityFor。
+//   计算器材料表、生产链里还可以给每个自制组件单独选建筑（F.pfac，按组件记住，制造规划也照它）；制造规划多选建筑时按任务挑（setFacHook）。
 // 利润排行的价格与成交量先用交易中心快照（/api/v1/hubs/arbitrage），综合评分 = 每小时利润、日均成交额、利润率、买卖价差加权。
 // NPC 蓝图：npc-bp.json（build_npc_bp.mjs 生成），侧栏「NPC 蓝图」页与计算器蓝图卡片。
 // 蓝图价格：市场有售的原图用吉他卖价；市场没有的（拷贝、派系等）用公开合同最低价（击杀记录服务 /api/kb/bpprices，
@@ -21,8 +22,8 @@
 //          × 蓝图要求的专属技能（industry-data 的 skt：T2 要求的工程学 / 物理学、高级舰船建造研究等每级 1%）× 制造植入体（BX-801/802/804）
 //   发明成功率 = 基础 × (1 + 科学技能之和/30 + 加密技能/40) × 解码器倍数；发明安装费以产品 EIV 的 2% 为基数
 import { SERVER, HUB, HUB_NAME, serverKey } from './server.js?v=s4';
-import * as Plan from './ind-plan.js?v=v21';
-import * as Chain from './ind-chain.js?v=5';
+import * as Plan from './ind-plan.js?v=v22';
+import * as Chain from './ind-chain.js?v=6';
 import * as IS from './ind-structs.js?v=6';
 import { skPage } from './skeleton.js?v=v18';
 import { exportCsv, exportBtnHtml } from './csv-export.js?v=2';
@@ -76,7 +77,8 @@ const F = {
   tab: 'calc', sys: JITA, fac: 'npc', rig: 0, rfac: 35836, rrig: 0, tax: 1, reproc: 69.6, oreM3: 0,
   mat: 'sell', prod: 'sell', skills: 'all5', me: 10, te: 20, subMe: 10, imp: { m: 0, me: 0, te: 0, c: 0 },
   scope: 'region', jumps: 10, sec: { high: true, low: true, null: false },
-  rankCat: 'all', rankTech: 'all', rankAct: 'm', rankSkill: false, rankOwned: false, rankVol: 0, rankScore: 0, rankSort: 'ph', rankDir: 'desc', rankSize: 100, rankNoOrders: false, idx: 'manufacturing', whereSort: null, whereDir: 'asc', matSort: null, matDir: 'desc'
+  rankCat: 'all', rankTech: 'all', rankAct: 'm', rankSkill: false, rankOwned: false, rankVol: 0, rankScore: 0, rankSort: 'ph', rankDir: 'desc', rankSize: 100, rankNoOrders: false, idx: 'manufacturing', whereSort: null, whereDir: 'asc', matSort: null, matDir: 'desc',
+  pfac: {}   // 自制组件单独选的建筑：组件 -> 'npc' | 'auto' | 's:建筑'
 };
 const C = { pid: 0, runs: 1, me: null, te: null, dec: 0, invent: true, build: new Set(), bpMode: null, bpoRuns: 100 };
 const SIDE = { q: '', open: new Set(), pane: 'catalog' };   // pane：侧栏标签 catalog 物品分类 / recent 最近查看
@@ -112,6 +114,7 @@ export function initIndustry(context) {
   const saved = ctx.store.getJSON(STORE_KEY, {}) || {};
   Object.assign(F, saved);
   F.sec = { high: true, low: true, null: false, ...(saved.sec || {}) };
+  F.pfac = saved.pfac && typeof saved.pfac === 'object' && !Array.isArray(saved.pfac) ? { ...saved.pfac } : {};
   if (ctx.store.get(SIDE_PANE_KEY) === 'recent') SIDE.pane = 'recent';
   if (F.rankSort === 'run') F.rankSort = 'profit';   // 旧版「每流程利润」按钮
   if (!RANK_SORT_DIR[F.rankSort]) { F.rankSort = 'ph'; F.rankDir = 'desc'; }
@@ -347,8 +350,25 @@ function bpPrices(pid) {
 //   F.fac = 'auto'：每个产品从「我的建筑」里挑能做这项活动、对它加成最好的一座（先比材料、再比时间、再比安装费）
 //   F.cfac：自制组件（制造规划 / 计算器里选了自制的材料）在哪造，空 = 和成品同一处
 //   F.ifac：发明、拷贝、研究在哪做，空 = 和制造同一处
-// role：'comp' 表示在造组件
-function facKey(act, role) {
+//   F.pfac：某个自制组件单独选的建筑（计算器材料表 / 生产链 / 制造规划启动清单里选），比 F.cfac 优先
+// role：'comp' 表示在造组件；bare：不看 F.pfac 和规划的挑选（显示「跟随设置」是哪座用）
+let facHook = null;   // 制造规划排产时按任务挑建筑（ind-plan.js）：(act, pid, role) => 建筑 key，返回空 = 照常
+const setFacHook = (fn) => { facHook = fn; };
+// 组件单独选的建筑还能用吗：建筑删了、不能做这项活动（反应只能在精炼厂，NPC 空间站不能反应）时不算
+function pfacOf(act, pid) {
+  const k = pid ? F.pfac[pid] : null;
+  if (!k || (act !== 'm' && act !== 'r')) return null;
+  if (k === 'npc') return act === 'm' ? k : null;
+  if (k === 'auto') return IS.structs().some((s) => IS.canDo(s, act)) ? k : null;
+  const s = String(k).startsWith('s:') ? IS.get(k.slice(2)) : null;
+  return s && IS.canDo(s, act) ? k : null;
+}
+function facKey(act, role, pid, bare) {
+  if (!bare) {
+    const h = facHook?.(act, pid, role);
+    if (h) return h;
+    if (role === 'comp') { const k = pfacOf(act, pid); if (k) return k; }
+  }
   if (act === 'r') return F.rfac;
   if (act !== 'm') return F.ifac || F.fac;
   return role === 'comp' && F.cfac ? F.cfac : F.fac;
@@ -364,8 +384,8 @@ function autoStruct(act, pid) {
   }
   return best?.st || null;
 }
-function facilityFor(act, pid, role) {
-  const key = facKey(act, role);
+function facilityFor(act, pid, role, bare) {
+  const key = facKey(act, role, pid, bare);
   const s = key === 'auto' ? autoStruct(act, pid) : typeof key === 'string' && key.startsWith('s:') ? IS.get(key.slice(2)) : null;
   if (s && IS.canDo(s, act)) {
     const g = pid ? T(pid)[2] : 0;
@@ -376,6 +396,20 @@ function facilityFor(act, pid, role) {
   if (key === 'npc' || !FACILITIES[F.fac] || F.fac === 'npc') return { ...FACILITIES.npc, rig: RIGS[0], npc: true, name: 'NPC 空间站' };
   return { ...FACILITIES[F.fac], rig: RIGS[F.rig], name: D.data.structures[F.fac] + (F.rig ? ' + ' + RIGS[F.rig].name + ' 改装件' : '') };
 }
+// 自制组件在哪造（F.pfac）：计算器材料表与生产链里的下拉，「跟随设置」「自动」后面写出实际用的是哪座。
+// 没有我的建筑、又只能跟随时不显示
+function pfacSel(id) {
+  const act = BP(id)?.[5];
+  if (act !== 'm' && act !== 'r') return '';
+  const list = IS.structs().filter((s) => IS.canDo(s, act));
+  const cur = pfacOf(act, id) || '';
+  const def = facilityFor(act, id, 'comp', true);
+  if (!list.length && !cur && (act === 'r' || def.npc)) return '';
+  const auto = list.length > 1 ? autoStruct(act, id) : null;
+  const opts = [['', `跟随设置 · ${def.name}`], ...(act === 'm' && (!def.npc || cur === 'npc') ? [['npc', 'NPC 空间站']] : []), ...(auto ? [['auto', `自动 · ${IS.shortName(auto)}`]] : []), ...list.map((x) => ['s:' + x.key, IS.shortName(x)])];
+  return `<select class="pi-input ind-pfac" data-ind-pfac="${id}" title="${ctx.esc(tName(id))}在哪造：按组件记住，制造规划里也照这里" aria-label="在哪造">${opts.map(([v, l]) => `<option value="${ctx.esc(v)}"${v === cur ? ' selected' : ''}${v.startsWith('s:') ? ' translate="no"' : ''}>${ctx.esc(l)}</option>`).join('')}</select>`;
+}
+const facKeyOf = (f) => (f.s ? 's:' + f.s.key : f.npc ? 'npc' : '');   // 设施对应的建筑 key（制造规划按它分组）
 const facTaxOf = (f, act) => (f.s ? IS.taxOf(f.s, act, F.tax) : f.npc ? NPC_TAX : F.tax);
 const facTax = (act, pid, role) => facTaxOf(facilityFor(act, pid, role), act);
 const sysSec = (id = F.sys) => D.sys.get(id)?.sec ?? 0.5;
@@ -398,7 +432,7 @@ function job(pid, runs, me, te, sysId, role) {
   const taxes = eiv * (facTaxOf(fac, act) + SCC) / 100;
   const skillMul = act === 'r' ? 1 - 0.04 * lvl(SKILL.reactions) : (1 - 0.04 * lvl(SKILL.industry)) * (1 - 0.03 * lvl(SKILL.advIndustry)) * bpSkillMul(pid) * (1 - impPct('m') / 100);
   const secs = time * runs * (1 - te / 100) * (1 - fac.te / 100) * (1 - (fac.rig.te * sm) / 100) * skillMul;
-  return { act, out: qty * runs, items, eiv, idx, gross, taxes, cost: gross + taxes, secs, fac: fac.name, facId: fac.s?.id || null };
+  return { act, out: qty * runs, items, eiv, idx, gross, taxes, cost: gross + taxes, secs, fac: fac.name, facId: fac.s?.id || null, fk: facKeyOf(fac) };
 }
 
 // 发明：每个 T2 流程分摊的发明成本
@@ -419,7 +453,7 @@ function invention(pid, decId = 0) {
   const dcCost = dcs.reduce((t, [id, q]) => t + q * (matPrice(id) ?? 0), 0);
   const decCost = decId ? matPrice(decId) ?? 0 : 0;
   const attempt = dcCost + decCost + jobCost;
-  return { t1bp, prob, runs, me: 2 + dec[1], te: 4 + dec[2], dcs, dcCost, decCost, jobCost, attempt, perRun: attempt / (prob * runs), secs, fac: fac.name, facId: fac.s?.id || null };
+  return { t1bp, prob, runs, me: 2 + dec[1], te: 4 + dec[2], dcs, dcCost, decCost, jobCost, attempt, perRun: attempt / (prob * runs), secs, fac: fac.name, facId: fac.s?.id || null, fk: facKeyOf(fac) };
 }
 
 // 生产 units 个 pid 的成本：材料逐个按「购买」或「自制」（C.build 中的物品）计算，自制按比例分摊。
@@ -603,10 +637,10 @@ export async function showIndustry(hash = location.hash, restored = false) {
   await loadData();
   if (!planReady) {
     planReady = true;
-    Chain.initChain({ ctx, BP, T, tName, matPrice, ICON, F, HUB: HUB_NAME, vol: (id) => D.vols?.[id], volReady: () => Boolean(D.vols) });
+    Chain.initChain({ ctx, BP, T, tName, matPrice, ICON, F, HUB: HUB_NAME, vol: (id) => D.vols?.[id], volReady: () => Boolean(D.vols), facSel: pfacSel });
     IS.initStructs({ ctx, D, F, sysLabel, onChange: () => { renderSettings(); refresh(); } });
     Plan.initPlan({ server: SERVER.id, BP_ICON, ctx, D, F, C, BP, T, tName, invFor, job, invention, calc, matPrice, matFee, prodPrice, sellFee, loadJita, fmtTime, lvl, facilityFor, facTax, facTaxOf, SCC, ICON, selectProduct, renderTab, sysSec, secMul, myBp, impPct,
-      npcBp: (bpId) => (NPC.data ? NPC.data.bp[bpId] || null : undefined), loadNpc });
+      npcBp: (bpId) => (NPC.data ? NPC.data.bp[bpId] || null : undefined), loadNpc, IS, setFacHook, pfacOf, facKeyOf, sysLabel, saveF: save });
   }
   await Promise.all([ensureSkills(), IS.loadRigs().catch(() => {})]);
   const m = /^#ind(?:\/(calc|rank|where|mine|plan|npc))?(?:\/(\d+))?/.exec(hash || '');
@@ -866,6 +900,8 @@ function drawCalc() {
     if (va == null || vb == null) return (va == null) - (vb == null);
     return (F.matDir === 'asc' ? 1 : -1) * (F.matSort === 'name' ? va.localeCompare(vb, 'zh') : va - vb);
   }) : r.rows;
+  const facCells = new Map(matList.map((m) => [m.id, m.build && m.kind === 'bp' ? pfacSel(m.id) : '']));
+  const facCol = [...facCells.values()].some(Boolean);
   const matRows = matList.map((m) => {
     const cheaper = m.canBuild && m.buildUnit != null && m.buyUnit != null ? (m.buildUnit < m.buyUnit * (1 + matFee() / 100) ? 'build' : 'buy') : null;
     return `<tr class="${m.build ? 'is-build' : ''}">
@@ -875,6 +911,7 @@ function drawCalc() {
       <td class="num">${m.buyUnit != null ? ctx.formatPrice(m.buyUnit) : '<span class="text-muted">无报价</span>'}</td>
       <td class="num">${isk(m.unitCost * m.qty)}</td>
       <td>${m.canBuild ? `<button type="button" class="ind-build-btn${m.build ? ' on' : ''}" data-ind-build="${m.id}" title="${m.kind === 'ore' ? '化矿' : '自制'}单价 ${isk(m.buildUnit)}">${m.build ? (m.kind === 'ore' ? '化矿' : '自制') : '购买'}<small>${cheaper === 'build' ? (m.kind === 'ore' ? '化矿更省' : '自制更省') : cheaper === 'buy' ? '购买更省' : ''}</small></button>` : ''}</td>
+      ${facCol ? `<td class="ind-pfac-cell">${facCells.get(m.id)}</td>` : ''}
     </tr>`;
   }).join('');
 
@@ -944,7 +981,7 @@ function drawCalc() {
       </div>
     </div>
     <div class="pi-card"><div class="pi-card-head"><h3>材料</h3>${r.rows.some((m) => m.canBuild) ? '<span class="ind-mat-bulk"><button type="button" class="btn btn-ghost" data-ind-build-all>全自制</button><button type="button" class="btn btn-ghost" data-ind-build-none>全购买</button></span>' : ''}</div>
-      <div class="pi-table-wrap"><table class="pi-table ind-mats"><thead><tr>${[['name', '材料', ''], ['base', '基础', 'num pi-hide-sm'], ['qty', '实际', 'num'], ['price', '单价', 'num'], ['total', '小计', 'num']].map(([k, l, c]) => sortTh('ind-msort', F.matSort, F.matDir, k, l, c)).join('')}<th></th></tr></thead><tbody>${matRows}</tbody></table></div></div>
+      <div class="pi-table-wrap"><table class="pi-table ind-mats"><thead><tr>${[['name', '材料', ''], ['base', '基础', 'num pi-hide-sm'], ['qty', '实际', 'num'], ['price', '单价', 'num'], ['total', '小计', 'num']].map(([k, l, c]) => sortTh('ind-msort', F.matSort, F.matDir, k, l, c)).join('')}<th></th>${facCol ? '<th>在哪造</th>' : ''}</tr></thead><tbody>${matRows}</tbody></table></div></div>
     ${r.g ? Chain.graphHtml(r.g, { reproc: F.reproc, lp: r.lp }) : ''}
     ${invHtml}
     ${bpCard(r)}
@@ -1744,6 +1781,12 @@ function refresh() {
 function onChange(e) {
   const t = e.target;
   if (planResult(F.tab === 'calc' ? Plan.onCalcEvent(e) : Plan.onPlanEvent(e))) return;
+  if (t.dataset.indPfac) {
+    const id = Number(t.dataset.indPfac);
+    if (t.value) F.pfac[id] = t.value; else delete F.pfac[id];
+    save(); drawCalc();
+    return;
+  }
   if (t.dataset.indFsel) {
     F[t.dataset.indFsel] = t.value;
     save(); renderSettings(); refresh();

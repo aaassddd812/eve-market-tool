@@ -9,7 +9,8 @@
 // 点舰船打开装配详情：看槽位与属性，从本场 / 最近常见的几套装配和自己的装配里换一套。
 // 战场统计（kb-br.js）可把一场会战双方的实际出场舰船带进来（openSim(preset)），结果旁边对照实际损失；
 // 「AT 赛」（sim-at.js）可选这一届联盟锦标赛已打过的比赛，双方选手各一行带进来（蓝队 A 方、红队 B 方），战场上像比赛直播一样显示两队名单与血条。
-import { commonFit } from './fit-kb.js?v=v30';
+import { commonFit } from './fit-kb.js?v=v31';
+import { IS_TQ } from './server.js?v=s4';
 import { createBattle, simulate } from './sim-engine.js?v=v44';
 import { initAt, openAt, loadAtData } from './sim-at.js?v=v1';
 import { bindUnit, buildUnit, pilotUnit, forcedOff, BURSTS, BURST_MULT, mean } from './sim-unit.js?v=v11';
@@ -193,10 +194,13 @@ async function limited(fn) {
   try { return await fn(); } finally { active -= 1; waiting.shift()?.(); }
 }
 // 击杀记录装配（按船型 + 指定击杀缓存，详情面板的候选列表也用它）
-// 最近常见装配：先看最近 7 天；冷门船 7 天里没人死过时，放宽到服务器保存的全部记录（仍是最近 20 次损失）
+// 最近常见装配：先看最近 7 天；冷门船 7 天里没人死过时，放宽到服务器保存的全部记录（仍是最近 20 次损失）；
+// 国服（晨曦 / 曙光）这型船一次损失都没有时，退回用宁静服的常见装配（r.tq），不然就是打不了的空船。
+// 武器没装弹药的补上一种（commonFit 的 ammo），不然模拟里这艘船打不出伤害。
 function loadKb(ship, kills = null) {
   const key = kills?.length ? ship + ':' + kills.join(',') : String(ship);
-  const get = () => (kills?.length ? commonFit(ship, { kills }) : commonFit(ship).then((r) => r || commonFit(ship, { days: 3650 })));
+  const recent = (o) => commonFit(ship, { ammo: true, ...o }).then((r) => r || commonFit(ship, { ammo: true, ...o, days: 3650 }));
+  const get = () => (kills?.length ? commonFit(ship, { kills, ammo: true }) : recent({}).then((r) => r || (IS_TQ ? null : recent({ tq: true }))));
   if (!kbCache.has(key)) kbCache.set(key, limited(get).catch((e) => { kbCache.delete(key); throw e; }));
   return kbCache.get(key);
 }
@@ -213,7 +217,7 @@ async function resolveRow(row) {
       if (row.kills?.length) { r = await loadKb(row.ship, row.kills); if (r) label = row.at ? '比赛实际装配' : `本场阵亡装配 ×${r.n}`; }
       if (!r && row.killsOther?.length) { r = await loadKb(row.ship, row.killsOther); if (r) label = row.at ? `AT 同型船实际装配 ×${r.n}` : `本场对方同型船装配 ×${r.n}`; }
     }
-    if (!r) { r = await loadKb(row.ship); if (r) label = src === 'battle' ? `本场没有阵亡 · 常见装配 ×${r.n}` : `常见装配 ×${r.n}`; }
+    if (!r) { r = await loadKb(row.ship); if (r) label = (src === 'battle' ? '本场没有阵亡 · ' : '') + `${r.tq ? '宁静服' : ''}常见装配 ×${r.n}`; }
     if (row.src !== src) return;
     if (r) {
       row.fit = ctx.normalize(r.fit);
@@ -2575,7 +2579,7 @@ export async function pilotRow(ship, fit = null, label = '', prep = null, o = {}
   if (!fit) {
     const r = await loadKb(ship).catch(() => null);
     row.fit = r ? ctx.normalize(r.fit) : emptyFit(ship);
-    row.label = r ? `常见装配 ×${r.n}` : '击杀记录里没有这型船 · 空船';
+    row.label = r ? `${r.tq ? '宁静服' : ''}常见装配 ×${r.n}` : '击杀记录里没有这型船 · 空船';
     // 船炸的时候还在太空里的无人机不会记进击杀邮件，无人机船最常见的那套经常是空舱：从同型船别的击杀记录里拿最常见的一组无人机补上
     const bw = ctx.data.types.get(ship)?.attrs.get(ctx.FE.AT.droneBandwidth) || 0;
     if (r && bw > 0 && !(row.fit.drones || []).length) {
