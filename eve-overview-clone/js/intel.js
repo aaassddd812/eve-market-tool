@@ -9,6 +9,7 @@
 // 提醒方式：提示音、网页卡片、系统通知、企业微信 / 邮箱（alert-push.js，在「微信 / 邮箱」标签页设置，这里只开关）、游戏内邮件（与击杀预警共用收件人与发信间隔，alert-mail.js；一段时间里的提醒合并成一封，
 //   多个标签页都在监听时按消息去重，邮件只发一次、提示音与系统通知只响一次；收件人在「邮件」标签页设置，这里勾选发给谁；英文界面发英文邮件）。设置面板是右上角铃铛「预警」弹窗的「本地日志」标签页（alert-center.js）。
 // 声望：绑定 ESI 且授权了联系人时，报告人名字前显示声望小标（standings.js，按名字查角色 ID）。
+// 人名：敌情消息里报的人和报告人按名字查成角色（ESI /universe/ids/，只发可能是名字的几个词），最近消息、网页卡片里是链接，悬浮窗里点了看他的击杀记录（见「消息里的人名」）。
 // 文件编码：聊天记录是 UTF-16 LE（带 BOM），游戏日志是 UTF-8；按 BOM 判断。文件名「频道名_YYYYMMDD_HHMMSS_角色ID.txt」。
 // 频道翻译：勾选的频道（或全部频道，含本地）里别的语言的消息翻译成界面语言，和界面语言相同、翻译后没变化的不显示。只在开启后把这些频道的消息发去翻译。
 //   经本站 /api/kb/translate 翻译（服务器配了有道就用有道，否则谷歌）：游戏名词用游戏内的名字——消息里认出的星系名随请求带上目标语言的名字，
@@ -483,7 +484,7 @@ function publishFloat() {
       on: !LOCKED && T.on, locked: LOCKED, idle: MANUAL && T.on && !S.timer, status: status().text, range: S.here == null ? null : T.jumps,
       items: S.reports.filter(near).slice(0, 40).map((r) => ({
         key: sigOf(r), type: r.type, clear: r.clear, jumps: r.jumps, system: r.system || 0, name: r.name || '', kw: r.kw || '',
-        who: r.who, msg: r.msg, channel: r.channel, at: r.at || +r.time, alert: Boolean(r.alert), mark: markOf(r)
+        who: r.who, whoId: r.whoId || 0, msg: r.msg, names: r.names || [], channel: r.channel, at: r.at || +r.time, alert: Boolean(r.alert), mark: markOf(r)
       }))
     });
     FF.publish('chat', {
@@ -608,12 +609,114 @@ async function intel(channel, who, msg, time) {
   const clear = matchWords(msg, T.clearWords.split(/\s+/));
   for (const id of systems) {
     const r = { type: 'intel', time, channel, who, msg, system: id, name: sysName(id), clear: Boolean(clear), jumps: jumpsTo(id), at: Date.now() };
+    pilotQueue(r);
     S.marks.set(id, { clear: r.clear, at: r.at });
     if (!r.clear && (S.here == null || (r.jumps != null && r.jumps <= T.jumps))) raise(r);
     else pushReport(r);
   }
   publishMarks();
 }
+
+// ---------- 消息里的人名 ----------
+// 敌情消息里报的人（游戏里拖进聊天的人名，日志里只剩文字）：星系名以外，把相邻的 1～3 个词（词之间只隔一个空格）拼起来，
+// 用 ESI /universe/ids/ 按名字查角色（公开接口，不用授权；只发这些词，不发整条消息）。
+// ESI 按名字查不分大小写，Red、Gate、Clear、local 这种词都有同名角色：预警里的常用词不查；同名的舰船、物品、星系、星域、势力也不算人名（「Sabre」报的是船）。
+// 查到的、查不到的都记在内存里；查失败的 1 分钟后再试，ESI 回 4xx 时 10 分钟内不再查（免得一直报错）。
+// 查到后 r.names = [[开始, 长度, 角色 ID], …]、r.whoId = 报告人角色 ID：最近消息、网页卡片里是链接（打开击杀里的人物页），悬浮窗里点了看他的击杀记录。
+const PILOT_STOP = new Set(('nv clr clear cleared red reds neut neuts neutral neutrals hostile hostiles blue blues white whites gate gates local spike docked dock undock undocked '
+  + 'gone ess safe cyno cynos bubble bubbles bubbled camp camped camping gang fleet fleets inbound incoming outbound jump jumped jumping warp warped warping tackle tackled '
+  + 'cloak cloaky cloaked covops recon bomber bombers titan titans dread dreads carrier carriers super supers fax hic dic inty frig frigs dessie cruiser cruisers bc bs ship ships '
+  + 'pod pods podded kill killed dead loss status here there now still also near the and with via for from out plus more many few some all one two three four five six seven eight nine ten '
+  + 'eye eyes scout scouts afk ping pinged help need pls please rat rats ratting belt belts anom anoms site sites pocket station citadel keepstar fort astra structure wormhole sig sigs '
+  + 'probe probes probing dscan scan solo small big large huge unknown alt alts mixed moving heading towards going coming leaving landed sitting holding waiting watch careful '
+  + 'hunter hunters hunting gank ganked gankers pirate pirates enemy enemies friendly yes lol '
+  + '红名 白名 中立 敌人 敌对 敌情 门口 星门 干净 安全 没人 平安 本地 舰队 隐形 隐身 侦察 泡泡 跳门 小心 注意 卡门 堵门 蹲门 停靠 出站 进站 旗舰 泰坦 无畏 航母 超旗').split(' '));
+const pilotIds = new Map();    // 小写名字 → 角色 ID（0 = 不是角色）
+const pilotTried = new Map();  // 小写名字 → 上次查询时间（查失败时）
+let pilotQ = new Set(), pilotTimer = 0, pilotOff = 0;
+const isSysMsg = (who) => /^EVE\s*(System|系统)$/i.test(who) || who === 'EVE 系统';
+// 可能是人名的片段：[开始, 长度, 文字]
+function pilotSpans(msg) {
+  const words = [...msg.matchAll(/[^\s,，、。;；:：|/\\()（）[\]【】<>《》"“”!！?？*+=~#@&^`]+/gu)].map((m) => ({ s: m.index, e: m.index + m[0].length }));
+  const out = [];
+  for (let i = 0; i < words.length; i++) {
+    for (let k = 1; k <= 3 && i + k <= words.length; k++) {
+      if (k > 1 && msg.slice(words[i + k - 2].e, words[i + k - 1].s) !== ' ') break;
+      const s = words[i].s, e = words[i + k - 1].e, text = msg.slice(s, e);
+      if (pilotOk(text)) out.push([s, e - s, text]);
+    }
+  }
+  return out;
+}
+function pilotOk(text) {
+  const low = text.toLowerCase();
+  if (text.length > 37 || text.length < (/[㐀-鿿]/.test(text) ? 2 : 3) || !/\p{L}/u.test(text)) return false;
+  if (PILOT_STOP.has(low) || T.clearWords.toLowerCase().split(/\s+/).includes(low)) return false;
+  const N = S.names;
+  // 星系名、编号星系的前缀（「1DQ」）
+  return !N || (!N.byName.has(low) && !(/^[a-z0-9-]+$/.test(low) && /\d/.test(low) && N.prefix.some((x) => x.startsWith(low))));
+}
+// 新消息：要查的片段排队，已经都查过的直接标上
+function pilotQueue(r) {
+  if (isSysMsg(r.who)) return;
+  const need = [r.who, ...pilotSpans(r.msg).map((x) => x[2])].filter((t) => t && !pilotIds.has(t.toLowerCase()));
+  pilotApply(r);
+  if (!need.length) return;
+  need.forEach((t) => pilotQ.add(t));
+  if (!pilotTimer) pilotTimer = setTimeout(pilotFlush, 300);
+}
+function pilotApply(r) {
+  const names = [];
+  let end = -1;
+  // 从左往右，同一个位置取最长的
+  for (const [s, l, t] of pilotSpans(r.msg).sort((a, b) => a[0] - b[0] || b[1] - a[1])) {
+    if (s < end) continue;
+    const id = pilotIds.get(t.toLowerCase());
+    if (id) { names.push([s, l, id]); end = s + l; }
+  }
+  r.names = names;
+  r.whoId = pilotIds.get(String(r.who || '').toLowerCase()) || 0;
+}
+async function pilotFlush() {
+  pilotTimer = 0;
+  const now = Date.now();
+  const list = [...new Map([...pilotQ].map((t) => [t.toLowerCase(), t])).values()].filter((t) => !pilotIds.has(t.toLowerCase()) && !(pilotTried.get(t.toLowerCase()) > now - 60e3));
+  pilotQ = new Set();
+  if (!list.length || now < pilotOff) return;
+  for (let i = 0; i < list.length; i += 500) {
+    const part = list.slice(i, i + 500);
+    part.forEach((t) => pilotTried.set(t.toLowerCase(), now));
+    try {
+      const res = await fetch(ctx.esiUrl('/universe/ids/'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(part) });
+      if (!res.ok) { if (res.status >= 400 && res.status < 500) { pilotOff = Date.now() + 10 * 60e3; break; } continue; }
+      const d = await res.json();
+      const other = new Set(['inventory_types', 'systems', 'constellations', 'regions', 'factions'].flatMap((k) => (d[k] || []).map((x) => x.name.toLowerCase())));
+      for (const c of d.characters || []) if (!other.has(c.name.toLowerCase())) pilotIds.set(c.name.toLowerCase(), c.id);
+      for (const t of part) { const k = t.toLowerCase(); if (!pilotIds.has(k)) pilotIds.set(k, 0); pilotTried.delete(k); }
+    } catch { /* 1 分钟后再试 */ }
+  }
+  if (pilotIds.size > 20000) [...pilotIds.keys()].slice(0, 10000).forEach((k) => pilotIds.delete(k));
+  let hit = false;
+  for (const r of S.reports) {
+    if (r.type !== 'intel' || isSysMsg(r.who)) continue;
+    const before = JSON.stringify([r.names, r.whoId]);
+    pilotApply(r);
+    if (JSON.stringify([r.names, r.whoId]) !== before) { hit = true; if (r.card?.isConnected) paintCard(r); }
+  }
+  if (hit) notify();
+}
+// 消息原文里的人名换成链接（最近消息、网页卡片）
+function linkMsg(r) {
+  const esc = ctx.esc;
+  let out = '', at = 0;
+  for (const [s, l, id] of r.names || []) {
+    out += esc(r.msg.slice(at, s)) + `<a class="kb-link" href="#kb/character/${id}" translate="no">${esc(r.msg.slice(s, s + l))}</a>`;
+    at = s + l;
+  }
+  return out + esc(r.msg.slice(at));
+}
+const whoHtml = (r) => (r.whoId ? `<a class="kb-link" href="#kb/character/${r.whoId}" translate="no">${ctx.esc(r.who)}</a>` : ctx.esc(r.who));
+
 function pushReport(r) {
   S.reports.unshift(r);
   S.reports.length = Math.min(S.reports.length, 60);
@@ -710,7 +813,8 @@ function card(title, body, r) {
     layer.addEventListener('click', (e) => {
       const c = e.target.closest('.ka-card');
       if (!c) return;
-      if (!e.target.closest('[data-ka-close]') && c.dataset.sys) ctx.openMapSystem(Number(c.dataset.sys));
+      // 点人名：链接自己打开人物页，卡片收起
+      if (!e.target.closest('[data-ka-close], a.kb-link') && c.dataset.sys) ctx.openMapSystem(Number(c.dataset.sys));
       c.remove();
     });
   }
@@ -718,11 +822,17 @@ function card(title, body, r) {
   const el = document.createElement('div');
   el.className = 'ka-card intel-card' + (r.jumps === 0 ? ' here' : '');
   if (r.system) el.dataset.sys = r.system;
-  el.innerHTML = `<div class="ka-head"><span class="ka-badge">${r.type === 'intel' ? '敌情' : r.type === 'kw' ? '关键词' : '日志'}</span><b>${ctx.esc(title)}</b><button class="ka-close" data-ka-close aria-label="关闭">×</button></div>
-    <div class="ka-body">${r.who ? ST.badge(ST.entByName(r.who)) : ''}${ctx.esc(body)}</div><div class="ka-meta">${ctx.esc(r.channel)} · ${r.time.toLocaleTimeString('zh-CN', { hour12: false })}${r.system ? ' · 点击在星图查看' : ''}</div>`;
+  r.card = el;
+  r.cardTitle = title;
+  paintCard(r);
   box.prepend(el);
   while (box.children.length > 4) box.lastChild.remove();
   setTimeout(() => el.remove(), 30e3);
+}
+// 卡片内容：人名晚到（ESI 查完）时再画一次
+function paintCard(r) {
+  r.card.innerHTML = `<div class="ka-head"><span class="ka-badge">${r.type === 'intel' ? '敌情' : r.type === 'kw' ? '关键词' : '日志'}</span><b>${ctx.esc(r.cardTitle)}</b><button class="ka-close" data-ka-close aria-label="关闭">×</button></div>
+    <div class="ka-body">${r.who ? ST.badge(ST.entByName(r.who)) + whoHtml(r) + '：' : ''}${linkMsg(r)}</div><div class="ka-meta">${ctx.esc(r.channel)} · ${r.time.toLocaleTimeString('zh-CN', { hour12: false })}${r.system ? ' · 点击在星图查看' : ''}</div>`;
 }
 
 // ---------- 面板（「预警」弹窗的「本地日志」标签页）----------
@@ -817,9 +927,9 @@ function drawPanel() {
       ${sw('gameOn', '开启游戏日志提醒', '', '战斗、通知等游戏日志里出现关键词就提醒')}
       ${wordList('gameWords', '关键词，例如 warp scramble、跃迁扰断、被锁定')}
     </div>`)}
-    ${sec('最近消息', S.reports.length ? `<ul class="ka-history">${S.reports.map((r) => `<li${r.system ? ` data-in-sys="${r.system}"` : ''}>
+    ${sec('最近消息', S.reports.length ? `<ul class="ka-history intel-msgs">${S.reports.map((r) => `<li${r.system ? ` data-in-sys="${r.system}"` : ''}>
       <span class="ka-badge${r.clear ? ' clear' : ''}">${r.type !== 'intel' ? (r.type === 'kw' ? '关键词' : '日志') : r.clear ? '平安' : r.jumps == null ? '敌情' : r.jumps + ' 跳'}</span>
-      <span>${r.system ? `<b>${ctx.esc(r.name)}</b> ` : ''}${r.who ? ST.badge(ST.entByName(r.who)) + ctx.esc(r.who + '：') : ''}${ctx.esc(r.msg)}<small> · ${ctx.esc(r.channel)}</small></span><small>${ago(r.at)}</small></li>`).join('')}</ul>` : '<p class="ka-empty">还没有消息</p>')}`;
+      <span>${r.system ? `<b>${ctx.esc(r.name)}</b> ` : ''}${r.who ? ST.badge(ST.entByName(r.who)) + whoHtml(r) + '：' : ''}${linkMsg(r)}<small> · ${ctx.esc(r.channel)}</small></span><small>${ago(r.at)}</small></li>`).join('')}</ul>` : '<p class="ka-empty">还没有消息</p>')}`;
 }
 
 // 国服桌面版：只留文件夹一栏，按钮和总开关变灰不能点，其余设置不显示
@@ -883,6 +993,7 @@ async function onClick(e) {
   if (wadd) { const k = wadd.dataset.inWadd; addWord(k, panel.querySelector(`[data-in-word="${k}"]`).value); return; }
   const wdel = t('[data-in-wdel]');
   if (wdel) { const [k, i] = wdel.dataset.inWdel.split(':'); update({ [k]: T[k].filter((_, n) => n !== Number(i)) }); return; }
+  if (t('a.kb-link')) { shell.close(); return; }   // 消息里的人名：链接自己打开人物页
   const sys = t('[data-in-sys]');
   if (sys) { shell.close(); ctx.openMapSystem(Number(sys.dataset.inSys)); return; }
   if (t('[data-in-testmail]')) {

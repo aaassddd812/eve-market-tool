@@ -61,7 +61,7 @@ function save() { ctx.store.set(STORE_KEY, JSON.stringify({ lang: S.lang, order:
 export function initBazaar(context) { ctx = context; load(); BS.setHelpers({ esc: ctx.esc, formatNumber: ctx.formatNumber }); }
 const IS_CBG = SERVER.id === 'serenity';
 let CBG = null;
-const cbgModule = () => (CBG ||= import('./bazaar-cbg.js?v=17').then((m) => { m.initCbg(ctx); return m; }));
+const cbgModule = () => (CBG ||= import('./bazaar-cbg.js?v=18').then((m) => { m.initCbg(ctx); return m; }));
 const IS_SALE = SERVER.id === 'infinity';
 let SALE = null;
 const saleModule = () => (SALE ||= import('./bazaar-sale.js?v=10').then((m) => { m.initSale(ctx); return m; }));

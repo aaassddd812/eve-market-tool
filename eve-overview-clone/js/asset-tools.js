@@ -1,10 +1,12 @@
-// ===== 资产页扩展：净值趋势、清仓小助手 =====
+// ===== 资产页扩展：净值趋势、清仓小助手、交易中心资产的近期涨跌 =====
 // 净值趋势：每次打开资产页记一笔（每个角色每天一条，保留一年）：资产按卖价 / 收价估值、订单（卖单货值 + 收单托管）、钱包；
 //          画成折线，看资产总值随时间的变化。只存在本机浏览器，换设备或清缓存就没了。
 // 清仓小助手：把资产按物品合计，对比五个交易中心「直接卖给收单」与「挂卖单」的税后所得，
 //          给出每种物品去哪卖、怎么卖；挂单要按成交量估算多久卖完（超过 7 天的建议直接卖收单），按交易中心分组可复制清单。
 //          行情用击杀记录服务的交易中心快照（/api/v1/hubs/arbitrage，每 30 分钟汇总），未计运费，物品不在交易中心时要自己运过去。
-let ctx;   // esc, formatISK, formatNumber, typeName, serverKey, store, TF, server, regions, showToast, isActive
+// 近期涨跌：物品就在交易中心空间站（吉他 4-4 等，可以直接挂单 / 卖给收单）时，按所在星域 ESI 每日成交历史看最近几天的价格，
+//          近期上涨的提示「可考虑出货」（见下面「近期涨跌」一节）。
+let ctx;   // esc, formatISK, formatNumber, typeName, serverKey, store, TF, server, regions, showToast, isActive, regionHistory
 const $ = (id) => document.getElementById(id);
 const DAY = 86400e3;
 const KEEP = 366;
@@ -65,6 +67,72 @@ export function bindNetWorth(box, charts) {
     .map((p) => ({ t: localDay(p.d), total: total(p), s: p.s, o: p.o, w: p.w }));
   const date = (t, long) => { const d = new Date(t); return long ? d.toLocaleDateString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', weekday: 'short' }) : `${d.getMonth() + 1}/${d.getDate()}`; };
   charts.drawNetWorth(plot, pts, { isk: (v) => ctx.formatISK(v), date });
+}
+
+// ---------- 近期涨跌 ----------
+// 近 3 天 = 最近 3 个交易日的成交均价（按成交量加权），和它之前 30 天里每日成交均价的中位数比（中位数不怕个别日子的乱价）。
+// 涨了 5% 以上、并且最近一天还高出 3% 以上（没有跌回去）才提示「可考虑出货」。
+// 不算的：之前 30 天里成交不到 10 天（价格不连续）、最近 3 个交易日不在近 6 天内（最近没什么成交）。
+// 每种物品查一次所在星域的历史（本次打开网页内缓存），只查本站估值最高的 TREND_MAX 种，4 个一起查。
+const TREND_DAYS = 3, TREND_BASE = 30, TREND_MIN_DAYS = 10, TREND_RISE = 0.05, TREND_HOLD = 0.03, TREND_MAX = 300;
+const trends = new Map();   // 星域:物品 -> { chg, rise, avg, last, base } | null（成交太少，不算）
+const trendRuns = new Map();   // 星域 -> 正在查的 { done, total, promise }
+const median = (xs) => { const a = [...xs].sort((x, y) => x - y), n = a.length; return n % 2 ? a[(n - 1) / 2] : (a[n / 2 - 1] + a[n / 2]) / 2; };
+
+export function calcTrend(hist, now = Date.now()) {
+  const h = (hist || []).filter((d) => d.volume > 0 && d.average > 0).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+  if (h.length < TREND_DAYS + TREND_MIN_DAYS) return null;
+  const recent = h.slice(-TREND_DAYS);
+  const t0 = Date.parse(recent[0].date + 'T00:00:00Z');
+  if (!(now - t0 <= 6 * DAY)) return null;
+  const from = t0 - TREND_BASE * DAY;
+  const prior = h.slice(0, -TREND_DAYS).filter((d) => Date.parse(d.date + 'T00:00:00Z') >= from);
+  if (prior.length < TREND_MIN_DAYS) return null;
+  const vol = recent.reduce((t, d) => t + d.volume, 0);
+  const avg = recent.reduce((t, d) => t + d.average * d.volume, 0) / vol;
+  const base = median(prior.map((d) => d.average));
+  const last = recent[recent.length - 1].average;
+  const chg = avg / base - 1;
+  return { chg, rise: chg >= TREND_RISE && last >= base * (1 + TREND_HOLD), avg, last, base };
+}
+
+// 查过的结果：undefined = 还没查（或超出查询上限），null = 成交太少
+export const trendOf = (region, type) => trends.get(region + ':' + type);
+export const trendProgress = (region) => trendRuns.get(region) || null;
+
+// 查一批物品（按估值从高到低给）；onUpdate 每查完 20 种和全部查完时各调一次
+export function loadTrends(region, ids, onUpdate) {
+  const run = trendRuns.get(region);
+  if (run) { run.listeners.add(onUpdate); return run.promise; }
+  const todo = ids.slice(0, TREND_MAX).filter((t) => !trends.has(region + ':' + t));
+  if (!todo.length) return null;
+  const r = { done: 0, total: todo.length, listeners: new Set([onUpdate]) };
+  const tell = () => r.listeners.forEach((f) => { try { f(); } catch { /* 页面已换掉 */ } });
+  let i = 0;
+  const worker = async () => {
+    while (i < todo.length) {
+      const t = todo[i++];
+      const hist = await ctx.regionHistory(t, region).catch(() => []);
+      trends.set(region + ':' + t, calcTrend(hist));
+      if (++r.done % 20 === 0) tell();
+    }
+  };
+  r.promise = Promise.all(Array.from({ length: 4 }, worker)).finally(() => { trendRuns.delete(region); tell(); });
+  trendRuns.set(region, r);
+  return r.promise;
+}
+
+// 表格里的一格：▲ 6.2%（近期上涨的再加「可考虑出货」）；title 写明怎么算的
+export function trendCell(region, type) {
+  const x = trendOf(region, type);
+  if (x === undefined) return trendRuns.has(region) ? '<span class="muted-cell">…</span>' : '<span class="muted-cell">—</span>';
+  if (!x) return '<span class="muted-cell" title="最近成交太少，看不出涨跌">—</span>';
+  const isk = (v) => ctx.formatISK(v);
+  const pct = Math.abs(x.chg * 100).toFixed(1) + '%';
+  const dir = Math.abs(x.chg) < 0.005 ? '' : x.chg > 0 ? 'up' : 'down';
+  const tip = `近 3 天成交均价 ${isk(x.avg)}（最近一天 ${isk(x.last)}），之前 30 天每日成交均价的中位数 ${isk(x.base)}`;
+  return `<span class="asset-trend ${dir}" title="${ctx.esc(tip)}">${dir === 'up' ? '▲ ' : dir === 'down' ? '▼ ' : ''}${pct}</span>` +
+    (x.rise ? ' <span class="pill buy sell-hint">可考虑出货</span>' : '');
 }
 
 // ---------- 清仓小助手 ----------

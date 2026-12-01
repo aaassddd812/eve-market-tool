@@ -956,7 +956,7 @@ function loadAbyssModule() {
 // 角色交易（宁静服：官方论坛 Character Bazaar）：首次进入时加载
 let bazaarLoading = null;
 function loadBazaarModule() {
-  if (!bazaarLoading) bazaarLoading = import('./bazaar.js?v=v24').then((m) => {
+  if (!bazaarLoading) bazaarLoading = import('./bazaar.js?v=v25').then((m) => {
     m.initBazaar({ esc, formatNumber, formatISK, iskFull: isIskFull, showToast, fetchESI, store, getLivePrices: getLiveHubPrices, fitData: () => loadFittingModule().then((f) => f.fitData()), closeDrawer: () => { if (MOBILE_QUERY.matches) closeDrawer(); },
       // 曙光服角色挂售：已绑定的角色与各自的令牌
       copyText, accountToken, openEsiBind: () => { switchView('profile'); openEsiModal(); },
@@ -1292,7 +1292,7 @@ async function openPi() {
 // 模拟装配：模块与数据（约 450 KB 压缩后）首屏后空闲时预加载，或首次进入时加载
 let fittingLoading = null;
 function loadFittingModule() {
-  if (!fittingLoading) fittingLoading = import('./fitting.js?v=v362').then((m) => {
+  if (!fittingLoading) fittingLoading = import('./fitting.js?v=v363').then((m) => {
     m.initFitting({ addToCart,
       esc, formatNumber, formatISK, showToast, copyText, store, debounce, getMarketPriceMap, getInsurance, valuation, fetchESI,
       getCharacterSkills, getCharacterImplants, getCurrentShip, esiFetch: esiAuthFetch, getEsiToken: ensureEsiToken,
@@ -5706,8 +5706,9 @@ function bindAbyAssets(box) {
 let assetTools = null;
 let assetToolsLoading = null;
 function loadAssetTools() {
-  if (!assetToolsLoading) assetToolsLoading = import('./asset-tools.js?v=v5').then((m) => {
+  if (!assetToolsLoading) assetToolsLoading = import('./asset-tools.js?v=v6').then((m) => {
     m.initAssetTools({ esc, formatISK, formatNumber, typeName, serverKey, store, TF, server: SERVER.id, regions: REGIONS, showToast,
+      regionHistory: (t, r) => (GLOBAL_MARKET_TYPES.has(Number(t)) ? regionHistory(t, GLOBAL_MARKET_REGION) : regionHistory(t, r)),   // 伊甸币是全服统一市场
       isActive: () => !$('profileView').hidden && activeProfileTab() === 'assets' });
     assetTools = m;
     return m;
@@ -6014,8 +6015,11 @@ window.addEventListener('eve-all-chars', () => {
 });
 
 // 单个空间站：只显示本站物品与本站估值
-function renderStationAssets(box, station, groups, { region }) {
+function renderStationAssets(box, station, groups, { region, tradable }) {
   const total = groups.reduce((s, g) => s + g.sell, 0);
+  // 物品就在交易中心空间站（吉他 4-4 等）：多一列「近 3 天涨跌」，近期上涨的提示可考虑出货（asset-tools.js，按所在星域的每日成交历史）
+  const trendHub = assetTools ? REGIONS.find((r) => r.hub.id === station.id) : null;
+  const trendCell = (a) => (a.is_blueprint_copy ? '<span class="muted-cell">—</span>' : `<span data-trend="${a.type_id}">${assetTools.trendCell(trendHub.id, a.type_id)}</span>`);
   const list = [...station.assets].sort((x, y) => {
     const px = x.is_blueprint_copy ? 0 : hubPrice(region, x.type_id)?.sell ?? 0;
     const py = y.is_blueprint_copy ? 0 : hubPrice(region, y.type_id)?.sell ?? 0;
@@ -6066,16 +6070,18 @@ function renderStationAssets(box, station, groups, { region }) {
     const name = typeName(a.type_id);
     const kids = inside.get(a);
     const key = (x, n) => esc((n + (all ? ' ' + ownerName(x._owner) : '')).toLowerCase());   // 全部角色时也能按角色名筛选
-    if (!kids) return profileRow([nameCell(a, name), formatNumber(a.quantity ?? 1), ...priceCells(a, false), esc(assetSlotLabel(a))], ` data-filter="${key(a, name)}"`);
+    const trendTd = (x) => (trendHub ? [trendCell(x)] : []);
+    const typeAttr = (x) => (trendHub && !x.is_blueprint_copy ? ` data-type="${x.type_id}"` : '');
+    if (!kids) return profileRow([nameCell(a, name), formatNumber(a.quantity ?? 1), ...priceCells(a, false), ...trendTd(a), esc(assetSlotLabel(a))], ` data-filter="${key(a, name)}"` + typeAttr(a));
     kids.sort((x, y) => (worth(y, 'sell') || 0) - (worth(x, 'sell') || 0));
     const head = profileRow([
       `<span class="asset-fold" aria-hidden="true"></span>` + nameCell(a, name) + ` <span class="pill">含 ${formatNumber(kids.length)} 件</span>`,
-      formatNumber(a.quantity ?? 1), ...priceCells(a, true), esc(assetSlotLabel(a))
-    ], ` class="asset-group" data-group="${i}" tabindex="0" title="点击展开 / 收起里面的物品" data-filter="${key(a, name)}"`);
+      formatNumber(a.quantity ?? 1), ...priceCells(a, true), ...trendTd(a), esc(assetSlotLabel(a))
+    ], ` class="asset-group" data-group="${i}" tabindex="0" title="点击展开 / 收起里面的物品" data-filter="${key(a, name)}"` + typeAttr(a));
     return head + kids.map((k) => {
       const kn = typeName(k.type_id);
-      return profileRow([nameCell(k, kn), formatNumber(k.quantity ?? 1), ...priceCells(k, false), esc(assetSlotLabel(k))],
-        ` class="asset-child" data-in="${i}" hidden data-filter="${key(k, kn)}"`);
+      return profileRow([nameCell(k, kn), formatNumber(k.quantity ?? 1), ...priceCells(k, false), ...trendTd(k), esc(assetSlotLabel(k))],
+        ` class="asset-child" data-in="${i}" hidden data-filter="${key(k, kn)}"` + typeAttr(k));
     }).join('');
   }).join('');
 
@@ -6092,26 +6098,30 @@ function renderStationAssets(box, station, groups, { region }) {
       valuationCard('物品', formatNumber(list.length) + ' 项', kinds + ' 种物品') +
       valuationCard('占总资产', total ? ((station.sell / total) * 100).toFixed(1) + '%' : '—', '按最低卖价') +
       abyAssetCard(list) +
+      (trendHub ? '<div class="valuation-card is-rise"></div>' : '') +
     '</div>' +
     '<div class="station-filter search-box"><svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>' +
       '<input type="search" id="stationFilter" placeholder="筛选本站物品" autocomplete="off" aria-label="筛选本站物品"></div>' +
     '<div class="table-scroll"><table class="pc-mini-table asset-table"><thead><tr>' +
-      '<th>物品</th><th>数量</th><th>最低卖价</th><th>卖价估值</th><th>最高收价</th><th>收价估值</th>' + (showMid ? '<th>成交价估值</th>' : '') + '<th>槽位</th>' +
+      '<th>物品</th><th>数量</th><th>最低卖价</th><th>卖价估值</th><th>最高收价</th><th>收价估值</th>' + (showMid ? '<th>成交价估值</th>' : '') +
+      (trendHub ? '<th class="asset-trend-h" title="近 3 天成交均价比之前 30 天每日成交均价的中位数（' + esc(trendHub.name) + '星域）">近 3 天涨跌</th>' : '') + '<th>槽位</th>' +
     '</tr></thead><tbody>' + rows + '</tbody></table></div>' +
     (tops.length > ASSET_ROW_LIMIT ? '<p class="text-muted valuation-note">另有 ' + (tops.length - ASSET_ROW_LIMIT) + ' 项未显示</p>' : '');
 
   // 筛选：命中内容物时连同所在的舰船一起显示；没有筛选时只显示已展开的内容物
   const open = new Set();
   const tbody = box.querySelector('.asset-table tbody');
+  let onlyRise = false;   // 只看近期上涨的（涨跌卡片上的按钮）
   const applyRows = () => {
     const q = $('stationFilter')?.value.trim().toLowerCase() || '';
-    const hit = (tr) => !q || tr.dataset.filter.includes(q);
+    const on = Boolean(q || onlyRise);
+    const hit = (tr) => (!q || tr.dataset.filter.includes(q)) && (!onlyRise || tr.dataset.rise === '1');
     const groupHit = new Set();
     tbody.querySelectorAll('tr.asset-child').forEach((tr) => {
       const g = tr.dataset.in;
-      const self = q && hit(tr);
+      const self = on && hit(tr);
       if (self) groupHit.add(g);
-      tr.hidden = !(self || (open.has(g) && (!q || hit(tbody.querySelector(`tr[data-group="${g}"]`)))));
+      tr.hidden = !(self || (open.has(g) && (!on || hit(tbody.querySelector(`tr[data-group="${g}"]`)))));
     });
     tbody.querySelectorAll('tr:not(.asset-child)').forEach((tr) => {
       tr.hidden = !hit(tr) && !groupHit.has(tr.dataset.group);
@@ -6128,6 +6138,36 @@ function renderStationAssets(box, station, groups, { region }) {
     if (tr && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); toggle(tr); }
   });
   $('stationFilter').addEventListener('input', debounce(applyRows, 120));
+  if (!trendHub) return;
+
+  // 近期涨跌：查完一批就填进表格和卡片（不重画整页，展开的分组和筛选都保留）
+  const worthOf = (a) => (a.is_blueprint_copy ? 0 : (hubPrice(region, a.type_id)?.sell ?? 0) * valuationQuantity(a.quantity));
+  const market = tradable ? new Set(tradable) : null;
+  const ids = [...new Set(list.filter((a) => !a.is_blueprint_copy && (!market || market.has(a.type_id))).map((a) => a.type_id))];
+  const paintTrends = () => {
+    if (!tbody.isConnected) return;
+    tbody.querySelectorAll('[data-trend]').forEach((el) => { el.innerHTML = assetTools.trendCell(trendHub.id, Number(el.dataset.trend)); });
+    tbody.querySelectorAll('tr[data-type]').forEach((tr) => { tr.dataset.rise = assetTools.trendOf(trendHub.id, Number(tr.dataset.type))?.rise ? '1' : ''; });
+    const card = box.querySelector('.valuation-card.is-rise');
+    const run = assetTools.trendProgress(trendHub.id);
+    const rising = list.filter((a) => !a.is_blueprint_copy && assetTools.trendOf(trendHub.id, a.type_id)?.rise);
+    const kinds = new Set(rising.map((a) => a.type_id)).size;
+    if (!kinds) onlyRise = false;
+    const label = '近期上涨 · 可考虑出货';
+    card.outerHTML = run
+      ? valuationCard(label, '读取中…', `近期价格 ${run.done}/${run.total} 种`, 'is-rise')
+      : valuationCard(label, kinds + ' 种', kinds
+        ? `卖价估值 ${formatISK(rising.reduce((t, a) => t + worthOf(a), 0))} ISK<button class="btn btn-ghost btn-sm" data-rise-only>${onlyRise ? '显示全部' : '只看这些'}</button>`
+        : '近 3 天没有明显上涨的物品', 'is-rise');
+    if (onlyRise || !run) applyRows();
+  };
+  box.querySelector('.valuation-grid').addEventListener('click', (e) => {
+    if (!e.target.closest('[data-rise-only]')) return;
+    onlyRise = !onlyRise;
+    paintTrends();
+  });
+  assetTools.loadTrends(trendHub.id, ids, paintTrends);
+  paintTrends();
 }
 
 async function renderProfileTab(tab) {
@@ -7725,7 +7765,7 @@ function syncAlertBtn() {
 // ===== 本地日志 · 敌情预警（intel.js）：默认关闭；开启过的话页面打开时加载并尝试恢复监听 =====
 let intelModule = null;
 function loadIntel() {
-  if (!intelModule) intelModule = import('./intel.js?v=v35').then(async (m) => {
+  if (!intelModule) intelModule = import('./intel.js?v=v36').then(async (m) => {
     await m.initIntel({
       esc, showToast, gateGraph, bfsJumps, esiAuthFetch, esiUrl, openMapSystem,
       tokenInfo: () => state.esiToken || readEsiToken(),
@@ -7801,7 +7841,7 @@ function shipClassOf(typeId) {
 // ===== 本地红名（local-watch.js）：共享游戏画面看本地频道，出现红名报警；点到标签页或打开悬浮窗时才加载 =====
 let localModule = null;
 function loadLocal() {
-  if (!localModule) localModule = import('./local-watch.js?v=v34').then((m) => {
+  if (!localModule) localModule = import('./local-watch.js?v=v35').then((m) => {
     m.initLocalWatch({
       esc, showToast, resolveNames, resolveTypeNames,
       selfNames: () => readEsiAccounts().map((a) => a.character_name).filter(Boolean)
@@ -7817,7 +7857,7 @@ function loadLocal() {
 // ===== 总览预警（ov-watch.js）：看总览的类型一列，出现设定的东西就报警；点到标签页时才加载 =====
 let ovModule = null;
 function loadOv() {
-  if (!ovModule) ovModule = import('./ov-watch.js?v=13').then((m) => {
+  if (!ovModule) ovModule = import('./ov-watch.js?v=14').then((m) => {
     m.initOvWatch({ esc, showToast });
     const sync = () => { alertState.ov = m.status(); syncAlertBtn(); };
     m.onChange(sync);

@@ -109,6 +109,9 @@ html.fl-passing .fl-btn[data-fl-pass] { background: var(--accent); color: #fff; 
 .fl-two .fl-when { grid-column: 3; grid-row: 1; justify-self: end; white-space: nowrap; margin-top: 2px; }
 .fl-two .fl-sub { grid-column: 2; min-width: 0; overflow-wrap: anywhere; color: var(--text-2); }
 .fl-isk { font-weight: 600; font-variant-numeric: tabular-nums; }
+/* 日志预警里认出的人名：点了看他的击杀记录 */
+.fl-pilot { color: var(--accent); cursor: pointer; text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--accent) 45%, transparent); text-underline-offset: 2px; }
+.fl-pilot:hover { text-decoration-color: currentColor; }
 /* 受害者近 30 天历史：点「近 30 天」展开 */
 .fl-hist-btn { grid-column: 3; grid-row: 2; justify-self: end; align-self: start; display: inline-flex; align-items: center; gap: 2px; padding: 0 4px; border: 0; border-radius: 4px; background: none; color: var(--muted); font: inherit; font-size: 11px; line-height: 16px; white-space: nowrap; cursor: pointer; }
 .fl-hist-btn:hover { background: var(--card-hover); color: var(--text-2); }
@@ -141,6 +144,12 @@ html.fl-passing .fl-btn[data-fl-pass] { background: var(--accent); color: #fff; 
 .fl-dot.friend { background: var(--accent); opacity: 1; }
 .fl-list li.fl-local.red, .fl-list li.fl-local.orange { background: var(--danger-soft); }
 .fl-q { margin-left: 3px; color: var(--warn); font-weight: 700; }
+/* 多开：按窗口分开列，上面一行角色名和状态 */
+.fl-group + .fl-group { margin-top: 10px; }
+.fl-group .fl-empty { padding: 8px 12px; }
+.fl-group-h { display: flex; align-items: baseline; gap: 8px; margin: 0 0 6px; padding: 0 2px; font-size: 12.5px; }
+.fl-group-h b { font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fl-group-h small { color: var(--text-2); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* 本地红名人数：只看色块时只显示这一块；识别名字时写列表之外还有几个 */
 .fl-count { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin: 0 0 6px; padding: 10px 12px; border-radius: 10px; background: var(--danger-soft); color: var(--text); font-size: 13px; font-weight: 600; }

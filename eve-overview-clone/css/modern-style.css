@@ -987,6 +987,14 @@ button.stat-card:hover {
 .valuation-card.is-aby .aby-act { display: flex; gap: 6px; margin-top: 6px; }
 .pill.aby-est-pill { background: color-mix(in srgb, var(--violet) 14%, transparent); color: var(--violet); border-color: transparent; }
 .pill.aby-est-pill.is-none { background: var(--bg-tertiary); color: var(--text-muted); }
+/* 交易中心空间站资产的近 3 天涨跌（asset-tools.js trendCell）：▲ 涨、▼ 跌，近期上涨的另有「可考虑出货」 */
+.valuation-card.is-rise { --tone: var(--buy-color); }
+.valuation-card.is-rise .valuation-detail { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; white-space: normal; }
+.asset-table th.asset-trend-h, .asset-table td:has(> [data-trend]) { text-align: right; white-space: nowrap; }
+.asset-trend { font-weight: 600; font-variant-numeric: tabular-nums; color: var(--text-secondary); }
+.asset-trend.up { color: var(--buy-color); }
+.asset-trend.down { color: var(--sell-color); }
+.pill.sell-hint { font-weight: 600; }   /* 配色用 .pill.buy */
 
 .stat-label,
 .valuation-label {
@@ -5476,6 +5484,13 @@ button.cr-row:focus-visible { outline: 2px solid var(--accent-primary); outline-
 .lw-win-ph { display: grid; place-items: center; height: 100px; border-radius: 4px; background: var(--bg-tertiary); color: var(--text-muted); font-size: 12px; }
 .lw-win-name { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lw-win-name small { color: var(--text-muted); font-weight: 500; }
+/* 多开：几个窗口一起监视——已在监视的窗口、报警和名单里的窗口名 */
+.lw-win.on { background: color-mix(in srgb, var(--success) 16%, var(--bg-primary)); cursor: default; }
+.lw-win:disabled { opacity: 1; }
+.lw-win-tag { display: inline-block; margin-right: 6px; padding: 0 6px; border-radius: 4px; background: color-mix(in srgb, var(--accent-primary) 20%, var(--bg-primary)); color: var(--text-primary); font-size: 0.6875rem; font-weight: 600; line-height: 1.6; }
+.ka-badge.lw-win-tag { margin-right: 0; background: var(--accent-primary); color: #fff; }
+.lw-win-h { display: flex; align-items: baseline; gap: 8px; margin: 12px 0 6px; font-size: 0.8125rem; font-weight: 600; }
+.lw-win-h small { color: var(--text-muted); font-weight: 500; }
 /* 手动框选：整屏显示共享画面的截图，拖出矩形 */
 .lw-pick { position: fixed; inset: 0; z-index: 1200; background: rgba(0, 0, 0, 0.82); display: flex; flex-direction: column; gap: 10px; padding: 12px; }
 .lw-pick-bar { display: flex; align-items: center; gap: 12px; color: #fff; flex-wrap: wrap; }
@@ -5487,6 +5502,9 @@ button.cr-row:focus-visible { outline: 2px solid var(--accent-primary); outline-
 .ka-head { display: flex; align-items: center; gap: 8px; color: var(--danger); }
 .ka-close { margin-left: auto; font-size: 18px; line-height: 1; color: var(--text-muted); padding: 0 4px; }
 .ka-body { margin-top: 4px; font-size: 0.875rem; font-weight: 600; color: var(--text-primary); }
+/* 日志预警：消息里认出的人名，点了去击杀里的人物页 */
+.intel-card .kb-link, .intel-msgs .kb-link { color: var(--accent-primary); text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--accent-primary) 45%, transparent); text-underline-offset: 2px; }
+.intel-card .kb-link:hover, .intel-msgs .kb-link:hover { text-decoration-color: currentColor; }
 .ka-meta { margin-top: 2px; font-size: 0.75rem; color: var(--text-muted); }
 @keyframes ka-in { from { transform: translateX(30px); opacity: 0; } to { transform: none; opacity: 1; } }
 @keyframes ka-pulse { 0%, 100% { box-shadow: 0 8px 28px rgba(239, 68, 68, 0.35); } 50% { box-shadow: 0 8px 36px rgba(239, 68, 68, 0.85); } }
@@ -7930,12 +7948,41 @@ td .sov-auto-tag { margin-left: 4px; }
 /* 晨曦藏宝阁：资产分析（钱包 + 舰船 + 物品按吉他价折算）、展示的物品、单船估值 */
 .bz-cbg-assets { padding: 14px 16px; }
 .bz-cbg-assets .bz-replies-h { margin: 0 0 8px; }
-.bz-cbg-atable th, .bz-cbg-atable td { white-space: nowrap; }
-.bz-cbg-atable tbody th { font-weight: 500; text-align: left; color: var(--text-secondary); }
-.bz-cbg-atable tbody th small { margin-left: 4px; font-size: 0.75rem; color: var(--text-muted); }
-.bz-cbg-atable .num { text-align: right; font-variant-numeric: tabular-nums; }
-.bz-cbg-atable tr.bz-cbg-total th, .bz-cbg-atable tr.bz-cbg-total td { font-weight: 700; color: var(--text-primary); }
-.bz-cbg-atable tr.bz-cbg-per th, .bz-cbg-atable tr.bz-cbg-per td { font-size: 0.75rem; color: var(--text-muted); }
+/* 资产分析：左一列名称，右三列卖单 / 中间价 / 买单；上面三块合计、中间占比条、下面三行明细，金额右对齐成一列 */
+.bz-av { display: grid; grid-template-columns: minmax(130px, 1fr) repeat(3, minmax(0, 1.25fr)); align-items: stretch; }
+.bz-av-total { display: flex; flex-direction: column; justify-content: center; gap: 2px; padding-right: 8px; }
+.bz-av-total b { font-size: 0.9375rem; }
+.bz-av-total span { font-size: 0.75rem; color: var(--text-secondary); }
+.bz-av-tile { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; margin-left: 8px; padding: 10px 12px; border-radius: var(--radius-md); background: var(--bg-tertiary); }
+.bz-av-tile > span { font-size: 0.75rem; color: var(--text-secondary); }
+.bz-av-tile > b { font-size: 1.125rem; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.bz-av-tile > small { font-size: 0.75rem; font-variant-numeric: tabular-nums; color: var(--text-secondary); white-space: nowrap; }
+.bz-av-tile.main { background: var(--accent-soft); }
+.bz-av-tile.main > b { color: var(--accent-primary); }
+.bz-av-bar { grid-column: 1 / -1; display: flex; gap: 2px; height: 8px; margin: 14px 0 6px; border-radius: 4px; overflow: hidden; }
+.bz-av-bar i { min-width: 3px; }
+.bz-av-wallet { background: var(--accent-primary); }
+.bz-av-ships { background: #51cf66; }
+.bz-av-items { background: #f0b429; }
+.bz-av-row { display: contents; }
+.bz-av-row > * { padding: 9px 0; border-top: 1px solid var(--border-primary); }
+.bz-av-bar + .bz-av-row > *, .bz-av-tile + .bz-av-row > * { border-top: 0; }
+.bz-av-name { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; min-width: 0; font-size: 0.8125rem; }
+.bz-av-name > i { flex: none; width: 8px; height: 8px; border-radius: 2px; }
+.bz-av-name > em { font-style: normal; font-weight: 600; font-variant-numeric: tabular-nums; }
+.bz-av-name > small { font-size: 0.75rem; color: var(--text-secondary); }
+.bz-av-name > small.bz-av-miss { color: #f0b429; cursor: help; }
+.bz-av-row > b { padding-right: 12px; text-align: right; font-size: 0.875rem; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.bz-av-row > b.bz-av-mid { font-weight: 700; }
+@media (max-width: 640px) {
+  .bz-av { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .bz-av-total { grid-column: 1 / -1; flex-direction: row; justify-content: flex-start; align-items: baseline; gap: 8px; margin-bottom: 8px; }
+  .bz-av-tile { margin-left: 0; padding: 8px; }
+  .bz-av-tile + .bz-av-tile { margin-left: 6px; }
+  .bz-av-tile > b { font-size: 0.9375rem; }
+  .bz-av-name { grid-column: 1 / -1; padding-bottom: 2px; }
+  .bz-av-row > b { padding-top: 0; border-top: 0; padding-right: 8px; font-size: 0.8125rem; }
+}
 .bz-cbg-val { margin-left: auto; font-size: 0.8125rem; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--text-secondary); white-space: nowrap; }
 .bz-cbg-loc { margin: -4px 0 8px 38px; font-size: 0.75rem; color: var(--text-muted); }
 .bz-cbg-items { margin: 0; padding: 0; list-style: none; }

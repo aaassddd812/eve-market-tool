@@ -310,25 +310,32 @@ async function loadAssets(d) {
   };
   return { hub: HUB_NAME, unit, sum };
 }
+// 上面三块：ISK + 资产按吉他卖单 / 中间价 / 买单的合计（附每 1 元）；中间一条按中间价的占比；下面钱包、舰船、物品三行，金额和上面三块对齐
 function assetsHtml(d, A) {
   const head = `<h3 class="bz-replies-h">资产分析</h3>`;
   if (!A) return `<div class="pi-card bz-cbg-assets" id="cbgAssets">${head}<p class="text-muted">正在读取${esc(HUB_NAME)}行情…</p></div>`;
   const isk = d.isk || 0;
   const ships = A.sum((d.ships || []).flatMap(shipParts)), items = A.sum((d.items || []).map(([id, , n]) => [id, n || 1]));
+  const wallet = { sell: isk, buy: isk, mid: isk, n: 0, miss: 0 };
   const total = { sell: isk + ships.sell + items.sell, buy: isk + ships.buy + items.buy, mid: isk + ships.mid + items.mid };
   const f = (v) => ctx.formatISK(v);
-  const row = (label, x, cls = '') => `<tr class="${cls}"><th>${label}</th><td class="num">${f(x.sell)}</td><td class="num">${f(x.buy)}</td><td class="num">${f(x.mid)}</td></tr>`;
-  const miss = ships.miss + items.miss;
+  const COLS = [['sell', `${A.hub}卖单`], ['mid', '中间价'], ['buy', `${A.hub}买单`]];
+  const tiles = COLS.map(([k, l]) => `<div class="bz-av-tile${k === 'mid' ? ' main' : ''}"${k === 'mid' ? ' title="（最低卖价 + 最高收价）÷ 2"' : ''}>
+    <span>${esc(l)}</span><b>${f(total[k])} ISK</b>${d.price ? `<small>每 1 元 ${f(total[k] / d.price)}</small>` : ''}</div>`).join('');
+  // 没有展示舰船 / 物品的角色只列钱包
+  const parts = [['wallet', '钱包 ISK', '', wallet], ['ships', '舰船与装配', `${(d.ships || []).length} 艘`, ships], ['items', '物品', `${ctx.formatNumber(items.n)} 件`, items]]
+    .filter(([k, , , x]) => k === 'wallet' || x.n);
+  const pct = (x) => (total.mid > 0 ? Math.round(x.mid / total.mid * 100) : 0);
+  const bar = total.mid > 0 ? parts.filter(([, , , x]) => x.mid > 0).map(([k, l, , x]) => `<i class="bz-av-${k}" style="flex-grow:${x.mid}" title="${l} ${pct(x)}%"></i>`).join('') : '';
+  const rows = parts.map(([k, l, n, x]) => `<div class="bz-av-row"><span class="bz-av-name"><i class="bz-av-${k}"></i><span>${l}</span>${total.mid > 0 ? `<em>${pct(x)}%</em>` : ''}
+      ${n ? `<small>${n}</small>` : ''}${x.miss ? `<small class="bz-av-miss" title="在${esc(A.hub)}没有卖单和买单，没算进去">${ctx.formatNumber(x.miss)} 件无行情</small>` : ''}</span>
+    ${COLS.map(([c]) => `<b class="bz-av-${c}">${f(x[c])}</b>`).join('')}</div>`).join('');
   return `<div class="pi-card bz-cbg-assets" id="cbgAssets">${head}
-    <div class="table-scroll"><table class="pc-mini-table bz-cbg-atable"><thead><tr><th></th><th class="num">${esc(A.hub)}卖单</th><th class="num">${esc(A.hub)}买单</th><th class="num" title="（最低卖价 + 最高收价）÷ 2">中间价</th></tr></thead><tbody>
-      ${row('钱包 ISK', { sell: isk, buy: isk, mid: isk })}
-      ${row(`<span>舰船与装配</span> <small>${(d.ships || []).length} 艘</small>`, ships)}
-      ${row(`<span>物品</span> <small>${ctx.formatNumber(items.n)} 件</small>`, items)}
-      ${row('ISK + 资产', total, 'bz-cbg-total')}
-      ${d.price ? `<tr class="bz-cbg-per"><th>每 1 元</th><td class="num">${f(total.sell / d.price)}</td><td class="num">${f(total.buy / d.price)}</td><td class="num">${f(total.mid / d.price)}</td></tr>` : ''}
-    </tbody></table></div>
-    ${miss ? `<p class="text-muted bz-who-note">${ctx.formatNumber(miss)} 件在${esc(A.hub)}没有卖单和买单，没算进去</p>` : ''}
-  </div>`;
+    <div class="bz-av">
+      <div class="bz-av-total"><b>ISK + 资产</b><span>按${esc(A.hub)}价格折算</span></div>${tiles}
+      ${bar ? `<div class="bz-av-bar">${bar}</div>` : ''}
+      ${rows}
+    </div></div>`;
 }
 function itemsHtml(d, A) {
   if (!d.items?.length) return '';

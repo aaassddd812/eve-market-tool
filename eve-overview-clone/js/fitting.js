@@ -868,12 +868,34 @@ function openSourceFit(src, key) {
 
 function itemRow(t) {
   const meta = metaTag(t);
-  const fitInfo = t.category === FE.CAT.module ? [t.attrs.get(FE.AT.cpu) ? `${fmt(t.attrs.get(FE.AT.cpu))} tf` : '', t.attrs.get(FE.AT.power) ? `${fmt(t.attrs.get(FE.AT.power))} MW` : '', t.attrs.get(FE.AT.upgradeCost) ? `校准 ${t.attrs.get(FE.AT.upgradeCost)}` : ''].filter(Boolean).join(' · ') : '';
+  const range = t.category === FE.CAT.module ? minerRange(t) : '';
+  const fitInfo = t.category === FE.CAT.module ? [t.attrs.get(FE.AT.cpu) ? `${fmt(t.attrs.get(FE.AT.cpu))} tf` : '', t.attrs.get(FE.AT.power) ? `${fmt(t.attrs.get(FE.AT.power))} MW` : '', t.attrs.get(FE.AT.upgradeCost) ? `校准 ${t.attrs.get(FE.AT.upgradeCost)}` : '', range ? `射程 ${range}` : ''].filter(Boolean).join(' · ') : '';
   return `<button class="fit-item" data-fit-type="${t.id}" title="${app.esc(t.name + (t.en ? '\n' + t.en : ''))}">
     <img src="${IMG(t.id)}" alt="" width="24" height="24" loading="lazy" draggable="false">
     <span class="fit-item-name">${app.esc(t.name)}${fitInfo ? `<small>${fitInfo}</small>` : ''}</span>
     ${meta ? `<em class="fit-meta is-${meta[1]}">${meta[0]}</em>` : ''}${!ECHOES && t.market && t.category !== FE.CAT.ship ? `<span class="fit-item-price" data-fit-price="${t.id}">${priceText(t.id)}</span>` : ''}${infoBtn(t.id, 'span')}
   </button>`;
+}
+
+// 采矿器（矿枪、露天采矿器、冰矿 / 气云采集器）的射程：列表里是装备本身的最佳射程（未算技能和船）；
+// 深渊采矿器本身没有属性，按能突变出它的原装备 × 突变质体的射程倍率，写可能的范围
+function minerRange(t) {
+  if (ECHOES) return '';
+  const r = t.attrs.get(FE.AT.maxRange);
+  if (r && t.attrs.get(FE.AT.miningAmount)) return dist(r);
+  const ms = MU.ready()?.byResult.get(t.id);
+  if (!ms) return '';
+  let lo = Infinity, hi = 0;
+  for (const m of ms) {
+    const k = m.attrs.find((a) => a.attr === FE.AT.maxRange);
+    if (!k) continue;
+    for (const b of m.bases) {
+      const bt = type(b), v = bt?.attrs.get(FE.AT.maxRange);
+      if (!v || !bt.attrs.get(FE.AT.miningAmount)) continue;
+      lo = Math.min(lo, v * k.min); hi = Math.max(hi, v * k.max);
+    }
+  }
+  return hi ? `${dist(lo)} – ${dist(hi)}` : '';
 }
 
 // ---------- 交易中心价格：左侧列表每个物品后面的最低卖价（舰船不列），详情里的最低卖 / 最高收 ----------
@@ -2160,13 +2182,26 @@ function shortName(name) {
   return name.length > 14 ? name.slice(0, 13) + '…' : name;
 }
 
+// 采矿统计里的射程：已装采矿器的最终射程，几种射程不同时写最近到最远
+function minerSpan(miners) {
+  if (ECHOES || !miners?.length) return '';
+  const rs = miners.map((x) => x.module.attr(FE.AT.maxRange)).filter((v) => v > 0);
+  if (!rs.length) return '';
+  const lo = Math.min(...rs), hi = Math.max(...rs);
+  return hi - lo < 1 ? dist(lo) : `${dist(lo)} – ${dist(hi)}`;
+}
+
 // 装备行下的小字：武器 DPS 与射程，或修理量
 function moduleNote(item) {
   const w = F.stats.weapons.find((x) => x.module === item);
   if (w) return `${w.dps.toFixed(1)} DPS · ${dist(w.range)}${w.falloff ? ' + ' + dist(w.falloff) : ''}`;
   // 采矿器：最终数值（含突变、晶体、技能、船体、舰队脉冲）
   const mn = F.stats.mining.miners.find((x) => x.module === item);
-  if (mn) return `单次 ${fmt(mn.amount)} m³ · 循环 ${mn.cycle.toFixed(1)} 秒 · ${mn.yps.toFixed(1)} m³/s`;
+  if (mn) {
+    // 射程是最终值：突变属性、技能、船体、舰队脉冲（采矿激光场增强）都算上
+    const r = ECHOES ? 0 : item.attr(FE.AT.maxRange);
+    return `单次 ${fmt(mn.amount)} m³ · 循环 ${mn.cycle.toFixed(1)} 秒 · ${mn.yps.toFixed(1)} m³/s${r ? ` · 射程 ${dist(r)}` : ''}`;
+  }
   // 探针发射器：装填探针的扫描强度（手机上没有悬停提示，直接写在行里）
   if (item.type.group === PROBE_LAUNCHER_GROUP && item.charge?.attr(AT_PROBE_STRENGTH)) return `扫描强度 ${Math.round(item.charge.attr(AT_PROBE_STRENGTH))} 点`;
   return '';
@@ -2501,7 +2536,8 @@ function statsHtml(s) {
         ['mining', '每小时产量', `${app.formatNumber(Math.round(s.mining.total * 3600))} m³`],
         s.mining.drones && ['drone', '无人机', `${s.mining.drones.toFixed(1)} m³/s`],
         s.mining.drones && ['mining', '采矿器', `${s.mining.modules.toFixed(1)} m³/s`],
-        ['waste', '残渣', `${s.mining.waste.toFixed(1)} m³/s`, s.mining.waste ? 'bad' : '']
+        ['waste', '残渣', `${s.mining.waste.toFixed(1)} m³/s`, s.mining.waste ? 'bad' : ''],
+        minerSpan(s.mining.miners) && ['range', '射程', minerSpan(s.mining.miners)]
       ])}
       ${ECHOES ? '' : '<p class="fit-hint">含突变属性、晶体、技能、船体和舰队加成（大鱼的采矿脉冲在装配的「舰队加成」里添加），暴击按期望值计入</p>'}
     </section>` : ''}

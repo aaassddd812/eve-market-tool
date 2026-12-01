@@ -140,10 +140,18 @@ function histHtml(a) {
 // 本地名单：红 / 橙在前；每人一行所属与近 30 天击杀记录，新进本地的闪一下（点击在主窗口打开人物页）
 const CLS = { red: '红', orange: '橙', none: '白', friend: '友', pending: '…' };
 function renderLocal(d, body, foot) {
-  const items = d.items || [];
   const flashed = lastTop.local || (lastTop.local = new Set());
-  body.innerHTML = (d.locked ? '<p class="fl-warn">国服桌面版不能用本地红名</p>' : d.on ? '' : '<p class="fl-warn">本地红名没有开启：在主窗口右上角铃铛「本地红名」里点「开始」</p>')
-    + (d.on && d.clipped ? '<p class="fl-warn">有名字显示不全：把游戏里本地频道的成员列表拉宽一点</p>' : '')
+  const head = d.locked ? '<p class="fl-warn">国服桌面版不能用本地红名</p>' : d.on ? '' : '<p class="fl-warn">本地红名没有开启：在主窗口右上角铃铛「本地红名」里点「开始」</p>';
+  // 同时监视几个游戏窗口（多开）：按窗口分开列，每个窗口上面写角色名和状态
+  if (d.groups?.length > 1) {
+    body.innerHTML = head + d.groups.map((g) => `<section class="fl-group"><p class="fl-group-h"><b translate="no">${esc(g.name)}</b><small>${esc(g.status)}</small></p>
+      ${localBody({ ...g, on: d.on, colorOnly: d.colorOnly }, flashed)}</section>`).join('');
+  } else body.innerHTML = head + localBody(d, flashed);
+  foot.textContent = d.on ? (d.status || '') + (d.hidden ? ` · 另有 ${d.hidden} 人不是敌对或还在确认` : '') : '';
+}
+function localBody(d, flashed) {
+  const items = d.items || [];
+  return (d.on && d.clipped ? '<p class="fl-warn">有名字显示不全：把游戏里本地频道的成员列表拉宽一点</p>' : '')
     + (items.length ? `<ul class="fl-list">${items.map((p) => {
       const isNew = p.fresh && (p.cls === 'red' || p.cls === 'orange') && !flashed.has(p.key);
       if (isNew) flashed.add(p.key);
@@ -154,7 +162,6 @@ function renderLocal(d, body, foot) {
     }).join('')}</ul>`
       : d.colorOnly || d.moreRed || d.moreWhite ? '' : `<p class="fl-empty">${!d.on ? '还没有名单' : d.hidden ? '本地没有红名 / 白名' : '还没有识别到名单'}</p>`)
     + (d.on ? countHtml(d, items.length) : '');
-  foot.textContent = d.on ? (d.status || '') + (d.hidden ? ` · 另有 ${d.hidden} 人不是敌对或还在确认` : '') : '';
 }
 
 // 人数：只看色块时写红名、白名各几个；识别名字时写列表之外还有几个（颜色确认了、名字没认全）
@@ -178,17 +185,27 @@ function renderIntel(d, body, foot) {
         <span class="fl-badge">${badge(r)}</span>
         <span class="fl-main" translate="no">${msgHtml(r)}</span>
         <small class="fl-when">${ago(r.at)}</small>
-        <small class="fl-sub">${r.who ? `<span translate="no">${esc(r.who)}</span> · ` : ''}<span translate="no">${esc(r.channel)}</span></small></li>`).join('')}</ul>`
+        <small class="fl-sub">${r.who ? `<span translate="no"${r.whoId ? ` class="fl-pilot" data-fl-char="${r.whoId}"` : ''}>${esc(r.who)}</span> · ` : ''}<span translate="no">${esc(r.channel)}</span></small></li>`).join('')}</ul>`
       : '<p class="fl-empty">还没有消息</p>');
   // 只列预警范围内的敌情（主窗口「最近消息」里有全部）
   foot.innerHTML = [d.status ? `<span>${esc(d.status)}</span>` : '', d.on && d.range != null ? `<span>只显示 ${d.range} 跳内的敌情</span>` : ''].filter(Boolean).join(' · ');
 }
-// 消息原文，星系名 / 关键词在原文里加粗（mark = [开始, 长度]）；原文里找不到（例如按编号前缀认出的星系）就加粗写在前面
+// 消息原文，星系名 / 关键词在原文里加粗（mark = [开始, 长度]）；原文里找不到（例如按编号前缀认出的星系）就加粗写在前面。
+// 认出的人名（names = [[开始, 长度, 角色 ID], …]）可以点，点了看他的击杀记录（和本地红名一样）
 function msgHtml(r) {
-  const m = r.mark;
-  if (m && m[0] >= 0 && m[1] > 0 && m[0] + m[1] <= r.msg.length) return `${esc(r.msg.slice(0, m[0]))}<b>${esc(r.msg.slice(m[0], m[0] + m[1]))}</b>${esc(r.msg.slice(m[0] + m[1]))}`;
-  const lead = r.system ? r.name : r.kw;
-  return `${lead ? `<b>${esc(lead)}</b> ` : ''}${esc(r.msg)}`;
+  const len = r.msg.length, ok = (s, l) => s >= 0 && l > 0 && s + l <= len;
+  const m = r.mark && ok(r.mark[0], r.mark[1]) ? [r.mark[0], r.mark[1], 0] : null;
+  const parts = (m ? [m] : []).concat((r.names || []).filter(([s, l, id]) => id > 0 && ok(s, l) && !(m && s < m[0] + m[1] && m[0] < s + l))).sort((a, b) => a[0] - b[0]);
+  let out = '', at = 0;
+  for (const [s, l, id] of parts) {
+    if (s < at) continue;
+    const t = esc(r.msg.slice(s, s + l));
+    out += esc(r.msg.slice(at, s)) + (id ? `<span class="fl-pilot" data-fl-char="${id}">${t}</span>` : `<b>${t}</b>`);
+    at = s + l;
+  }
+  out += esc(r.msg.slice(at));
+  const lead = m ? '' : r.system ? r.name : r.kw;
+  return `${lead ? `<b>${esc(lead)}</b> ` : ''}${out}`;
 }
 
 // 频道翻译：译文在上、原文在下
