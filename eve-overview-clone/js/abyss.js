@@ -21,7 +21,8 @@ const D = { types: null, byId: new Map(), names: new Map(), dogma: null, muta: n
 const S = {
   view: 'market', type: 0, query: new URLSearchParams(), items: [], cursor: null, loading: false, error: '', seq: 0,
   item: null, search: '',
-  bars: 'default', scores: false   // 显示设置：属性条按质体范围 / 类型范围 / 不显示；是否显示 roll 分数
+  bars: 'default', scores: false,  // 显示设置：属性条按质体范围 / 类型范围 / 不显示；是否显示 roll 分数
+  adv: false                       // 「属性范围」展开着（清掉最后一项筛选时不收起）
 };
 
 // 派生属性（MutaMarket 计算，不是游戏里的属性）
@@ -253,6 +254,51 @@ function attrFilters() {
   }
   return map;
 }
+// 属性范围拖动条：整条 = 该类型可能的范围（显示值从小到大），两个滑块是下限、上限，和旁边的数字框联动；拖到头 = 不限
+const SLIDE_N = 200;
+const slideVal = (box, k) => Number(box.dataset.min) + (Number(box.dataset.max) - Number(box.dataset.min)) * k / SLIDE_N;
+function slideK(box, v) {
+  const min = Number(box.dataset.min), max = Number(box.dataset.max);
+  return Math.round(Math.min(Math.max((v - min) / (max - min), 0), 1) * SLIDE_N);
+}
+function slideHtml(a, min, max, showLo, showHi) {
+  if (!(max > min)) return '';
+  const box = { dataset: { min, max } };
+  const lo = showLo === '' ? 0 : slideK(box, Number(showLo)), hi = showHi === '' ? SLIDE_N : slideK(box, Number(showHi));
+  const name = esc(attrName(a));
+  return `<div class="aby-slide${showLo !== '' || showHi !== '' ? ' on' : ''}" data-abyss-slide="${a.id}" data-min="${+min.toPrecision(10)}" data-max="${+max.toPrecision(10)}" style="--lo:${lo / SLIDE_N};--hi:${hi / SLIDE_N}">
+    <input type="range" min="0" max="${SLIDE_N}" step="1" value="${lo}" data-side="lo" aria-label="${name} 范围下限"${lo > SLIDE_N / 2 ? ' class="top"' : ''}>
+    <input type="range" min="0" max="${SLIDE_N}" step="1" value="${hi}" data-side="hi" aria-label="${name} 范围上限"></div>`;
+}
+// 拖动时更新填充和数字框（不查询）；数字的小数位按每格大小取
+function slideMoved(box, side) {
+  const [lo, hi] = ['lo', 'hi'].map((s) => box.querySelector(`[data-side="${s}"]`));
+  if (Number(lo.value) > Number(hi.value)) (side === 'lo' ? lo : hi).value = (side === 'lo' ? hi : lo).value;
+  const kl = Number(lo.value), kh = Number(hi.value);
+  box.style.setProperty('--lo', kl / SLIDE_N);
+  box.style.setProperty('--hi', kh / SLIDE_N);
+  lo.classList.toggle('top', kl > SLIDE_N / 2);
+  box.classList.toggle('on', kl > 0 || kh < SLIDE_N);
+  const d = Math.max(0, Math.min(6, Math.ceil(-Math.log10((Number(box.dataset.max) - Number(box.dataset.min)) / SLIDE_N))));
+  const id = box.dataset.abyssSlide;
+  for (const [s, k, end] of [['lo', kl, 0], ['hi', kh, SLIDE_N]]) {
+    const el = document.querySelector(`[data-abyss-attr="${id}"][data-side="${s}"]`);
+    if (el) el.value = k === end ? '' : String(+slideVal(box, k).toFixed(d));
+  }
+}
+// 数字框输入时滑块跟着走
+function slideFollow(input) {
+  const box = document.querySelector(`[data-abyss-slide="${input.dataset.abyssAttr}"]`);
+  if (!box) return;
+  const side = input.dataset.side, el = box.querySelector(`[data-side="${side}"]`);
+  el.value = input.value === '' || !Number.isFinite(Number(input.value)) ? (side === 'lo' ? 0 : SLIDE_N) : slideK(box, Number(input.value));
+  const [lo, hi] = ['lo', 'hi'].map((s) => Number(box.querySelector(`[data-side="${s}"]`).value));
+  box.style.setProperty('--lo', Math.min(lo, hi) / SLIDE_N);
+  box.style.setProperty('--hi', Math.max(lo, hi) / SLIDE_N);
+  box.querySelector('[data-side="lo"]').classList.toggle('top', lo > SLIDE_N / 2);
+}
+let slideTimer = 0;
+const slidePending = new Set();   // 拖过、还没查询的属性
 
 function marketHtml() {
   const t = D.byId.get(S.type);
@@ -273,9 +319,11 @@ function marketHtml() {
     let [showLo, showHi] = [lo, hi].map((v) => (v == null ? '' : String(+toShow(v, u).toFixed(4))));
     if ([108, 111].includes(u)) [showLo, showHi] = [showHi, showLo];
     const best = toShow(a.best, u), worst = toShow(a.worst, u);
-    return `<label class="aby-af" title="该类型可能的范围：最差 ${num(worst)} · 最好 ${num(best)}"><span>${esc(attrName(a))}${a.is_derived ? '<em>推算</em>' : ''}<small>${esc(unitText(a))}</small></span>
+    return `<div class="aby-afi" title="该类型可能的范围：最差 ${num(worst)} · 最好 ${num(best)}">
+      <label class="aby-af"><span>${esc(attrName(a))}${a.is_derived ? '<em>推算</em>' : ''}<small>${esc(unitText(a))}</small></span>
       <input class="input" type="number" step="any" data-abyss-attr="${a.id}" data-side="lo" value="${showLo}" placeholder="${num(Math.min(best, worst))}">
-      <i>~</i><input class="input" type="number" step="any" data-abyss-attr="${a.id}" data-side="hi" value="${showHi}" placeholder="${num(Math.max(best, worst))}"></label>`;
+      <i>~</i><input class="input" type="number" step="any" data-abyss-attr="${a.id}" data-side="hi" value="${showHi}" placeholder="${num(Math.max(best, worst))}"></label>
+      ${slideHtml(a, Math.min(best, worst), Math.max(best, worst), showLo, showHi)}</div>`;
   }).join('');
   const nFilters = af.size;
   return `<section class="pi-page aby-page">
@@ -296,7 +344,7 @@ function marketHtml() {
         <label class="aby-check"><input type="checkbox" data-abyss-flag="no-multi-item-contracts"${flagOn('no-multi-item-contracts') ? ' checked' : ''}>只看单件合同</label>
         <label class="aby-check"><input type="checkbox" data-abyss-flag="in-jita"${flagOn('in-jita') ? ' checked' : ''}>吉他 4-4</label>
       </div>
-      <details class="aby-adv"${nFilters ? ' open' : ''}><summary>属性范围${nFilters ? `<small>${nFilters} 项</small>` : ''}</summary>
+      <details class="aby-adv"${nFilters || S.adv ? ' open' : ''}><summary>属性范围${nFilters ? `<small>${nFilters} 项</small>` : ''}</summary>
         <div class="aby-afs">${attrInputs}</div></details>
       <div class="aby-frow aby-display">
         <span class="text-muted">属性条</span>
@@ -601,19 +649,56 @@ function bind() {
       setQuery((q) => q.set(key, lo || hi ? `${lo}-${hi}` : ''));
       return;
     }
-    if (t.matches('[data-abyss-attr]')) {
-      const id = Number(t.dataset.abyssAttr);
-      const a = D.byId.get(S.type).attributes.find((x) => x.id === id);
-      const u = unitOf(a);
-      const els = [...document.querySelectorAll(`[data-abyss-attr="${id}"]`)];
-      // 显示值 → 原始值；倒数类单位换算后大小反过来
-      const vals = els.map((el) => (el.value === '' ? null : fromShow(Number(el.value), u)));
-      let [lo, hi] = vals;
-      if (lo != null && hi != null && lo > hi) [lo, hi] = [hi, lo];
-      else if ([108, 111].includes(u)) [lo, hi] = [hi, lo];
-      const af = attrFilters();
-      if (lo == null && hi == null) af.delete(id); else af.set(id, [lo, hi]);
-      setQuery((q) => q.set('attrs', [...af].map(([k, [l, h]]) => `${k}:${l == null ? '' : +l.toPrecision(8)}~${h == null ? '' : +h.toPrecision(8)}`).join(',')));
+    if (t.matches('[data-abyss-attr]')) { clearTimeout(slideTimer); commitAttrs([Number(t.dataset.abyssAttr), ...slidePending]); slidePending.clear(); return; }
+    // 拖动条松手（键盘方向键每按一下也会触发）：稍等一下再查询，连按、连着拖几条时只查一次
+    const box = t.closest('[data-abyss-slide]');
+    if (box) {
+      slidePending.add(Number(box.dataset.abyssSlide));
+      clearTimeout(slideTimer);
+      slideTimer = setTimeout(() => {
+        const at = document.activeElement?.closest?.('[data-abyss-slide]') ? document.activeElement : null;
+        const ids = [...slidePending];
+        slidePending.clear();
+        commitAttrs(ids);
+        if (at) document.querySelector(`[data-abyss-slide="${at.parentNode.dataset.abyssSlide}"] [data-side="${at.dataset.side}"]`)?.focus();
+      }, 350);
     }
   });
+  view.addEventListener('input', (e) => {
+    const t = e.target;
+    const box = t.closest?.('[data-abyss-slide]');
+    if (box) { clearTimeout(slideTimer); slideMoved(box, t.dataset.side); return; }
+    if (t.matches?.('[data-abyss-attr]')) slideFollow(t);
+  });
+  // 点拖动条空白处：离得近的那个滑块跳过去（用 click，手机上滑动页面时不会误触）
+  view.addEventListener('click', (e) => {
+    const box = e.target;
+    if (!box.matches?.('[data-abyss-slide]')) return;
+    const r = box.getBoundingClientRect();
+    const k = Math.round(Math.min(Math.max((e.clientX - r.left - 7) / (r.width - 14), 0), 1) * SLIDE_N);
+    const [lo, hi] = ['lo', 'hi'].map((s) => box.querySelector(`[data-side="${s}"]`));
+    const el = Math.abs(k - lo.value) < Math.abs(k - hi.value) || (k < lo.value) ? lo : hi;
+    el.value = k;
+    el.focus();
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  view.addEventListener('toggle', (e) => { if (e.target.matches?.('.aby-adv')) S.adv = e.target.open; }, true);
+}
+// 这几项属性的数字框 → 地址栏筛选（显示值 → 原始值；倒数类单位换算后大小反过来）
+function commitAttrs(ids) {
+  if (S.view !== 'market') return;
+  const af = attrFilters();
+  for (const id of new Set(ids)) {
+    const a = D.byId.get(S.type)?.attributes.find((x) => x.id === id);
+    if (!a) continue;
+    const u = unitOf(a);
+    const els = [...document.querySelectorAll(`[data-abyss-attr="${id}"]`)];
+    const vals = els.map((el) => (el.value === '' ? null : fromShow(Number(el.value), u)));
+    let [lo, hi] = vals;
+    if (lo != null && hi != null && lo > hi) [lo, hi] = [hi, lo];
+    else if ([108, 111].includes(u)) [lo, hi] = [hi, lo];
+    if (lo == null && hi == null) af.delete(id); else af.set(id, [lo, hi]);
+  }
+  setQuery((q) => q.set('attrs', [...af].map(([k, [l, h]]) => `${k}:${l == null ? '' : +l.toPrecision(8)}~${h == null ? '' : +h.toPrecision(8)}`).join(',')));
 }

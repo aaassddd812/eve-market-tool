@@ -5941,6 +5941,22 @@ li > .guide-en, td > .guide-en, th > .guide-en, figcaption > .guide-en { margin-
 .aby-af { display: grid; grid-template-columns: minmax(0, 1fr) 80px auto 80px; align-items: center; gap: 6px; font-size: 0.8125rem; }
 .aby-af > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-secondary); }
 .aby-af small { margin-left: 4px; color: var(--text-muted); font-size: 0.6875rem; }
+.aby-afi { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+/* 属性范围拖动条：两个 range 叠在一起，只有滑块接收鼠标；--lo/--hi 是 0~1 */
+.aby-slide { --lo: 0; --hi: 1; position: relative; height: 18px; cursor: pointer; touch-action: pan-y; }
+.aby-slide::before, .aby-slide::after { content: ''; position: absolute; top: 6px; height: 6px; border-radius: 3px; pointer-events: none; }
+.aby-slide::before { left: 7px; right: 7px; background: color-mix(in srgb, var(--text-muted) 28%, transparent); }
+.aby-slide::after { left: calc(7px + (100% - 14px) * var(--lo)); right: calc(7px + (100% - 14px) * (1 - var(--hi))); background: color-mix(in srgb, var(--accent-primary) 40%, transparent); }
+.aby-slide.on::after { background: var(--accent-primary); }
+.aby-slide input { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; margin: 0; background: transparent; -webkit-appearance: none; appearance: none; pointer-events: none; outline: none; }
+.aby-slide input.top { z-index: 2; }
+.aby-slide input::-webkit-slider-runnable-track { height: 18px; background: transparent; }
+.aby-slide input::-moz-range-track { background: transparent; }
+.aby-slide input::-webkit-slider-thumb { -webkit-appearance: none; pointer-events: auto; width: 14px; height: 14px; margin-top: 2px; border: 0; border-radius: 50%; background: #fff; box-shadow: 0 0 0 3px var(--accent-primary), 0 1px 4px rgba(0, 0, 0, 0.4); cursor: grab; transition: transform 0.12s; }
+.aby-slide input::-moz-range-thumb { pointer-events: auto; width: 14px; height: 14px; border: 0; border-radius: 50%; background: #fff; box-shadow: 0 0 0 3px var(--accent-primary), 0 1px 4px rgba(0, 0, 0, 0.4); cursor: grab; }
+.aby-slide input:hover::-webkit-slider-thumb, .aby-slide input:focus-visible::-webkit-slider-thumb { transform: scale(1.15); }
+.aby-slide input:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 3px var(--accent-primary), 0 0 0 6px var(--accent-soft); }
+.aby-slide input:focus-visible::-moz-range-thumb { box-shadow: 0 0 0 3px var(--accent-primary), 0 0 0 6px var(--accent-soft); }
 .aby-page em, .aby-mcard em { font-style: normal; }
 .aby-attr-name em, .aby-af em, .aby-table em { margin-left: 4px; padding: 0 4px; border-radius: 3px; background: var(--bg-tertiary); color: var(--text-muted); font-size: 0.625rem; }
 .aby-display { border-top: 1px solid var(--border-primary); padding-top: 10px; font-size: 0.75rem; }
@@ -6752,6 +6768,26 @@ td .sov-auto-tag { margin-left: 4px; }
 .ls-tag.role-cap { color: #ff922b; background: color-mix(in srgb, #ff922b 16%, transparent); }
 .ls-lastkill { font-size: 0.8125rem; white-space: nowrap; }
 .ls-lastkill small { display: block; max-width: 210px; overflow: hidden; text-overflow: ellipsis; color: var(--text-muted); font-size: 0.75rem; }
+/* 平均同伙：点数字展开同伙名单（一起参与击杀次数最多的玩家，也在本地的排前面） */
+.ls-gang { margin: -2px -6px; font-size: inherit; color: var(--accent-primary); font-variant-numeric: tabular-nums; }
+.ls-gang.active { font-weight: 600; background: var(--accent-soft); }
+.ls-table tr.ls-mates-row > td { padding-top: 4px; padding-bottom: 14px; }
+/* 手机上表格横向滚动：名单固定在看得见的宽度里，不跟着表格一起被拉宽 */
+.ls-card .table-scroll { container-type: inline-size; }
+.ls-mates-box { position: sticky; left: 16px; width: calc(100cqw - 32px); }
+.ls-mates-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin-bottom: 8px; font-size: 0.8125rem; color: var(--text-secondary); }
+.ls-mates-head b { color: var(--text-primary); }
+.ls-mates-head em { font-style: normal; color: var(--accent-primary); }
+.ls-mates { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 6px; }
+.ls-mate { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 5px 10px 5px 5px; border-radius: var(--radius-md); background: var(--bg-tertiary); }
+.ls-mate.here { background: var(--accent-soft); }
+.ls-mate img { flex: none; border-radius: 4px; }
+.ls-mate > span { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+.ls-mate-name { display: flex; align-items: center; gap: 4px; min-width: 0; font-size: 0.8125rem; }
+.ls-mate-name > a { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ls-mate small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); font-size: 0.75rem; }
+.ls-mate > b { flex: none; font-size: 0.8125rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+.ls-tag.ls-here { flex: none; margin-left: 0; color: #fff; background: var(--accent-primary); }
 /* 列间距收窄（两头留原来的边距） */
 .ls-table th, .ls-table td { padding-left: 7px; padding-right: 7px; }
 .ls-table th:first-child, .ls-table td:first-child { padding-left: 16px; }

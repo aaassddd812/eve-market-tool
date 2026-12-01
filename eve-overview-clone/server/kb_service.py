@@ -133,6 +133,8 @@ BP_CONTRACT_KEEP = 5        # 每种蓝图的原图 / 拷贝各保留最便宜�
 BP_MAX_TYPES = 300          # bpprices 单次最多查询的蓝图种类
 PILOTS_MAX = 200            # 本地频道名单分析：一次最多查多少名角色
 PILOT_CACHE = 20000
+MATES_KILLS = 500           # 同伙名单：只看最近多少次击杀
+MATES_MAX = 20              # 同伙名单：列出多少人
 # 开放接口不限额度；只有深渊装备导入 / 刷新（POST，会写入 MutaMarket 公开页面）按 IP 限流
 # 深渊装备估价：代理 MutaMarket 公开 API（对方不允许浏览器跨域）。只用于宁静服；导入 / 刷新（POST）由用户点击触发、单独限流
 MUTA_API = "https://mutamarket.com/api"
@@ -2957,6 +2959,34 @@ class Api:
                 while len(self.pilot_cache) > PILOT_CACHE:
                     self.pilot_cache.popitem(last=False)
         return {"days": 30, "pilots": {str(cid): out[cid] for cid in ids}}
+
+    # GET /api/v1/pilots/{id}/mates：本地分析里点「平均同伙」时单独查，近 30 天一起参与击杀次数最多的玩家
+    # （大舰队玩家的击杀每次几十上百人，联表要零点几秒，所以不放进上面整批查；只看最近 MATES_KILLS 次击杀）
+    def pilot_mates(self, cid):
+        now = time.time()
+        key = ("mates", cid)
+        with self.pilot_lock:
+            hit = self.pilot_cache.get(key)
+            if hit and now - hit[0] < CACHE_TTL:
+                return hit[1]
+        since = int(now - 30 * 86400)
+        c = self.store.conn()
+        total = c.execute("SELECT COUNT(DISTINCT km) FROM attackers WHERE char=? AND time >= ?", (cid, since)).fetchone()[0]
+        # 只有一个 MAX()：corp / alliance 取的是最近一次一起击杀时的所属
+        rows = c.execute(
+            "WITH k AS (SELECT km FROM attackers WHERE char=? AND time >= ? ORDER BY time DESC LIMIT ?) "
+            "SELECT a.char, COUNT(DISTINCT a.km), MAX(a.time), a.corp, a.alliance FROM k JOIN attackers a ON a.km = k.km "
+            "WHERE a.char IS NOT NULL AND a.char != ? GROUP BY a.char ORDER BY 2 DESC, 3 DESC LIMIT ?",
+            (cid, since, MATES_KILLS, cid, MATES_MAX)).fetchall()
+        names = self.names_for([x for r in rows for x in (r[0], r[3], r[4])])
+        out = {"days": 30, "kills": total, "used": min(total, MATES_KILLS),
+               "mates": [{"id": r[0], "name": names.get(r[0]), "n": r[1], "last": iso(r[2]),
+                          "corp": r[3], "corp_name": names.get(r[3]), "alliance": r[4] or 0, "alliance_name": names.get(r[4])} for r in rows]}
+        with self.pilot_lock:
+            self.pilot_cache[key] = (now, out)
+            while len(self.pilot_cache) > PILOT_CACHE:
+                self.pilot_cache.popitem(last=False)
+        return out
 
     # GET /kill/<id>
     # ---- 阵亡装配
@@ -9708,6 +9738,7 @@ def open_routes(api, industry, abyssal=None):
         (("leaderboard",), "leaderboard", api.leaderboard),
         (("entities", "{s}", "{n}"), "entity", entity),
         (("pilots",), "pilots", api.pilots),
+        (("pilots", "{n}", "mates"), "pilot_mates", lambda q, cid: api.pilot_mates(cid)),
         (("search",), "search", api.search),
         (("ships", "{n}", "fits"), "ship_fits", lambda q, ship: api.shipfits({**q, "ship": str(ship)})),
         (("industry", "search"), "industry_search", industry.search),
@@ -9746,7 +9777,7 @@ def match_route(routes, parts):
 # ---------------------------------------------------------------- HTTP 服务
 # 击杀相关接口按 ?server= 分到各服务器的库（其余接口的 server 参数含义不变）
 KB_ROUTES = ("status", "live", "battles", "battles/history", "battles/pilot", "feed", "top", "summary", "leaderboard", "search", "br", "shipfits", "locate", "gank")
-V1_KB_ROUTES = {"kills", "live", "top", "kill", "summary", "battles", "battle_report", "leaderboard", "entity", "pilots", "search", "ship_fits"}
+V1_KB_ROUTES = {"kills", "live", "top", "kill", "summary", "battles", "battle_report", "leaderboard", "entity", "pilots", "pilot_mates", "search", "ship_fits"}
 
 
 def kb_routes(api):

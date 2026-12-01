@@ -2,6 +2,7 @@
 // 频道成员名单：游戏里在本地频道（或任意频道）的成员列表里 Ctrl+A、Ctrl+C，粘贴进来：
 //   1. ESI /universe/ids/ 把名字换成角色 ID（每次最多 500 个），/characters/affiliation/ 查所属军团 / 联盟 / 势力（每次最多 1000 个）；
 //   2. 宁静服再查本站击杀记录服务 /api/v1/pilots（每次最多 200 名）：近 30 天击杀 / 损失、单挑、平均同伙人数、常用船、常去星系、最近活跃；
+//      点「平均同伙」的数字展开同伙名单（/api/v1/pilots/{id}/mates，一起参与击杀次数最多的玩家，也在本地的排前面）；
 //      按参与击杀时开的船的舰船分组判断角色定位（轻拦 / 重拦 / 火力 / 后勤 / 特种 / 旗舰，见 ROLES）；
 //      「诱导」看最近 3 次损失的 ESI 原文里装没装诱导力场发生器（击杀记录里攻击者只有船型，看不到装配）；
 //      最近一次击杀读 ESI 原文坐标找星系内最近的天体（「星系 · 星门（Jita）127 km」，本站 /api/kb/locate）；
@@ -22,7 +23,8 @@ let D;   // esc, formatISK, formatNumber, resolveNames, esiUrl, eveImage, kb, lo
 const IGNORE_KEY = 'eve-local-ignore-v1';
 const MAX = 1000;
 const S = { text: '', mode: '', pilots: [], orgs: new Map(), scan: null, status: '', sort: 'threat', ignore: new Set(), busy: false, at: null, box: null,
-  f: { q: '', threat: new Set(), role: new Set() } };   // f：名单上方的筛选（搜索、威胁、定位），不保存
+  f: { q: '', threat: new Set(), role: new Set() },     // f：名单上方的筛选（搜索、威胁、定位），不保存
+  mates: new Map(), open: new Set() };                   // 同伙名单（点「平均同伙」才查）：角色 ID → { data | error }；open 展开着的角色
 try { S.ignore = new Set(JSON.parse(localStorage.getItem(IGNORE_KEY) || '[]')); } catch { /* 忽略 */ }
 const saveIgnore = () => { try { localStorage.setItem(IGNORE_KEY, JSON.stringify([...S.ignore])); } catch { /* 忽略 */ } };
 // 按声望筛掉：on 是否勾选，cls 要筛掉的声望（standings.js 的 of().cls；自己算同军团）
@@ -66,6 +68,7 @@ async function analyze(text) {
   S.busy = true;
   S.text = text;
   S.mode = 'local';
+  S.open.clear();
   try {
     setStatus(`正在识别 ${names.length} 个名字…`);
     const chars = [];
@@ -481,6 +484,7 @@ function draw(force = false) {
   // 重画会换掉整块内容：记下筛选框的光标、联盟 / 军团列表滚到哪了，画完放回去
   const act = document.activeElement;
   const qSel = act && box.contains(act) && act.matches('[data-ls-q]') ? [act.selectionStart, act.selectionEnd] : null;
+  const mFocus = act && box.contains(act) && act.matches('[data-ls-mates]') ? act.dataset.lsMates : '';   // 「平均同伙」按钮
   const gTop = Object.fromEntries([...box.querySelectorAll('.ls-groups[data-ls-kind]')].map((u) => [u.dataset.lsKind, u.scrollTop]));
   const base = S.pilots.filter((p) => !stfHidden(p) && fMatch(p));   // 联盟 / 军团统计用（隐藏在 groupsHtml 里处理）
   const shown = base.filter((p) => !hidden(p)).sort(SORTS[S.sort] || SORTS.threat);
@@ -497,11 +501,11 @@ function draw(force = false) {
       ${D.kb ? `<td><span class="ls-threat ${t.level}">${t.label}</span></td>
       <td class="num">${s ? s.kills : '—'}</td><td class="num">${s ? s.losses : '—'}</td>
       <td class="num ls-hide-sm">${s && s.kills + s.losses ? Math.round(t.ratio * 100) + '%' : '—'}</td>
-      <td class="num ls-hide-sm">${s?.gang ?? '—'}</td>
+      <td class="num">${s?.gang != null ? `<button type="button" class="link-btn ls-gang${S.open.has(p.id) ? ' active' : ''}" data-ls-mates="${p.id}" aria-expanded="${S.open.has(p.id)}" title="查看同伙名单">${s.gang}</button>` : '—'}</td>
       <td class="ls-ships ls-hide-sm">${(s?.ships || []).slice(0, 3).map(([id, n]) => `<img src="https://images.evetech.net/types/${id}/icon?size=32" alt="" width="22" height="22" title="${esc(D.typeName(id))} × ${n}" loading="lazy">`).join('')}</td>
       <td class="ls-lastkill">${lastKillHtml(p)}</td>
       <td class="ls-hide-md">${(s?.systems || []).slice(0, 2).map(([id]) => esc(D.systemName(id))).join('、') || '—'}</td>
-      <td class="num">${s ? ago(s.last) : '—'}</td>` : ''}</tr>`;
+      <td class="num">${s ? ago(s.last) : '—'}</td>` : ''}</tr>${D.kb && S.open.has(p.id) ? `<tr class="ls-mates-row"><td colspan="11"><div class="ls-mates-box">${matesHtml(p)}</div></td></tr>` : ''}`;
   }).join('');
   box.innerHTML = `${D.back || ''}
     <section class="kb-section ls-input">
@@ -531,12 +535,53 @@ function draw(force = false) {
     <section class="kb-section ls-card">
       ${filterHtml(shown.length)}
       <div class="table-scroll"><table class="data-table ls-table"><thead><tr>${th('name', '角色')}${th('org', '联盟 / 军团')}
-        ${D.kb ? `${th('threat', '威胁')}${th('kills', '击杀', 'num')}${th('losses', '损失', 'num')}<th class="num ls-hide-sm" title="击杀 ÷（击杀 + 损失）">击杀占比</th><th class="num ls-hide-sm" title="参与的击杀平均有多少名玩家">平均同伙</th><th class="ls-hide-sm">常用船</th><th title="最近一次参与击杀的星系，和击杀位置离最近天体（星门、空间站、行星等）的距离">最近击杀位置</th><th class="ls-hide-md">常去星系</th>${th('last', '最近活跃', 'num')}` : ''}
+        ${D.kb ? `${th('threat', '威胁')}${th('kills', '击杀', 'num')}${th('losses', '损失', 'num')}<th class="num ls-hide-sm" title="击杀 ÷（击杀 + 损失）">击杀占比</th><th class="num" title="参与的击杀平均有多少名玩家，点数字看是哪些人">平均同伙</th><th class="ls-hide-sm">常用船</th><th title="最近一次参与击杀的星系，和击杀位置离最近天体（星门、空间站、行星等）的距离">最近击杀位置</th><th class="ls-hide-md">常去星系</th>${th('last', '最近活跃', 'num')}` : ''}
       </tr></thead><tbody>${rows || `<tr><td colspan="${D.kb ? 11 : 2}" class="ls-none">没有符合筛选条件的角色</td></tr>`}</tbody></table></div>
       ${D.kb ? '<p class="ka-note" title="威胁按击杀数、击杀占比与单挑次数估算">近 30 天击杀统计，威胁仅供参考</p>' : ''}
     </section>` : ''}`;
   for (const u of box.querySelectorAll('.ls-groups[data-ls-kind]')) u.scrollTop = gTop[u.dataset.lsKind] || 0;
   if (qSel) { const q = box.querySelector('[data-ls-q]'); if (q) { q.focus({ preventScroll: true }); q.setSelectionRange(...qSel); } }
+  if (mFocus) box.querySelector(`[data-ls-mates="${mFocus}"]`)?.focus({ preventScroll: true });
+}
+// 同伙名单：近 30 天和这名角色一起参与击杀次数最多的玩家（本站 /api/v1/pilots/{id}/mates），也在本地的排前面并标出来
+async function loadMates(id) {
+  const cur = S.mates.get(id);
+  if (cur && !cur.error) return;   // 已有或正在查
+  S.mates.set(id, {});
+  try {
+    const res = await fetch(`/api/v1/pilots/${id}/mates` + (D.server ? '?server=' + D.server : ''));
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(d.error?.message || '击杀记录服务 ' + res.status);
+    // 库里没有名字的（很少）用 ESI 补
+    const miss = [...new Set(d.mates.flatMap((m) => [!m.name && m.id, !m.corp_name && m.corp, m.alliance && !m.alliance_name && m.alliance]).filter(Boolean))];
+    if (miss.length) {
+      const { names } = await D.resolveNames(miss).catch(() => ({ names: new Map() }));
+      for (const m of d.mates) { m.name ||= names.get(m.id); m.corp_name ||= names.get(m.corp); if (m.alliance) m.alliance_name ||= names.get(m.alliance); }
+    }
+    S.mates.set(id, { data: d });
+  } catch (e) {
+    S.mates.set(id, { error: e.message });
+  }
+  if (S.open.has(id)) draw();
+}
+function matesHtml(p) {
+  const st = S.mates.get(p.id);
+  if (!st || (!st.data && !st.error)) return '<div class="ls-mates-head">正在查同伙…</div>';
+  if (st.error) return `<div class="ls-mates-head">同伙名单读取失败：${esc(st.error)}</div>`;
+  const d = st.data;
+  if (!d.mates.length) return '<div class="ls-mates-head">近 30 天没有和其他玩家一起参与击杀</div>';
+  const local = new Set(S.pilots.map((x) => x.id));
+  const list = [...d.mates].sort((a, b) => local.has(b.id) - local.has(a.id) || b.n - a.n);
+  const nLocal = list.filter((m) => local.has(m.id)).length;
+  const chip = (m) => {
+    const org = m.alliance ? m.alliance_name : m.corp_name;
+    return `<div class="ls-mate${local.has(m.id) ? ' here' : ''}"><img src="${D.eveImage('characters/' + m.id + '/portrait', 64)}" alt="" width="28" height="28" loading="lazy">
+      <span><span class="ls-mate-name">${link('character', m.id, m.name || 'ID ' + m.id)}${local.has(m.id) ? '<i class="ls-tag ls-here">在本地</i>' : ''}</span>
+      <small title="${esc(org || '')}">${esc(org || '')}</small></span>
+      <b title="${esc(ago(m.last))}">${m.n} 次</b></div>`;
+  };
+  return `<div class="ls-mates-head"><b translate="no">${esc(p.name)}</b><span>近 30 天一起击杀最多的 ${list.length} 人</span>${nLocal ? `<em>${nLocal} 人在本地</em>` : ''}${d.used < d.kills ? `<span>按最近 ${d.used} 次击杀</span>` : ''}</div>
+    <div class="ls-mates">${list.map(chip).join('')}</div>`;
 }
 const nAlliances = (list) => new Set(list.map((p) => p.alliance).filter(Boolean)).size;
 const nCorps = (list) => new Set(list.map((p) => p.corp)).size;
@@ -551,6 +596,13 @@ export function renderLocal(box, deps) {
   box.addEventListener('click', (e) => {
     if (!box.querySelector('.ls-input')) return;
     if (e.target.closest('[data-ls-run]')) { analyze(box.querySelector('[data-ls-text]').value); return; }
+    const mates = e.target.closest('[data-ls-mates]');
+    if (mates) {
+      const id = Number(mates.dataset.lsMates);
+      if (S.open.has(id)) S.open.delete(id); else { S.open.add(id); loadMates(id); }
+      draw();
+      return;
+    }
     const sort = e.target.closest('[data-ls-sort]');
     if (sort) { S.sort = sort.dataset.lsSort; draw(); return; }
     const ig = e.target.closest('[data-ls-ignore]');

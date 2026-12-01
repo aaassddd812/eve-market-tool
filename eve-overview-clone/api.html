@@ -223,6 +223,9 @@
         { path: '/pilots', title: '批量人物统计', desc: '一次查多名人物近 30 天的击杀、损失、单杀、平均同伙人数、最近活跃时间、开过的舰船、常去星系与最近一次击杀，用于本地频道名单分析。结果缓存。', example: '/pilots?ids=2112625428,95465499',
           params: [['ids', true, '人物 ID，逗号分隔，最多 200 个']],
           fields: [['pilots.{id}.kills / losses', '参与击杀数、损失数'], ['destroyed / lost', '击毁价值、损失价值（ISK）'], ['solo', '单杀数'], ['gang', '参与的击杀平均攻击者人数（没有击杀时为 null）'], ['last', '最近一次击杀或损失的时间'], ['ships', '[[舰船 type_id, 参与击杀次数]]，按次数排序，最多 40 种'], ['systems', '[[星系 ID, 次数]]，TOP 3'], ['last_kill', '最近一次参与的击杀 [killmail_id, hash, 时间, 星系 ID]，没有时为 null'], ['recent_losses', '最近 3 次损失 [[killmail_id, hash]]']] },
+        { path: '/pilots/{id}/mates', title: '人物同伙', desc: '一名人物近 30 天一起参与击杀次数最多的玩家，用于本地频道名单分析里看谁和谁是一伙的。只按最近 500 次击杀算。结果缓存。', example: '/pilots/2112625428/mates',
+          params: [['id', true, '路径参数：人物 ID']],
+          fields: [['kills', '近 30 天参与的击杀数'], ['used', '实际统计的击杀数（最多 500，取最近的）'], ['mates[]', '{id, name, n 一起击杀次数, last 最近一次一起击杀的时间, corp, corp_name, alliance, alliance_name}，按次数排序，最多 20 人']] },
         { path: '/search', title: '名称搜索', desc: '按名称搜索人物、军团、联盟（库中出现过的）。', example: '/search?q=goon',
           params: [['q', true, '关键字，至少 2 个字符']], fields: [['results[]', '{id, name, category}，最多 30 条']] }
       ]],

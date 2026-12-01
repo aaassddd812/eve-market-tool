@@ -943,7 +943,7 @@ async function openAi() {
 // 深渊市场（MutaMarket 数据）：首次进入时加载
 let abyssLoading = null;
 function loadAbyssModule() {
-  if (!abyssLoading) abyssLoading = import('./abyss.js?v=v6').then((m) => {
+  if (!abyssLoading) abyssLoading = import('./abyss.js?v=v7').then((m) => {
     m.initAbyss({
       esc, formatISK, formatNumber, showToast, copyText, store, resolveTypeNames, getHubPrices: getJitaPrices, fetchESI,
       game: gameActions, openDynamicItem, loadAbyssal, dogmaNames, fmtAttr,
@@ -1468,7 +1468,7 @@ function openKbPage(restored = false) {
 
 let kbPageLoading = null;
 function loadKbPageModule() {
-  if (!kbPageLoading) kbPageLoading = import('./kb-page.js?v=v126').then((m) => {
+  if (!kbPageLoading) kbPageLoading = import('./kb-page.js?v=v127').then((m) => {
     m.initKbPage({
       esiUrl, esc, formatISK, formatNumber, officialName, loadNpcNames, resolveNames, resolveTypeNames,
       fetchESI, debounce, showToast, copyText, loadKillboard, openMapSystem,
