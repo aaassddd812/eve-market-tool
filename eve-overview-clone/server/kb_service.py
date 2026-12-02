@@ -106,6 +106,7 @@ import json
 import logging
 import math
 import mimetypes
+import multiprocessing
 mimetypes.add_type("image/webp", ".webp")
 import os
 import re
@@ -114,6 +115,7 @@ import smtplib
 import socket
 import sqlite3
 import ssl
+import sys
 import tarfile
 import threading
 import unicodedata
@@ -928,6 +930,18 @@ class Workers:
                 handle(data)
         return pages
 
+    def region_px(self, rid, ka, pool):
+        """非交易中心星域（每小时算全宇宙价格）：本进程只下载，解析进程算每个物品的星域最低卖 / 最高收。返回 ({物品: (最低卖, 最高收)}, 页数)"""
+        url = lambda n: self.store.esi_url(f"/markets/{rid}/orders/", order_type="all", page=n)
+
+        def get(n):
+            body, gz, h = ka.get_raw(url(n))
+            return (body, gz), h
+        first, headers = get(1)
+        pages = int(headers.get("X-Pages") or 1)
+        bodies = [first] + [b for b, _ in pool.map(get, range(2, pages + 1))]
+        return parse_run(parse_region_pages, bodies, None, 0, False, False, False, None, None, pages)()[0], pages
+
     def refresh_prices(self):
         uni_sell, uni_buy = {}, {}                        # 全宇宙
         hub_sell = {h: {} for h in HUB_STATIONS}
@@ -995,19 +1009,33 @@ class Workers:
         # 其余星域：某个星域读取失败时跳过（全宇宙价格少了这个星域），不影响吉他价格
         regions, _ = get_json(f"{ESI}/universe/regions/")
         failed = []
-        for rid in regions:
-            if rid >= 11000000 or rid == FORGE:
-                continue
-            if rid in fresh:
-                merge(rid, fresh[rid])
-                continue
-            try:
-                pages += self.region_orders(rid, handle)
-            except urllib.error.HTTPError as e:
-                if e.code != 404:
+        ka, dl = KeepAlive(), concurrent.futures.ThreadPoolExecutor(8)
+        try:
+            for rid in regions:
+                if rid >= 11000000 or rid == FORGE:
+                    continue
+                if rid in fresh:
+                    merge(rid, fresh[rid])
+                    continue
+                try:
+                    if rid in HUB_STATIONS:               # 交易中心星域还没有 5 分钟订单时（刚启动）照旧自己读
+                        pages += self.region_orders(rid, handle)
+                        continue
+                    px, n = self.region_px(rid, ka, dl)
+                    pages += n
+                    for t, (rs, rb) in px.items():
+                        if rs is not None and (t not in uni_sell or rs < uni_sell[t]):
+                            uni_sell[t] = rs
+                        if rb is not None and rb > uni_buy.get(t, 0):
+                            uni_buy[t] = rb
+                except urllib.error.HTTPError as e:
+                    if e.code != 404:
+                        failed.append(rid)
+                except Exception:
                     failed.append(rid)
-            except Exception:
-                failed.append(rid)
+        finally:
+            dl.shutdown(wait=False)
+            ka.close()
         hubs = {0: (uni_sell, uni_buy), **{h: (hub_sell[h], hub_buy[h]) for h in HUB_STATIONS}}
         rows = [(h, t, sl.get(t), bl.get(t)) for h, (sl, bl) in hubs.items() for t in set(sl) | set(bl)]
         with self.store.write_lock:
@@ -5511,26 +5539,19 @@ class HubArbitrage:
         qs = "&".join([*(f"{k}={v}" for k, v in params.items()), *([cfg["qs"]] if cfg["qs"] else [])])
         return f"{cfg['esi']}{path}?{qs}"
 
-    def ingest(self, server, books, at=None, nxt=None):
-        """books：星域 -> 物品 -> ([卖单], [收单])，HubOrders 每读完一轮送来；at：挂单读取时间，nxt：预计下一轮汇总的时间"""
+    def ingest(self, server, stats, at=None, nxt=None):
+        """stats：星域 -> 物品 -> 交易中心空间站挂单的 arb_stats（解析进程算好），HubOrders 每读完一轮送来；at：挂单读取时间，nxt：预计下一轮汇总的时间"""
         cfg = ARB_SERVERS[server]
         hubs = list(cfg["hubs"].items())
         st = self.state.setdefault(server, {"progress": "", "error": None})
         rows = {}
-        fresh = time.time() - ARB_COMP_HOURS * 3600
         for k, (rid, _) in enumerate(hubs):
-            for t, (sells, buys) in books[rid].items():
-                sells.sort()
-                buys.sort(reverse=True)
-                sell = sells[0][0] if sells else None
-                buy = buys[0][0] if buys else None
-                near_s = [o for o in sells if o[0] <= sell * (1 + ARB_DEPTH)] if sells else []
-                near_b = [o for o in buys if o[0] >= buy * (1 - ARB_DEPTH)] if buys else []
-                r = rows.setdefault(t, [None] * len(hubs))
-                r[k] = [sell, buy, sum(o[1] for o in sells), sum(o[1] for o in buys),
-                        sum(o[1] for o in near_s), sum(o[1] for o in near_b),
-                        sum(1 for o in near_s if o[2] >= fresh), sum(1 for o in near_b if o[2] >= fresh)]
-        del books
+            for t, v in stats[rid].items():
+                r = rows.get(t)
+                if r is None:
+                    r = rows[t] = [None] * len(hubs)
+                r[k] = v
+        del stats
         at, nxt = at or time.time(), nxt or time.time() + 300
         with self.lock:
             self.rows[server] = (hubs, rows, at, nxt)
@@ -5803,6 +5824,13 @@ class KeepAlive:
         self.local = threading.local()
 
     def get_json(self, url, timeout=30, retries=3):
+        body, gz, h = self.get_raw(url, timeout, retries)
+        if gz:
+            body = gzip.decompress(body)
+        return (json.loads(body) if body else None), h
+
+    def get_raw(self, url, timeout=30, retries=3):
+        """与 get_json 相同，但不解压、不解析：返回 (响应体, 是否 gzip, 响应头)，整读订单时交给解析进程"""
         u = urllib.parse.urlsplit(url)
         conns = self.local.__dict__.setdefault("conns", {})
         path = u.path + ("?" + u.query if u.query else "")
@@ -5823,10 +5851,8 @@ class KeepAlive:
                     continue                 # 空闲太久被对方关掉的旧连接：马上换新连接重发，不算一次失败
                 err = e
             else:
-                if r.getheader("Content-Encoding") == "gzip":
-                    body = gzip.decompress(body)
                 if r.status == 200:
-                    return (json.loads(body) if body else None), r.headers
+                    return body, r.getheader("Content-Encoding") == "gzip", r.headers
                 err = urllib.error.HTTPError(url, r.status, r.reason, r.headers, None)
                 if r.status in (400, 404):
                     raise err
@@ -5932,6 +5958,151 @@ class RegionBook:
             yield t, tuple(None if v != v else v for v in self.px[4 * i:4 * i + 4])
 
 
+# 解析进程：整读订单时每条订单都要在 Python 里过一遍（宁静服一轮 93 万条），放在网页服务的进程里会一直占着 GIL，
+# 其他请求（哪怕只是从内存里取一份订单）要等好几秒。所以本进程只下载（原始压缩响应体），解析在单独的进程里做（spawn，不继承本进程的线程和锁），
+# 结果是压缩好的 RegionBook、倒卖排行的每个物品 8 个数、观察成交量的数组，传回来很快。进程每 PARSE_RECYCLE 换新一次（释放解析时攒下的内存）；
+# 进程起不来或中途崩溃时这一次在本进程里解析
+PARSE_PROCS = 2
+PARSE_RECYCLE = 3600
+_PARSE = {"pool": None, "born": 0.0, "off": False}
+_PARSE_LOCK = threading.Lock()
+
+
+def parse_worker_init(parent):
+    """解析进程启动时：主进程没了（被杀、崩溃）就自己退出，不留孤儿进程"""
+    def watch():
+        while True:
+            time.sleep(5)
+            if os.getppid() != parent:
+                os._exit(0)
+    threading.Thread(target=watch, daemon=True).start()
+
+
+def parse_run(fn, *args):
+    """在解析进程里开始跑 fn(*args)，返回取结果的函数（调用时等它跑完）"""
+    fut = None
+    with _PARSE_LOCK:
+        pool = _PARSE["pool"]
+        if pool is not None and (time.time() - _PARSE["born"] > PARSE_RECYCLE or getattr(pool, "_broken", False)):
+            pool.shutdown(wait=False)               # 已经交出去的照样跑完
+            pool = _PARSE["pool"] = None
+        if pool is None and not _PARSE["off"]:
+            try:
+                pool = concurrent.futures.ProcessPoolExecutor(PARSE_PROCS, mp_context=multiprocessing.get_context("spawn"),
+                                                              initializer=parse_worker_init, initargs=(os.getpid(),))
+                _PARSE.update(pool=pool, born=time.time())
+            except (OSError, ValueError) as e:
+                log.warning("解析进程起不来（%s），改在本进程解析", e)
+                _PARSE["off"] = True
+        if pool is not None:
+            try:
+                fut = pool.submit(fn, *args)
+            except (RuntimeError, concurrent.futures.BrokenExecutor):
+                _PARSE["pool"] = None
+
+    def result():
+        if fut is not None:
+            try:
+                return fut.result()
+            except concurrent.futures.BrokenExecutor:
+                log.warning("解析进程异常退出，这一次在本进程解析")
+        return fn(*args)
+    return result
+
+
+def arb_stats(sells, buys, fresh):
+    """倒卖排行：一个交易中心一个物品的 [最低卖, 最高收, 卖单总量, 收单总量, 最优价 ARB_DEPTH 内卖单量, 收单量, 其中 fresh 之后挂的卖单数, 收单数]；
+    sells / buys 元素 (价格, 数量, 挂单时间)"""
+    sells.sort()
+    buys.sort(reverse=True)
+    sell = sells[0][0] if sells else None
+    buy = buys[0][0] if buys else None
+    near_s = [o for o in sells if o[0] <= sell * (1 + ARB_DEPTH)] if sells else []
+    near_b = [o for o in buys if o[0] >= buy * (1 - ARB_DEPTH)] if buys else []
+    return [sell, buy, sum(o[1] for o in sells), sum(o[1] for o in buys),
+            sum(o[1] for o in near_s), sum(o[1] for o in near_b),
+            sum(1 for o in near_s if o[2] >= fresh), sum(1 for o in near_b if o[2] >= fresh)]
+
+
+def parse_region_pages(pages, stn, k2, want_book, want_arb, want_obs, expires, modified, npages):
+    """解析进程里跑（parse_run）：一个星域的全部订单页（(响应体, 是否 gzip) 列表）。
+    want_book：建 RegionBook（每个物品的订单 JSON 压缩存放 + 最低卖 / 最高收）；否则只要 {物品: (星域最低卖, 星域最高收)}（每小时的全宇宙价格）。
+    交易中心空间站 stn 的挂单：want_arb 时汇总成倒卖排行的 arb_stats（收单只要最小数量为 1 的），want_obs 时给观察成交量的 5 个数组
+    （order_id / 剩余数量 / 物品 / 标记 = k2 + 是否收单 / 到期时间 = 挂单时间 + duration 天）。返回 (RegionBook 或价格表, 倒卖汇总, 观察成交量数组, 订单数)。
+    每条订单都要过一遍，写得比较紧"""
+    parts, px, days, count = {}, {}, {}, 0
+    inf = float("inf")
+    book = {} if want_arb else None
+    oa = tuple(array.array(c) for c in "qllbl") if want_obs else None
+    if oa:
+        ids_a, rem_a, typ_a, flg_a, exp_a = (a.append for a in oa)
+    for body, gz in pages:
+        if gz:
+            body = gzip.decompress(body)
+        orders = (json.loads(body) if body else None) or []
+        count += len(orders)
+        for o in orders:
+            t, p, buy = o["type_id"], o["price"], o["is_buy_order"]
+            v = px.get(t)
+            if v is None:
+                v = px[t] = [inf, -inf, inf, -inf]
+            if want_book:
+                try:    # 与 json.dumps 结果相同（ESI 订单固定这 12 个字段），快得多
+                    s = (f'{{"duration":{o["duration"]},"is_buy_order":{"true" if buy else "false"},"issued":"{o["issued"]}","location_id":{o["location_id"]},'
+                         f'"min_volume":{o["min_volume"]},"order_id":{o["order_id"]},"price":{p!r},"range":"{o["range"]}","system_id":{o["system_id"]},'
+                         f'"type_id":{t},"volume_remain":{o["volume_remain"]},"volume_total":{o["volume_total"]}}}')
+                except KeyError:
+                    s = json.dumps(o, separators=(",", ":"))
+                lst = parts.get(t)
+                if lst is None:
+                    parts[t] = [s]
+                else:
+                    lst.append(s)
+            here = o["location_id"] == stn
+            if buy:
+                if p > v[3]:
+                    v[3] = p
+                if here and p > v[1]:
+                    v[1] = p
+            else:
+                if p < v[2]:
+                    v[2] = p
+                if here and p < v[0]:
+                    v[0] = p
+            if not here or (book is None and oa is None):
+                continue
+            s = o["issued"]
+            d = days.get(s[:10])
+            if d is None:
+                d = days[s[:10]] = calendar.timegm((int(s[:4]), int(s[5:7]), int(s[8:10]), 0, 0, 0))
+            issued = d + int(s[11:13]) * 3600 + int(s[14:16]) * 60 + int(s[17:19])
+            if book is not None:
+                bk = book.get(t)
+                if bk is None:
+                    bk = book[t] = ([], [])
+                if not buy:
+                    bk[0].append((p, o["volume_remain"], issued))
+                elif (o.get("min_volume") or 1) <= 1:
+                    bk[1].append((p, o["volume_remain"], issued))
+            if oa:
+                ids_a(o["order_id"])
+                rem_a(o["volume_remain"])
+                typ_a(t)
+                flg_a(k2 + buy)
+                exp_a(issued + int(o.get("duration") or 0) * 86400)
+        del orders
+    stats = None
+    if book is not None:
+        fresh = time.time() - ARB_COMP_HOURS * 3600
+        stats = {t: arb_stats(sl, bl, fresh) for t, (sl, bl) in book.items()}
+        del book
+    if want_book:
+        out = RegionBook(parts, px, expires, modified, npages, count)
+    else:
+        out = {t: (None if v[2] == inf else v[2], None if v[3] == -inf else v[3]) for t, v in px.items()}
+    return out, stats, oa, count
+
+
 class HubOrders:
     def __init__(self, store, always=(), idle=HUBO_IDLE):
         self.store = store
@@ -5998,12 +6169,20 @@ class HubOrders:
         cfg = ARB_SERVERS[server]
         hubs = list(cfg["hubs"].items())
         arb, obs = getattr(self.store, "arb", None), getattr(self.store, "obs", None)
-        books = {rid: {} for rid, _ in hubs} if arb else None   # 星域 -> 物品 -> ([卖单], [收单])
         snap = obs.snapshot(server) if obs else None           # 观察成交量：交易中心挂单快照
         at, last_exp, pages, orders = time.time(), 0, 0, 0
-        for i, (rid, stn) in enumerate(hubs):
-            b = self.read_region(cfg, rid, stn, books[rid] if books is not None else None, snap, st, f"{i + 1}/{len(hubs)}", ka, pool)
+        # 一个星域下载完就交给解析进程，接着下载下一个；全部下载完再按顺序取解析结果换上
+        results = [(rid, self.read_region(cfg, rid, stn, snap, arb is not None, st, f"{i + 1}/{len(hubs)}", ka, pool))
+                   for i, (rid, stn) in enumerate(hubs)]
+        stats = {}                                             # 星域 -> 物品 -> 倒卖排行 8 个数
+        for rid, result in results:
+            b, stats[rid], oa, _ = result()
+            with self.lock:
+                self.books[(cfg["key"], rid)] = b
             last_exp, pages, orders = max(last_exp, b.expires), pages + b.pages, orders + b.orders
+            if snap is not None:
+                snap.add(oa)
+        del results
         st["cycle"] = time.time()
         self.ready[server].set()
         size = sum(len(b.blob) for (s, _), b in list(self.books.items()) if s == server)
@@ -6016,19 +6195,19 @@ class HubOrders:
                 log.exception("观察成交量统计失败（%s）", server)
             del snap
         if arb:
-            self.feed_arb(arb, server, books, at, nxt + (st["cycle"] - at) + 10)
+            self.feed_arb(arb, server, stats, at, nxt + (st["cycle"] - at) + 10)
         return nxt
 
-    def read_region(self, cfg, rid, stn, book, snap, st, label, ka, pool):
-        """整读一个星域，换上新的 RegionBook 并返回。交易中心空间站 stn 的挂单同时放进 book（倒卖排行：物品 -> ([卖单], [收单])，
-        元素 (价格, 数量, 挂单时间)；收单只要最小数量为 1 的）与 snap（观察成交量）。每条订单都要过一遍，写得比较紧（宁静服一轮 93 万条）"""
+    def read_region(self, cfg, rid, stn, snap, want_arb, st, label, ka, pool):
+        """下载一个星域的全部订单页（原始压缩响应体），交给解析进程（parse_region_pages）；返回取解析结果的函数
+        () -> (RegionBook, 交易中心空间站 stn 挂单的倒卖汇总, 观察成交量数组, 订单数)"""
         qs = "&" + cfg["qs"] if cfg["qs"] else ""
         url = lambda n: f"{cfg['esi']}/markets/{rid}/orders/?order_type=all&page={n}{qs}"
 
         def get(n):
-            data, h = ka.get_json(url(n))
+            body, gz, h = ka.get_raw(url(n))
             esi_note(url(n), h)
-            return data or [], h
+            return (body, gz), h
         first, headers = get(1)
         pages = int(headers.get("X-Pages") or 1)
         exp = http_ts(headers.get("Expires")) or time.time() + 300
@@ -6039,72 +6218,17 @@ class HubOrders:
             first, headers = get(1)
             pages = int(headers.get("X-Pages") or 1)
             exp = http_ts(headers.get("Expires")) or time.time() + 300
-        parts, px, days, count = {}, {}, {}, [0]
-        inf = float("inf")
         if snap is not None:
-            k2, ids_a, rem_a, typ_a, flg_a, exp_a = snap.appenders(rid)
-
-        def handle(orders):
-            for o in orders:
-                t, p, buy = o["type_id"], o["price"], o["is_buy_order"]
-                try:    # 与 json.dumps 结果相同（ESI 订单固定这 12 个字段），快得多
-                    s = (f'{{"duration":{o["duration"]},"is_buy_order":{"true" if buy else "false"},"issued":"{o["issued"]}","location_id":{o["location_id"]},'
-                         f'"min_volume":{o["min_volume"]},"order_id":{o["order_id"]},"price":{p!r},"range":"{o["range"]}","system_id":{o["system_id"]},'
-                         f'"type_id":{t},"volume_remain":{o["volume_remain"]},"volume_total":{o["volume_total"]}}}')
-                except KeyError:
-                    s = json.dumps(o, separators=(",", ":"))
-                lst = parts.get(t)
-                if lst is None:
-                    parts[t] = [s]
-                    v = px[t] = [inf, -inf, inf, -inf]
-                else:
-                    lst.append(s)
-                    v = px[t]
-                here = o["location_id"] == stn
-                if buy:
-                    if p > v[3]:
-                        v[3] = p
-                    if here and p > v[1]:
-                        v[1] = p
-                else:
-                    if p < v[2]:
-                        v[2] = p
-                    if here and p < v[0]:
-                        v[0] = p
-                if not here:
-                    continue
-                s = o["issued"]
-                d = days.get(s[:10])
-                if d is None:
-                    d = days[s[:10]] = calendar.timegm((int(s[:4]), int(s[5:7]), int(s[8:10]), 0, 0, 0))
-                issued = d + int(s[11:13]) * 3600 + int(s[14:16]) * 60 + int(s[17:19])
-                if book is not None:
-                    bk = book.get(t)
-                    if bk is None:
-                        bk = book[t] = ([], [])
-                    if not buy:
-                        bk[0].append((p, o["volume_remain"], issued))
-                    elif (o.get("min_volume") or 1) <= 1:
-                        bk[1].append((p, o["volume_remain"], issued))
-                if snap is not None:
-                    ids_a(o["order_id"])
-                    rem_a(o["volume_remain"])
-                    typ_a(t)
-                    flg_a(k2 + buy)
-                    exp_a(issued + int(o.get("duration") or 0) * 86400)
-            count[0] += len(orders)
-        handle(first)
-        for n, (data, _) in enumerate(pool.map(get, range(2, pages + 1)), 2):
-            handle(data)
+            snap.start(rid)
+        bodies = [first]
+        for n, (page, _) in enumerate(pool.map(get, range(2, pages + 1)), 2):
+            bodies.append(page)
             if n % 10 == 0 or n == pages:
                 st["progress"] = f"读取订单：第 {label} 个交易中心 {n}/{pages} 页"
-        b = RegionBook(parts, px, exp, http_ts(headers.get("Last-Modified")) or time.time(), pages, count[0])
-        del parts, px
-        with self.lock:
-            self.books[(cfg["key"], rid)] = b
-        return b
+        modified = http_ts(headers.get("Last-Modified")) or time.time()
+        return parse_run(parse_region_pages, bodies, stn, snap.flag(rid) if snap is not None else 0, True, want_arb, snap is not None, exp, modified, pages)
 
-    def feed_arb(self, arb, server, books, at, nxt):
+    def feed_arb(self, arb, server, stats, at, nxt):
         with self.lock:
             if server in self.arb_busy:
                 log.info("倒卖排行（%s）上一轮还在汇总，跳过这一轮", server)
@@ -6113,7 +6237,7 @@ class HubOrders:
 
         def run():
             try:
-                arb.ingest(server, books, at, nxt)
+                arb.ingest(server, stats, at, nxt)
             except Exception:
                 log.exception("倒卖排行（%s）汇总失败", server)
             finally:
@@ -6895,25 +7019,58 @@ class ObsSnapshot:
         self.flags, self.expires = array.array("b"), array.array("l")   # 星域序号 × 2 + 收单标记；到期 Unix 秒
         self.read_at = {}          # 星域序号 -> 第一次读到该星域挂单的时间（判断「到期前消失」用）
 
-    def appenders(self, rid):
-        """开始读某个星域（HubOrders.read_region 逐条加挂单）：返回 (星域序号 × 2, order_id / 剩余数量 / 物品 / 标记 / 到期时间 各数组的 append)；
-        标记 = 星域序号 × 2 + 是否收单，到期时间 = 挂单时间 + duration 天（Unix 秒）"""
-        k = self.index[rid]
-        self.read_at.setdefault(k, time.time())
-        return k * 2, self.ids.append, self.remain.append, self.types.append, self.flags.append, self.expires.append
+    def start(self, rid):
+        """开始读某个星域：记下时间（判断「到期前消失」用）"""
+        self.read_at.setdefault(self.index[rid], time.time())
 
-    def sorted(self):
-        """按 order_id 排序并去重（翻页期间订单移动可能被读到两次），返回 (ids, remain, types, flags, expires)"""
-        out = tuple(array.array(a.typecode) for a in (self.ids, self.remain, self.types, self.flags, self.expires))
-        src = (self.ids, self.remain, self.types, self.flags, self.expires)
-        last = None
-        for i in sorted(range(len(self.ids)), key=self.ids.__getitem__):
-            if self.ids[i] == last:
+    def flag(self, rid):
+        """这个星域的标记基数：星域序号 × 2（再加是否收单）"""
+        return self.index[rid] * 2
+
+    def add(self, arrays):
+        """解析进程给的一个星域的 order_id / 剩余数量 / 物品 / 标记 / 到期时间 5 个数组，接在快照后面"""
+        for a, b in zip((self.ids, self.remain, self.types, self.flags, self.expires), arrays):
+            a.extend(b)
+
+
+def obs_compare(prev, cur, read_at, now):
+    """解析进程里跑：本轮快照 cur（5 个数组）按 order_id 排序去重（翻页期间订单移动可能被读到两次），与上一份 prev（排好序的，可为 None）对比。
+    返回 (排好序的 cur, {(星域序号, 物品): [卖单减少, 收单减少, 卖单消失, 收单消失]})：还在的订单剩余数量变少算成交；
+    不见了的订单在到期前消失算成交（本轮一单都没有的星域不算，防止异常的空结果）"""
+    ids = cur[0]
+    out = tuple(array.array(a.typecode) for a in cur)
+    last = None
+    for i in sorted(range(len(ids)), key=ids.__getitem__):
+        if ids[i] == last:
+            continue
+        last = ids[i]
+        for a, b in zip(out, cur):
+            a.append(b[i])
+    agg = {}
+    if prev:
+        pi, pr, pt, pf, pe = prev
+        ni, nr = out[0], out[1]
+        present = {f >> 1 for f in out[3]}
+        j, nn = 0, len(ni)
+        for i in range(len(pi)):
+            oid = pi[i]
+            while j < nn and ni[j] < oid:
+                j += 1
+            f = pf[i]
+            if j < nn and ni[j] == oid:
+                d = pr[i] - nr[j]
+                if d <= 0:
+                    continue
+                k = f & 1
+            elif f >> 1 in present and pe[i] > read_at.get(f >> 1, now):
+                d, k = pr[i], 2 + (f & 1)
+            else:
                 continue
-            last = self.ids[i]
-            for a, b in zip(out, src):
-                a.append(b[i])
-        return out
+            v = agg.get((f >> 1, pt[i]))
+            if v is None:
+                v = agg[(f >> 1, pt[i])] = [0, 0, 0, 0]
+            v[k] += d
+    return out, agg
 
 
 class ObsVolume:
@@ -6936,38 +7093,17 @@ class ObsVolume:
     def commit(self, snap):
         """一份完整快照（全部交易中心星域都读成功）与上一份对比，结果累加进 obs_volume"""
         now = time.time()
-        cur = snap.sorted()
-        n_new = len(cur[0])
-        snap.ids = snap.remain = snap.types = snap.flags = snap.expires = None
         with self.lock:
             prev = self.prev.get(snap.server)
-            self.prev[snap.server] = (snap.regions, cur)
         if prev and prev[0] != snap.regions:
             prev = None
-        agg = {}                   # (星域序号, 物品) -> [卖单减少, 收单减少, 卖单消失, 收单消失]
-        if prev:
-            pi, pr, pt, pf, pe = prev[1]
-            ni, nr = cur[0], cur[1]
-            present = {f >> 1 for f in cur[3]}      # 本轮一单都没有的星域不算消失（防止异常的空结果）
-            j, nn = 0, len(ni)
-            for i in range(len(pi)):
-                oid = pi[i]
-                while j < nn and ni[j] < oid:
-                    j += 1
-                f = pf[i]
-                if j < nn and ni[j] == oid:
-                    d = pr[i] - nr[j]
-                    if d <= 0:
-                        continue
-                    k = f & 1
-                elif f >> 1 in present and pe[i] > snap.read_at.get(f >> 1, now):
-                    d, k = pr[i], 2 + (f & 1)
-                else:
-                    continue
-                v = agg.get((f >> 1, pt[i]))
-                if v is None:
-                    v = agg[(f >> 1, pt[i])] = [0, 0, 0, 0]
-                v[k] += d
+        arrays = (snap.ids, snap.remain, snap.types, snap.flags, snap.expires)
+        snap.ids = snap.remain = snap.types = snap.flags = snap.expires = None
+        cur, agg = parse_run(obs_compare, prev[1] if prev else None, arrays, dict(snap.read_at), now)()   # 排序与对比在解析进程里做
+        del arrays
+        n_new = len(cur[0])
+        with self.lock:
+            self.prev[snap.server] = (snap.regions, cur)
         day = dt.datetime.fromtimestamp(now, dt.timezone.utc).strftime("%Y-%m-%d")
         rows = [(snap.server, snap.regions[k], t, day, *v) for (k, t), v in agg.items()]
         c = self.store.conn()
@@ -10472,6 +10608,8 @@ def make_handler(api, static_dir, industry, abyssal, cn_apis=None, bazaar=None, 
                 return err(503, str(e))
             except ValueError as e:
                 return err(400, str(e) or "参数无效")
+            except (BrokenPipeError, ConnectionResetError):
+                return                                # 浏览器已经断开（切换物品时取消了请求），不用记
             except Exception:
                 log.exception("开放接口错误 %s", url.path)
                 return err(500, "服务器内部错误")
@@ -11086,6 +11224,8 @@ def make_handler(api, static_dir, industry, abyssal, cn_apis=None, bazaar=None, 
             except (KeyError, ValueError) as e:
                 msg = str(e.args[0]) if isinstance(e, KeyError) and e.args else str(e)   # KeyError 的 str() 带引号
                 self.send_json(404 if isinstance(e, KeyError) else 400, {"error": msg})
+            except (BrokenPipeError, ConnectionResetError):
+                return
             except Exception as e:
                 log.exception("接口错误")
                 self.send_json(500, {"error": str(e)})
@@ -11223,9 +11363,16 @@ def main():
     threading.Thread(target=mem_upkeep, args=([store] + [a.store for a in cn_apis.values()],), daemon=True).start()
     api.hosted = Hosted(store, {"tq": api, **cn_apis}, industry, api.push, os.path.abspath(args.db) + ".hostkey")
     api.hosted.start_worker()
-    server = ThreadingHTTPServer((args.bind, args.port), make_handler(api, args.static, industry, abyssal, cn_apis, bazaar, cbg))
+    server = QuietHTTPServer((args.bind, args.port), make_handler(api, args.static, industry, abyssal, cn_apis, bazaar, cbg))
     log.info("击杀记录服务已启动 http://%s:%d", args.bind, args.port)
     server.serve_forever()
+
+
+class QuietHTTPServer(ThreadingHTTPServer):
+    def handle_error(self, request, client_address):
+        if isinstance(sys.exc_info()[1], (BrokenPipeError, ConnectionResetError)):
+            return                                    # 浏览器已经断开，写回失败不用打印
+        super().handle_error(request, client_address)
 
 
 if __name__ == "__main__":

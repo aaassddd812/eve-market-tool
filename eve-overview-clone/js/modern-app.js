@@ -317,11 +317,11 @@ async function esiFetch(url, options = {}) {
     await new Promise((r) => setTimeout(r, 800 * (i + 1) + Math.random() * 400));
   }
 }
-const esiError = (status) => new Error(ESI_RETRY.has(status) ? `官方 ESI 暂时无响应（${status}），已自动重试，请稍后再试` : `ESI ${status}`);
+const esiError = (status) => Object.assign(new Error(ESI_RETRY.has(status) ? `官方 ESI 暂时无响应（${status}），已自动重试，请稍后再试` : `ESI ${status}`), { status });
 
 // ===== 本站行情 =====
-// 交易中心所在星域的订单由本站服务器约每 5 分钟整星域读一次；其他星域的订单、星域历史、全服均价有人查过就在服务器上共享缓存到 ESI 下次更新。
-// 这几类公开行情先问本站（/api/v1/market/*，结果和 ESI 原样相同），本站给不了（还没读好、ESI 额度不够、连不上）再直连 ESI；
+// 交易中心所在星域的订单由本站服务器约每 5 分钟整星域读一次：先问本站（/api/v1/market/orders，结果和 ESI 原样相同），本站给不了（还没读好、连不上）再直连 ESI。
+// 其余（其他星域的订单、所有星域的历史、全服均价）由用户自己直连 ESI（backup）：连不上走 esi-relay.js 的中转，ESI 出错再问本站（withBackup）。
 // 本站连不上或没有这些接口（旧版服务器、纯静态部署）时 10 分钟内不再问
 const MIRROR_RE = /^\/markets\/(\d+)\/(orders|history)\/\?([^#]*)$/;
 const MIRROR_OFF = 10 * 60e3;
@@ -329,14 +329,15 @@ let mirrorOff = 0;
 function mirrorOf(endpoint, options) {
   if (Date.now() < mirrorOff || endpoint.startsWith('http') || options.method || options.body || options.headers?.Authorization) return null;
   const sv = 'server=' + SERVER.id;
-  if (endpoint === '/markets/prices/') return { url: `/api/v1/market/prices?${sv}` };
+  if (endpoint === '/markets/prices/') return { url: `/api/v1/market/prices?${sv}`, backup: true };
   const m = MIRROR_RE.exec(endpoint);
   if (!m) return null;
   const q = new URLSearchParams(m[3]);
   const type = q.get('type_id') || '', side = q.get('order_type') || 'all';
   if (!/^\d+$/.test(type) || [...q.keys()].some((k) => k !== 'type_id' && k !== 'order_type')) return null;
-  if (m[2] === 'history') return q.has('order_type') ? null : { url: `/api/v1/market/history?${sv}&region=${m[1]}&type=${type}` };
-  return ['all', 'buy', 'sell'].includes(side) ? { url: `/api/v1/market/orders?${sv}&region=${m[1]}&type=${type}`, side } : null;
+  const backup = !REGIONS.some((r) => r.id === Number(m[1]));   // 交易中心以外的星域：先自己直连 ESI
+  if (m[2] === 'history') return q.has('order_type') ? null : { url: `/api/v1/market/history?${sv}&region=${m[1]}&type=${type}`, backup: true };
+  return ['all', 'buy', 'sell'].includes(side) ? { url: `/api/v1/market/orders?${sv}&region=${m[1]}&type=${type}`, side, backup } : null;
 }
 // 返回 ESI 原样的结果；本站转来的是 ESI 自己的错误（物品不存在、没有历史）照 ESI 报错；本站给不了返回 undefined（调用方直连 ESI）
 async function fromMirror(mr, signal) {
@@ -361,22 +362,42 @@ async function fromMirror(mr, signal) {
   return out;
 }
 
+// 直连 ESI 为主、本站兜底：连不上 / 卡住不回由 esi-relay.js 改走本站中转（6 秒没回应就同时发中转）；
+// ESI 明确出错（5xx 重试后仍失败、错误额度用完、限流）时问本站的共享缓存（本站代查后也缓存给别人）。ESI 明确的答复（400 / 404 等）照常报错
+const backupWorthy = (e) => e?.name !== 'AbortError' && (!e?.status || e.status >= 500 || e.status === 420 || e.status === 429);
+async function withBackup(mr, direct, signal) {
+  try {
+    return await direct();
+  } catch (e) {
+    if (!backupWorthy(e) || Date.now() < mirrorOff) throw e;
+    const hit = await fromMirror(mr, signal);
+    if (hit !== undefined) return hit;
+    throw e;
+  }
+}
+
 async function fetchESI(endpoint, options = {}) {
   const mr = mirrorOf(endpoint, options);
-  if (mr) { const hit = await fromMirror(mr, options.signal); if (hit !== undefined) return hit; }
-  const url = endpoint.startsWith('http') ? endpoint : esiUrl(endpoint);
-  const response = await esiFetch(url, {
-    ...options,
-    headers: { 'Accept-Language': 'zh', ...options.headers }
-  });
-  if (!response.ok) throw esiError(response.status);
-  return response.json();
+  if (mr && !mr.backup) { const hit = await fromMirror(mr, options.signal); if (hit !== undefined) return hit; }
+  const direct = async () => {
+    const url = endpoint.startsWith('http') ? endpoint : esiUrl(endpoint);
+    const response = await esiFetch(url, {
+      ...options,
+      headers: { 'Accept-Language': 'zh', ...options.headers }
+    });
+    if (!response.ok) throw esiError(response.status);
+    return response.json();
+  };
+  return mr?.backup ? withBackup(mr, direct, options.signal) : direct();
 }
 
 // 市场订单接口分页（X-Pages），热门物品在大星域可能超过一页
 async function fetchESIPaged(endpoint, options = {}) {
   const mr = mirrorOf(endpoint, options);
-  if (mr) { const hit = await fromMirror(mr, options.signal); if (hit !== undefined) return hit; }
+  if (mr && !mr.backup) { const hit = await fromMirror(mr, options.signal); if (hit !== undefined) return hit; }
+  return mr?.backup ? withBackup(mr, () => fetchESIPagedDirect(endpoint, options), options.signal) : fetchESIPagedDirect(endpoint, options);
+}
+async function fetchESIPagedDirect(endpoint, options) {
   const sep = endpoint.includes('?') ? '&' : '?';
   const first = await esiFetch(esiUrl(`${endpoint}${sep}page=1`), options);
   if (!first.ok) throw esiError(first.status);
@@ -2832,12 +2853,20 @@ async function fetchUniverseMarket(typeId, { force = false, current = () => true
   onProgress(0, regions.length);
   await Promise.all(first.map(one));
   if (!current()) return null;
-  if (onPartial && queue.length) onPartial(...await universeResult(typeId, byRegion, force));
+  // 五大交易中心的订单一到就先显示（不等价格历史），这几个星域的历史读完再补上；其余星域全部读完后整体刷新
+  let finished = false;
+  if (onPartial && queue.length) {
+    const hubOrders = new Map(byRegion);
+    onPartial([...hubOrders.values()].flat(), null);
+    universeResult(typeId, hubOrders, force).then((r) => { if (!finished && current()) onPartial(...r); }).catch(() => {});
+  }
   await Promise.all(Array.from({ length: 10 }, async () => {
     while (queue.length && current()) await one(queue.shift());
   }));
   if (!current()) return null;
-  return universeResult(typeId, byRegion, force);
+  const result = await universeResult(typeId, byRegion, force);
+  finished = true;
+  return result;
 }
 async function universeResult(typeId, byRegion, force) {
   const orders = [...byRegion.values()].flat();

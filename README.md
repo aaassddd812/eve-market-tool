@@ -79,7 +79,7 @@ python -m http.server 8899 --bind 127.0.0.1
 
 ## 数据来源
 
-- [ESI](https://esi.evetech.net/)（CCP 官方接口）：市场订单、价格历史、角色数据（需授权）、主权、路线等；公开行情先由本站服务器读取并共享缓存（交易中心订单约每 5 分钟一轮），服务器给不了时网页直连 ESI
+- [ESI](https://esi.evetech.net/)（CCP 官方接口）：市场订单、价格历史、角色数据（需授权）、主权、路线等；交易中心所在星域的订单由本站服务器约每 5 分钟整读一轮，网页直接从本站取，其余行情由网页自己直连 ESI（连不上走本站中转，ESI 出错时用本站的共享缓存）
 - [CCP 官方 SDE](https://developers.eveonline.com/static-data.html)：星图坐标、装配属性、官方中文名等静态数据
 - [zKillboard](https://zkillboard.com/) / EVE Ref：击杀邮件（历史存档 + R2Z2 实时推送）
 - 物品图标来自网易 EVE 图床
