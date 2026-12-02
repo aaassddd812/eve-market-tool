@@ -1,6 +1,6 @@
 [package]
 name = "eve-tool-desktop"
-version = "1.0.18"
+version = "1.0.19"
 description = "EVE 辅助工具桌面版 / 安卓版"
 edition = "2021"
 
