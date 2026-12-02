@@ -11,6 +11,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::Manager;
@@ -28,16 +29,46 @@ struct Download {
 }
 
 struct Session {
+    owner: Owner,
     child: Child,
     stream: TcpStream,
     inbox: Arc<Mutex<Vec<String>>>,
     hwnd: i64,
     logs: PathBuf,
+    revealed: bool,
     killed: bool, // 发不出去（原生进程卡住）被这边结束的
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Owner {
+    Main,
+    Pilot,
+}
+
+impl Owner {
+    fn of(label: &str) -> Option<Self> {
+        match label {
+            "main" => Some(Self::Main),
+            super::NATIVE_PILOT_WINDOW => Some(Self::Pilot),
+            _ => None,
+        }
+    }
+}
+
+struct Starting {
+    owner: Owner,
+    cancelled: Arc<AtomicBool>,
+}
+
+// One renderer uses the component's shared resource and conversion caches at a time.
+struct Engine {
+    now: Option<Session>,
+    starting: Option<Starting>,
+    stopping: bool,
+}
+
 static DL: Mutex<Option<Download>> = Mutex::new(None);
-static SESSION: Mutex<Option<Session>> = Mutex::new(None);
+static ENGINE: Mutex<Engine> = Mutex::new(Engine { now: None, starting: None, stopping: false });
 
 fn root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     let d = app.path().app_local_data_dir().map_err(|e| e.to_string())?.join("native");
@@ -87,7 +118,8 @@ fn safe_ver(s: &str) -> String {
 }
 
 fn running() -> bool {
-    SESSION.lock().unwrap().as_mut().is_some_and(|s| matches!(s.child.try_wait(), Ok(None)))
+    let mut engine = ENGINE.lock().unwrap();
+    engine.starting.is_some() || engine.stopping || engine.now.as_mut().is_some_and(|s| matches!(s.child.try_wait(), Ok(None)))
 }
 
 // 原生进程日志（logs\bridge.txt）的最后几行，出错时带给网页（「提交工单」里附上）
@@ -258,9 +290,14 @@ fn install_blocking(dir: PathBuf, app_ver: String) -> Result<String, String> {
 pub fn native_status(app: tauri::AppHandle) -> Result<Value, String> {
     let dir = root(&app)?;
     let running = running();
+    let pilot_visible = pilot_visible();
     let dl = DL.lock().unwrap();
     Ok(json!({
         "supported": cfg!(windows),
+        "pilot": cfg!(windows),
+        "pilotDeferred": cfg!(windows),
+        "pilotOpen": app.get_webview_window(super::NATIVE_PILOT_WINDOW).is_some(),
+        "pilotVisible": pilot_visible,
         "installed": installed(&dir).map(|(v, _)| v),
         "running": running,
         "download": dl.as_ref().map(|d| json!({ "stage": d.stage, "done": d.done, "total": d.total, "error": d.error, "active": d.active })),
@@ -297,7 +334,9 @@ pub async fn native_install(app: tauri::AppHandle) -> Result<String, String> {
 
 #[tauri::command]
 pub async fn native_uninstall(app: tauri::AppHandle) -> Result<(), String> {
-    shutdown();
+    if running() {
+        return Err("请先结束使用原生引擎的模拟".into());
+    }
     let dir = root(&app)?;
     std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())
 }
@@ -314,7 +353,11 @@ fn token() -> String {
         .collect()
 }
 
-fn start_blocking(pkg: PathBuf, rect: Option<[i64; 4]>, scene: Option<String>, gfx: Option<String>) -> Result<Value, String> {
+fn start_blocking(owner: Owner, cancelled: &AtomicBool, pkg: PathBuf, rect: Option<[i64; 4]>, scene: Option<String>, gfx: Option<String>) -> Result<Session, String> {
+    // Old engines show their window immediately, before a protocol reply is available.
+    if owner == Owner::Pilot && !pkg.join("host").join("deferred_window.py").is_file() {
+        return Err("原生引擎组件不支持后台预加载，请更新组件后再起飞".into());
+    }
     let rt = pkg.join("rt");
     let bin = rt.join("bin");
     let exe = find_exe(&bin).ok_or("组件里的引擎程序不见了（可能被杀毒软件删了），下次开始时会重新下载")?;
@@ -343,6 +386,11 @@ fn start_blocking(pkg: PathBuf, rect: Option<[i64; 4]>, scene: Option<String>, g
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    if owner == Owner::Pilot {
+        cmd.env("EVE_BRIDGE_DEFER_SHOW", "1");
+    } else {
+        cmd.env_remove("EVE_BRIDGE_DEFER_SHOW");
+    }
     if let Some([x, y, w, h]) = rect {
         cmd.env("EVE_BRIDGE_RECT", format!("{x},{y},{w},{h}"));
     }
@@ -353,34 +401,53 @@ fn start_blocking(pkg: PathBuf, rect: Option<[i64; 4]>, scene: Option<String>, g
     if let Some(g) = gfx.filter(|g| ["auto", "high", "medium", "low"].contains(&g.as_str())) {
         cmd.env("EVE_GFX", g);
     }
+    if cancelled.load(Ordering::Acquire) {
+        return Err("驾驶模拟窗口已关闭".into());
+    }
     let mut child = hidden(&mut cmd)
         .spawn()
         .map_err(|e| format!("启动失败：{e}（可能被杀毒软件拦了，可以把 {} 加到信任列表后重试）", pkg.display()))?;
-    // 第一次启动要下载资源索引、转模型，最多等 10 分钟
-    let t0 = Instant::now();
-    let port = loop {
-        if let Ok(text) = std::fs::read_to_string(&info) {
-            if let Some(p) = serde_json::from_str::<Value>(&text).ok().and_then(|v| v["port"].as_u64()) {
-                break p as u16;
+    let connection = (|| {
+        // 第一次启动要下载资源索引、转模型，最多等 10 分钟。
+        let t0 = Instant::now();
+        let (port, hwnd) = loop {
+            if cancelled.load(Ordering::Acquire) {
+                return Err("驾驶模拟窗口已关闭".into());
             }
-        }
-        if let Ok(Some(st)) = child.try_wait() {
-            // 「\n---\n」后面是日志最后几行：网页提示里只显示前半，「提交工单」里附上日志
-            return Err(format!("原生引擎启动后退出了（退出码 {}）\n---\n{}", exit_code(st.code()), log_tail(&logs, 30)));
-        }
-        if t0.elapsed() > Duration::from_secs(600) {
+            if let Ok(text) = std::fs::read_to_string(&info) {
+                if let Ok(data) = serde_json::from_str::<Value>(&text) {
+                    let matches_pid = data["pid"].as_u64().is_none_or(|pid| pid == u64::from(child.id()));
+                    if let Some(port) = data["port"].as_u64().and_then(|p| u16::try_from(p).ok()).filter(|p| *p != 0 && matches_pid) {
+                        break (port, data["hwnd"].as_i64().unwrap_or(0));
+                    }
+                }
+            }
+            if let Ok(Some(st)) = child.try_wait() {
+                // 「\n---\n」后面是日志最后几行：网页提示里只显示前半，「提交工单」里附上日志。
+                return Err(format!("原生引擎启动后退出了（退出码 {}）\n---\n{}", exit_code(st.code()), log_tail(&logs, 30)));
+            }
+            if t0.elapsed() > Duration::from_secs(600) {
+                return Err(format!("原生引擎 10 分钟没启动起来\n---\n{}", log_tail(&logs, 30)));
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        };
+        let mut stream = TcpStream::connect_timeout(&([127_u8, 0, 0, 1], port).into(), Duration::from_secs(2)).map_err(|e| e.to_string())?;
+        let _ = stream.set_nodelay(true);
+        // 原生进程卡住时网页这边不要跟着卡（每帧都会发）。
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+        stream.write_all(format!("{}\n", json!({ "t": "hello", "token": tok })).as_bytes()).map_err(|e| e.to_string())?;
+        let reader = stream.try_clone().map_err(|e| e.to_string())?;
+        Ok((stream, reader, hwnd))
+    })();
+    let (stream, reader, hwnd) = match connection {
+        Ok(ready) => ready,
+        Err(error) => {
             let _ = child.kill();
-            return Err(format!("原生引擎 10 分钟没启动起来\n---\n{}", log_tail(&logs, 30)));
+            let _ = child.wait();
+            return Err(error);
         }
-        std::thread::sleep(Duration::from_millis(200));
     };
-    let mut stream = TcpStream::connect(("127.0.0.1", port)).map_err(|e| e.to_string())?;
-    let _ = stream.set_nodelay(true);
-    // 原生进程卡住时网页这边不要跟着卡（每帧都会发）
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
-    stream.write_all(format!("{}\n", json!({ "t": "hello", "token": tok })).as_bytes()).map_err(|e| e.to_string())?;
     let inbox = Arc::new(Mutex::new(Vec::new()));
-    let reader = stream.try_clone().map_err(|e| e.to_string())?;
     let sink = inbox.clone();
     std::thread::spawn(move || {
         for line in BufReader::new(reader).lines() {
@@ -391,34 +458,125 @@ fn start_blocking(pkg: PathBuf, rect: Option<[i64; 4]>, scene: Option<String>, g
             }
         }
     });
-    let hwnd = std::fs::read_to_string(&info).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v["hwnd"].as_i64()).unwrap_or(0);
-    *SESSION.lock().unwrap() = Some(Session { child, stream, inbox, hwnd, logs, killed: false });
-    Ok(json!({ "hwnd": hwnd }))
+    Ok(Session {
+        owner, child, stream, inbox, hwnd, logs, revealed: false, killed: false,
+    })
 }
 
 // 启动原生窗口：rect 是网页里 3D 画面的位置大小（CSS 像素，相对网页），原生窗口开在屏幕上同一个地方；scene 是星系场景（res:/…）；
 // gfx 是画质档位 auto / high / medium / low
 #[tauri::command]
 pub async fn native_start(app: tauri::AppHandle, window: tauri::WebviewWindow, rect: Option<[f64; 4]>, scene: Option<String>, gfx: Option<String>) -> Result<Value, String> {
-    if let Some(s) = SESSION.lock().unwrap().as_mut() {
-        if matches!(s.child.try_wait(), Ok(None)) {
-            return Ok(json!({ "hwnd": s.hwnd, "again": true }));
-        }
-    }
+    let owner = Owner::of(window.label()).ok_or("当前窗口不能启动原生引擎")?;
     let (_, pkg) = installed(&root(&app)?).ok_or("还没下载原生引擎")?;
     let rect = rect.and_then(|[x, y, w, h]| {
+        if ![x, y, w, h].into_iter().all(f64::is_finite) || w <= 50. || h <= 50. { return None; }
         let pos = window.inner_position().ok()?;
         let k = window.scale_factor().ok()?;
-        (w > 50.0 && h > 50.0).then(|| [pos.x as i64 + (x * k) as i64, pos.y as i64 + (y * k) as i64, (w * k) as i64, (h * k) as i64])
+        Some([i64::from(pos.x).saturating_add((x * k) as i64), i64::from(pos.y).saturating_add((y * k) as i64), (w * k) as i64, (h * k) as i64])
     });
-    tauri::async_runtime::spawn_blocking(move || start_blocking(pkg, rect, scene, gfx)).await.map_err(|e| e.to_string())?
+    let cancelled = Arc::new(AtomicBool::new(false));
+    {
+        let mut engine = ENGINE.lock().unwrap();
+        if engine.starting.is_some() || engine.stopping {
+            return Err("原生引擎正在启动或退出，请稍后重试".into());
+        }
+        if let Some(s) = engine.now.as_mut() {
+            if matches!(s.child.try_wait(), Ok(None)) {
+                if s.owner == owner {
+                    return Ok(json!({ "hwnd": s.hwnd, "again": true }));
+                }
+                return Err("另一个模拟窗口正在使用原生引擎".into());
+            }
+            engine.now = None;
+        }
+        engine.starting = Some(Starting { owner, cancelled: cancelled.clone() });
+    }
+    let worker_cancelled = cancelled.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let result = start_blocking(owner, &worker_cancelled, pkg, rect, scene, gfx);
+        let mut engine = ENGINE.lock().unwrap();
+        engine.starting = None;
+        let session = result?;
+        if worker_cancelled.load(Ordering::Acquire) {
+            engine.stopping = true;
+            drop(engine);
+            stop_session(session);
+            return Err("驾驶模拟窗口已关闭".into());
+        }
+        let reply = json!({ "hwnd": session.hwnd });
+        engine.now = Some(session);
+        Ok(reply)
+    }).await;
+    match result {
+        Ok(reply) => reply,
+        Err(error) => {
+            let mut engine = ENGINE.lock().unwrap();
+            if engine.starting.as_ref().is_some_and(|s| Arc::ptr_eq(&s.cancelled, &cancelled)) {
+                engine.starting = None;
+            }
+            Err(error.to_string())
+        }
+    }
+}
+
+fn pilot_target() -> Option<(i64, u32)> {
+    ENGINE.lock().unwrap().now.as_ref().filter(|s| s.owner == Owner::Pilot && s.revealed)
+        .map(|s| (s.hwnd, s.child.id()))
+}
+
+#[cfg(windows)]
+fn owned_visible_window(window: i64, owner_pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, IsWindowVisible};
+    let hwnd = window as HWND;
+    let mut actual_pid = 0;
+    unsafe { GetWindowThreadProcessId(hwnd, &mut actual_pid) != 0 && actual_pid == owner_pid && IsWindowVisible(hwnd) != 0 }
+}
+
+#[cfg(not(windows))]
+fn owned_visible_window(_window: i64, _owner_pid: u32) -> bool { false }
+
+pub fn pilot_visible() -> bool {
+    pilot_target().is_some_and(|(hwnd, pid)| owned_visible_window(hwnd, pid))
+}
+
+pub fn mark_pilot_revealed() -> Result<(), String> {
+    let mut engine = ENGINE.lock().unwrap();
+    let session = engine.now.as_mut().filter(|s| s.owner == Owner::Pilot).ok_or("原生驾驶进程尚未启动")?;
+    if !owned_visible_window(session.hwnd, session.child.id()) {
+        return Err("原生驾驶窗口尚未显示".into());
+    }
+    session.revealed = true;
+    Ok(())
+}
+
+// 主窗口再次打开驾驶模拟时，只聚焦已经显示的独立飞行窗口。
+pub fn focus_pilot() -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::HWND;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, SetForegroundWindow, ShowWindowAsync, SW_RESTORE};
+
+        if let Some((window, owner_pid)) = pilot_target() {
+            if !owned_visible_window(window, owner_pid) { return false; }
+            let hwnd = window as HWND;
+            unsafe {
+                if IsIconic(hwnd) != 0 { ShowWindowAsync(hwnd, SW_RESTORE); }
+                SetForegroundWindow(hwnd);
+            }
+            return true;
+        }
+    }
+    false
 }
 
 // 网页发给原生进程（一行或多行 JSON）；连接断了返回 false（进程结束，退出信息由下一次 native_poll 带回）
 #[tauri::command]
-pub fn native_send(text: String) -> bool {
-    let mut g = SESSION.lock().unwrap();
-    let Some(s) = g.as_mut() else { return false };
+pub fn native_send(window: tauri::WebviewWindow, text: String) -> bool {
+    let Some(owner) = Owner::of(window.label()) else { return false };
+    let mut engine = ENGINE.lock().unwrap();
+    let Some(s) = engine.now.as_mut().filter(|s| s.owner == owner) else { return false };
     let mut data = text.into_bytes();
     if data.last() != Some(&b'\n') {
         data.push(b'\n');
@@ -434,9 +592,10 @@ pub fn native_send(text: String) -> bool {
 // 原生进程发回来的消息（JSON 字符串）；进程退出了最后加一条 {"t":"exit","code":退出码,"killed":是否被这边结束,"log":日志最后几行}
 // （退出码 0：用户自己关了窗口）
 #[tauri::command]
-pub fn native_poll() -> Vec<String> {
-    let mut g = SESSION.lock().unwrap();
-    let Some(s) = g.as_mut() else { return vec![] };
+pub fn native_poll(window: tauri::WebviewWindow) -> Vec<String> {
+    let Some(owner) = Owner::of(window.label()) else { return vec![] };
+    let mut engine = ENGINE.lock().unwrap();
+    let Some(s) = engine.now.as_mut().filter(|s| s.owner == owner) else { return vec![] };
     let mut out: Vec<String> = std::mem::take(&mut *s.inbox.lock().unwrap());
     match s.child.try_wait() {
         Ok(None) => {}
@@ -444,27 +603,65 @@ pub fn native_poll() -> Vec<String> {
             let code = r.ok().flatten().and_then(|st| st.code());
             let log = if code == Some(0) && !s.killed { String::new() } else { log_tail(&s.logs, 30) };
             out.push(json!({ "t": "exit", "code": code, "codeText": exit_code(code), "killed": s.killed, "log": log }).to_string());
-            *g = None;
+            engine.now = None;
         }
     }
     out
 }
 
 #[tauri::command]
-pub async fn native_stop() -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(shutdown).await.map_err(|e| e.to_string())
+pub async fn native_stop(window: tauri::WebviewWindow) -> Result<(), String> {
+    let Some(owner) = Owner::of(window.label()) else { return Ok(()) };
+    if let Some(session) = take_for_stop(Some(owner)) {
+        tauri::async_runtime::spawn_blocking(move || stop_session(session)).await.map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
-// 关掉原生进程：先让它自己退出，3 秒不退就结束进程（主程序退出时也调用）
-pub fn shutdown() {
-    let Some(mut s) = SESSION.lock().unwrap().take() else { return };
+fn take_for_stop(owner: Option<Owner>) -> Option<Session> {
+    let owns = |candidate| owner.is_none_or(|expected| expected == candidate);
+    let mut engine = ENGINE.lock().unwrap();
+    if let Some(start) = engine.starting.as_ref().filter(|s| owns(s.owner)) {
+        start.cancelled.store(true, Ordering::Release);
+    }
+    let session = engine.now.take_if(|s| owns(s.owner));
+    if session.is_some() { engine.stopping = true; }
+    session
+}
+
+// 先让渲染进程自己退出，超时才结束它。启动和关闭共用组件的缓存目录。
+fn stop_session(mut s: Session) {
     let _ = s.stream.write_all(b"{\"t\":\"quit\"}\n");
     let t0 = Instant::now();
-    while t0.elapsed() < Duration::from_secs(3) {
-        if !matches!(s.child.try_wait(), Ok(None)) {
-            return;
+    loop {
+        if matches!(s.child.try_wait(), Ok(Some(_))) { break; }
+        if t0.elapsed() >= Duration::from_secs(3) {
+            if s.child.kill().is_ok() { let _ = s.child.wait(); }
+            break;
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    let _ = s.child.kill();
+    ENGINE.lock().unwrap().stopping = false;
+}
+
+// 驾驶窗口关闭时只结束它自己启动的渲染，不影响主窗口的战场模拟。
+pub fn shutdown_window(label: &str) {
+    let Some(owner) = Owner::of(label) else { return };
+    if let Some(session) = take_for_stop(Some(owner)) {
+        tauri::async_runtime::spawn_blocking(move || stop_session(session));
+    }
+}
+
+pub fn shutdown() {
+    if let Some(session) = take_for_stop(None) {
+        stop_session(session);
+    }
+    // 给正在获取端口的启动线程一个机会处理取消并回收它的子进程。
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        let engine = ENGINE.lock().unwrap();
+        if engine.starting.is_none() && !engine.stopping { break; }
+        drop(engine);
+        std::thread::sleep(Duration::from_millis(25));
+    }
 }

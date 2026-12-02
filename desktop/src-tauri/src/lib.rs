@@ -31,13 +31,19 @@ fn browser_args<'a, R: tauri::Runtime, M: tauri::Manager<R>>(b: WebviewWindowBui
 }
 
 const SITE: &str = "https://eve.navexor.top/";
+#[cfg(desktop)]
+const NATIVE_PILOT_WINDOW: &str = "native-pilot";
+
+fn initialization_script(flag: &str) -> String {
+    include_str!("app-init.js")
+        .replace("__FLAG__", flag)
+        .replace("__VERSION__", env!("CARGO_PKG_VERSION"))
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let flag = if cfg!(desktop) { "__EVE_DESKTOP__" } else { "__EVE_APP__" };
-    let init = include_str!("app-init.js")
-        .replace("__FLAG__", flag)
-        .replace("__VERSION__", env!("CARGO_PKG_VERSION"));
+    let init = initialization_script(flag);
     let builder = tauri::Builder::default();
     #[cfg(desktop)]
     let builder = builder
@@ -55,20 +61,25 @@ pub fn run() {
         // 自动更新：启动时查 GitHub 发布仓库的 latest.json，有新版就弹窗询问
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![float_open, float_pass, float_drag, float_close, float_focus_main, float_detail, update_check, capture::local_grab, capture::local_windows, logs::logs_dir, logs::logs_list, logs::logs_stat, logs::logs_read, pi_tpl::pi_tpl_save, tray::close_choice, native::native_status, native::native_install, native::native_uninstall, native::native_start, native::native_send, native::native_poll, native::native_stop])
+        .invoke_handler(tauri::generate_handler![float_open, float_pass, float_drag, float_close, float_focus_main, float_detail, update_check, capture::local_grab, capture::local_windows, logs::logs_dir, logs::logs_list, logs::logs_stat, logs::logs_read, pi_tpl::pi_tpl_save, tray::close_choice, native_pilot_open, native_pilot_close, native_pilot_failed, native_pilot_progress, native_pilot_revealed, native_pilot_cancel, native::native_status, native::native_install, native::native_uninstall, native::native_start, native::native_send, native::native_poll, native::native_stop])
         // 点主窗口 ✕：按设置藏到托盘 / 退出 / 先问（tray.rs）；主窗口真的关掉就退出（悬浮窗不单独留着）
-        .on_window_event(|w, e| {
-            if w.label() != "main" {
-                return;
-            }
-            match e {
+        .on_window_event(|w, e| match w.label() {
+            "main" => match e {
                 tauri::WindowEvent::CloseRequested { api, .. } => tray::on_close(w, api),
                 tauri::WindowEvent::Destroyed => {
                     native::shutdown();
                     tauri::Manager::app_handle(w).exit(0)
                 }
                 _ => {}
-            }
+            },
+            NATIVE_PILOT_WINDOW => match e {
+                tauri::WindowEvent::Destroyed => {
+                    native::shutdown_window(NATIVE_PILOT_WINDOW);
+                    pilot_loading_event(tauri::Manager::app_handle(w), serde_json::json!({"phase": "closed"}));
+                }
+                _ => {}
+            },
+            _ => {}
         });
     builder
         .plugin(tauri_plugin_opener::init())
@@ -99,6 +110,144 @@ pub fn run() {
         })
         .run(tauri::generate_context!())
         .expect("启动失败");
+}
+
+#[cfg(desktop)]
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+enum PilotLaunchKind {
+    Solo,
+    Tutorial,
+    Match,
+}
+
+#[cfg(desktop)]
+#[derive(serde::Deserialize, serde::Serialize)]
+struct PilotLaunch {
+    kind: PilotLaunchKind,
+    id: Option<String>,
+    settings: serde_json::Map<String, serde_json::Value>,
+}
+
+#[cfg(desktop)]
+fn pilot_loading_event(app: &tauri::AppHandle, detail: serde_json::Value) {
+    use tauri::Manager;
+    if let Some(main) = app.get_webview_window("main") {
+        let _ = main.eval(format!("window.dispatchEvent(new CustomEvent('eve-native-pilot-loading',{{detail:{detail}}}));"));
+    }
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+async fn native_pilot_open(app: tauri::AppHandle, webview: tauri::Webview, launch: PilotLaunch) -> Result<bool, String> {
+    use tauri::Manager;
+    if !cfg!(windows) || webview.label() != "main" {
+        return Ok(false);
+    }
+    if matches!(&launch.kind, PilotLaunchKind::Match) {
+        let id = launch.id.as_deref().unwrap_or_default();
+        let join = id.strip_prefix("join:").is_some_and(|code| code.len() == 6
+            && code.bytes().all(|ch| b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789".contains(&ch)));
+        if !matches!(id, "queue" | "room") && !join {
+            return Err("无法识别匹配方式或房间号".into());
+        }
+    }
+    // 后台控制器用同站驾驶页推进模拟，前台窗口和界面均由 Trinity 创建。
+    let mut url = webview.url().map_err(|e| e.to_string())?;
+    let site = tauri::Url::parse(SITE).map_err(|e| e.to_string())?;
+    let loopback = matches!(url.host_str(), Some("127.0.0.1" | "[::1]" | "localhost"));
+    if (url.scheme() != "https" && !(url.scheme() == "http" && loopback))
+        || url.origin() != site.origin() || !url.username().is_empty() || url.password().is_some()
+    {
+        return Err("当前页面不能打开独立驾驶窗口".into());
+    }
+    if app.get_webview_window(NATIVE_PILOT_WINDOW).is_some() {
+        if !native::focus_pilot() {
+            pilot_loading_event(&app, serde_json::json!({"phase": "loading", "stage": "controller"}));
+        }
+        return Ok(true);
+    }
+    url.set_path("/index-v2.html");
+    url.set_query(None);
+    url.set_fragment(Some("fly"));
+    let origin = url.origin();
+    let path = url.path().to_owned();
+    let launch = serde_json::to_string(&launch).map_err(|e| e.to_string())?;
+    let payload = serde_json::to_string(&launch).map_err(|e| e.to_string())?;
+    let init = format!("{}\nwindow.__EVE_NATIVE_PILOT__ = true;\nwindow.__EVE_PILOT_LAUNCH__ = JSON.parse({});", initialization_script("__EVE_DESKTOP__"), payload);
+    let builder = WebviewWindowBuilder::new(&app, NATIVE_PILOT_WINDOW, WebviewUrl::External(url))
+        .title("EVE 辅助工具 · 模拟控制器")
+        .visible(false)
+        .focused(false)
+        .skip_taskbar(true)
+        .initialization_script(&init)
+        .on_navigation(move |target| target.origin() == origin && target.path() == path.as_str());
+    pilot_loading_event(&app, serde_json::json!({"phase": "loading", "stage": "controller"}));
+    if let Err(error) = browser_args(builder).build() {
+        pilot_loading_event(&app, serde_json::json!({"phase": "closed"}));
+        return Err(error.to_string());
+    }
+    Ok(true)
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+fn native_pilot_progress(app: tauri::AppHandle, window: tauri::WebviewWindow, stage: String, message: Option<String>, done: Option<u32>, total: Option<u32>, pending_loads: Option<u32>) {
+    use tauri::Manager;
+    if window.label() != NATIVE_PILOT_WINDOW || native::pilot_visible()
+        || app.get_webview_window(NATIVE_PILOT_WINDOW).is_none()
+    {
+        return;
+    }
+    let stage: String = stage.chars().take(60).collect();
+    let message = message.map(|text| text.chars().take(200).collect::<String>());
+    pilot_loading_event(&app, serde_json::json!({"phase": "loading", "stage": stage, "message": message,
+        "done": done, "total": total, "pendingLoads": pending_loads}));
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+fn native_pilot_revealed(app: tauri::AppHandle, window: tauri::WebviewWindow) -> Result<(), String> {
+    if window.label() != NATIVE_PILOT_WINDOW { return Ok(()); }
+    native::mark_pilot_revealed()?;
+    native::focus_pilot();
+    pilot_loading_event(&app, serde_json::json!({"phase": "shown"}));
+    Ok(())
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+async fn native_pilot_cancel(app: tauri::AppHandle, window: tauri::WebviewWindow) -> Result<(), String> {
+    use tauri::Manager;
+    if window.label() != "main" || native::pilot_visible() { return Ok(()); }
+    if let Some(pilot) = app.get_webview_window(NATIVE_PILOT_WINDOW) {
+        pilot.destroy().map_err(|e| e.to_string())?;
+    } else {
+        pilot_loading_event(&app, serde_json::json!({"phase": "closed"}));
+    }
+    Ok(())
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+async fn native_pilot_close(window: tauri::WebviewWindow) -> Result<(), String> {
+    if window.label() == NATIVE_PILOT_WINDOW {
+        window.destroy().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+async fn native_pilot_failed(app: tauri::AppHandle, window: tauri::WebviewWindow, message: String) -> Result<(), String> {
+    use tauri::Manager;
+    if window.label() != NATIVE_PILOT_WINDOW { return Ok(()); }
+    let text: String = message.chars().take(1000).collect();
+    if let Some(main) = app.get_webview_window("main") {
+        let detail = serde_json::to_string(&text).map_err(|e| e.to_string())?;
+        let _ = main.eval(format!("window.dispatchEvent(new CustomEvent('eve-native-pilot-failed',{{detail:{detail}}}));"));
+    }
+    window.destroy().map_err(|e| e.to_string())
 }
 
 // ---------- 悬浮窗 ----------

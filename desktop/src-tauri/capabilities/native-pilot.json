@@ -1,0 +1,23 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "native-pilot",
+  "description": "后台驾驶控制器只向独立原生引擎传送模拟数据与接收交互",
+  "windows": ["native-pilot"],
+  "remote": {
+    "urls": [
+      "https://eve.navexor.top/*"
+    ]
+  },
+  "permissions": [
+    "allow-native-pilot-close",
+    "allow-native-pilot-failed",
+    "allow-native-pilot-progress",
+    "allow-native-pilot-revealed",
+    "allow-native-status",
+    "allow-native-install",
+    "allow-native-start",
+    "allow-native-send",
+    "allow-native-poll",
+    "allow-native-stop"
+  ]
+}

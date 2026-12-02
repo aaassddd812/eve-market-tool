@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "native",
-  "description": "只有主窗口：下载、启动原生引擎（CCP 开源引擎 trinity，可选组件），战场 / 驾驶模拟每帧把船位、相机发过去（native.rs）",
+  "description": "主窗口可打开独立驾驶窗口，也可启动战场模拟的独立原生画面",
   "windows": ["main"],
   "remote": {
     "urls": [
@@ -9,6 +9,8 @@
     ]
   },
   "permissions": [
+    "allow-native-pilot-open",
+    "allow-native-pilot-cancel",
     "allow-native-status",
     "allow-native-install",
     "allow-native-uninstall",
