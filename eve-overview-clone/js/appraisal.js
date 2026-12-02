@@ -133,6 +133,12 @@ export function parse(text) {
   return { items, unknown };
 }
 
+// 资产页「粘贴导入资产」用：载入物品名称后按估价同样的规则解析
+export async function parseItems(text) {
+  await loadNames();
+  return parse(text);
+}
+
 // 伊甸币（PLEX）是全服统一市场，订单都在星域 19000001，不分交易中心（与 modern-app.js 一致）
 const GLOBAL_MARKET_REGION = 19000001;
 const GLOBAL_MARKET_TYPES = new Set([44992]);

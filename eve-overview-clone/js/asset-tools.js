@@ -122,6 +122,111 @@ export function loadTrends(region, ids, onUpdate) {
   return r.promise;
 }
 
+// ---------- 粘贴导入资产 ----------
+// ESI 读不到资产（国服资产接口 404）时，把游戏里复制的物品列表按位置粘贴进来；存在哪、在哪里用见 modern-app.js「粘贴导入的资产」。
+// opts：reason（读不到的原因）、open（默认展开）、locs [{ id, name, group }]（位置下拉）、pick（默认位置）、pasted [{ id, name, n, at }]、
+//       search(q) → [{ id, name, sub }]、onImport(位置, 文本) → { n, unknown, name, failed }、onRemove(位置；null = 全部)
+let pasteOpen = null;   // 本次会话里点过的展开 / 收起
+const trUi = (s) => (window.I18N?.lang === 'en' && window.I18N.t ? window.I18N.t(s) : s);   // <optgroup label>、textarea 的 placeholder 不会自动翻译
+const PASTE_PH = '游戏里打开这个位置的物品机库或舰船机库，Ctrl+A 全选、Ctrl+C 复制，粘贴到这里再点「导入」\n同一位置再导入会覆盖上次的\n\n例如：\n三钛合金\t1000\t矿物\t材料\n裂谷级\t\t护卫舰\t舰船';
+let pasteLoc = null;    // 上次选的位置
+let pasteMsg = '';      // 导入后资产页重画时显示一次的结果
+export function mountPaste(el, opts) {
+  const { esc } = ctx;
+  const when = (t) => new Date(t).toLocaleString('zh-CN', { hour12: false, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  const has = opts.pasted.length > 0;
+  const open = !has || (pasteOpen ?? opts.open);
+  const locs = [...opts.locs];
+  const pick = pasteLoc != null ? pasteLoc : opts.pick;
+  if (!locs.some((l) => l.id === pick)) locs.unshift({ id: pick, name: opts.pasted.find((l) => l.id === pick)?.name || String(pick), group: '' });
+  const opt = (l) => `<option value="${l.id}"${l.id === pick ? ' selected' : ''}>${esc(l.name)}</option>`;
+  const groups = [...new Set(locs.map((l) => l.group))];
+  const select = groups.map((g) => (g ? `<optgroup label="${esc(trUi(g))}">${locs.filter((l) => l.group === g).map(opt).join('')}</optgroup>` : locs.filter((l) => !l.group).map(opt).join(''))).join('');
+  const latest = opts.pasted.reduce((t, l) => Math.max(t, l.at), 0);
+  const msg = pasteMsg;
+  pasteMsg = '';
+  el.className = 'nw-card asp-card';
+  el.innerHTML = `
+    <div class="asp-head">
+      <h3>${has ? '粘贴导入的资产' : '粘贴导入资产'}</h3>
+      <span class="ap-warn">${esc(opts.reason)}</span>
+      ${has ? `<span class="asp-sum">已粘贴 ${opts.pasted.length} 个位置 · 最近 ${when(latest)}</span>
+        <button type="button" class="btn btn-sm asp-toggle" data-asp-toggle>${open ? '收起' : '粘贴资产'}</button>` : ''}
+    </div>
+    ${open ? `<div class="asp-body">
+      <div class="asp-loc">
+        <label class="asp-sel"><span>位置</span><select class="pi-input" data-asp-loc>${select}</select></label>
+        <div class="asp-find"><input type="search" class="cr-input" data-asp-q placeholder="搜索其他 NPC 空间站 / 玩家建筑" autocomplete="off"><div class="ap-cmp-list" data-asp-hits hidden></div></div>
+      </div>
+      <textarea class="ap-input" data-asp-text spellcheck="false" placeholder="${esc(trUi(PASTE_PH))}"></textarea>
+      <div class="asp-foot">
+        <span class="asp-msg" data-asp-msg>${msg}</span>
+        <span class="asp-btns"><button type="button" class="btn btn-ghost" data-asp-clear>清空</button><button type="button" class="btn btn-primary" data-asp-go>导入</button></span>
+      </div>
+      ${has ? `<div class="asp-list">${opts.pasted.map((l) => `<div class="asp-row"><b>${esc(l.name)}</b><span>${l.n} 种</span><span>${when(l.at)}</span>
+          <button type="button" class="link-btn" data-asp-redo="${l.id}">重新粘贴</button><button type="button" class="link-btn" data-asp-del="${l.id}">删除</button></div>`).join('')}
+        ${opts.pasted.length > 1 ? '<div class="asp-row is-all"><button type="button" class="link-btn" data-asp-del="all">全部删除</button></div>' : ''}</div>` : ''}
+    </div>` : ''}`;
+
+  const sel = el.querySelector('[data-asp-loc]');
+  const text = el.querySelector('[data-asp-text]');
+  const hits = el.querySelector('[data-asp-hits]');
+  const q = el.querySelector('[data-asp-q]');
+  const say = (html) => { const m = el.querySelector('[data-asp-msg]'); if (m) m.innerHTML = html; };
+  const choose = (id, name) => {
+    if (![...sel.options].some((o) => Number(o.value) === id)) sel.insertAdjacentHTML('afterbegin', `<option value="${id}">${esc(name)}</option>`);
+    sel.value = String(id);
+    pasteLoc = id;
+  };
+  const go = async (btn) => {
+    if (!text.value.trim()) { say('<span class="ap-warn">先粘贴物品列表</span>'); text.focus(); return; }
+    const loc = Number(sel.value);
+    btn.disabled = true;
+    say('导入中…');
+    try {
+      const r = await opts.onImport(loc, text.value);
+      const bad = r.unknown?.length ? `<span class="ap-warn">${r.unknown.length} 行没认出来：<span translate="no">${r.unknown.slice(0, 5).map((l) => esc(l.slice(0, 30))).join('、')}</span>${r.unknown.length > 5 ? ' 等' : ''}</span>` : '';
+      if (!r.n) { say(r.failed ? '<span class="ap-warn">没存上，请检查浏览器是否禁用了本地存储</span>' : `<span class="ap-warn">没有识别出物品</span>${bad ? ' ' + bad : ''}`); return; }
+      pasteLoc = loc;
+      pasteOpen = true;   // 导入后保持展开，方便接着粘下一个位置
+      pasteMsg = `<span class="up">已导入 ${r.n} 种物品到「${esc(r.name)}」</span>${bad ? ' ' + bad : ''}`;
+      if (el.isConnected) say(pasteMsg);   // 资产页没重画（已离开）时就地显示
+    } catch (e) {
+      say(`<span class="ap-warn">导入失败：${esc(e.message)}</span>`);
+    } finally {
+      btn.disabled = false;
+    }
+  };
+  el.onclick = (e) => {
+    const t = e.target;
+    if (t.closest('[data-asp-toggle]')) { pasteOpen = !open; mountPaste(el, opts); return; }
+    if (t.closest('[data-asp-clear]')) { text.value = ''; text.focus(); return; }
+    const goBtn = t.closest('[data-asp-go]');
+    if (goBtn) { go(goBtn); return; }
+    const hit = t.closest('[data-asp-hit]');
+    if (hit) { choose(Number(hit.dataset.aspHit), hit.dataset.name); q.value = ''; hits.hidden = true; text.focus(); return; }
+    const redo = t.closest('[data-asp-redo]');
+    if (redo) { sel.value = redo.dataset.aspRedo; pasteLoc = Number(sel.value); text.focus(); text.scrollIntoView({ block: 'center', behavior: 'smooth' }); return; }
+    const del = t.closest('[data-asp-del]');
+    if (del) {
+      const all = del.dataset.aspDel === 'all';
+      if (all && !confirm('删除全部粘贴导入的资产？')) return;
+      opts.onRemove(all ? null : Number(del.dataset.aspDel));
+    }
+  };
+  if (!sel) return;
+  sel.onchange = () => { pasteLoc = Number(sel.value); };
+  text.onkeydown = (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); go(el.querySelector('[data-asp-go]')); } };
+  q.oninput = () => {
+    const list = opts.search(q.value);
+    hits.hidden = !q.value.trim();
+    hits.innerHTML = list.length
+      ? list.map((h) => `<button type="button" data-asp-hit="${h.id}" data-name="${esc(h.name)}"><span>${esc(h.name)}${h.sub ? `<small>${esc(h.sub)}</small>` : ''}</span></button>`).join('')
+      : `<p class="text-muted">${q.value.trim().length >= 2 ? '没有匹配的地点' : '输入至少两个字'}</p>`;
+  };
+  q.onkeydown = (e) => { if (e.key === 'Escape') { q.value = ''; hits.hidden = true; } };
+}
+
 // 表格里的一格：▲ 6.2%（近期上涨的再加「可考虑出货」）；title 写明怎么算的
 export function trendCell(region, type) {
   const x = trendOf(region, type);

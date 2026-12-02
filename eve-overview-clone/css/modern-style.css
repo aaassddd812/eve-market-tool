@@ -6398,6 +6398,34 @@ td .sov-auto-tag { margin-left: 4px; }
 .nw-head { display: flex; align-items: baseline; gap: 6px 14px; flex-wrap: wrap; }
 .nw-head h3 { margin: 0; font-size: 0.9375rem; }
 .nw-head > b { font-size: 1.25rem; font-variant-numeric: tabular-nums; }
+/* 粘贴导入资产（ESI 读不到资产时） */
+.asp-card { margin-top: 0; }
+.asp-head { display: flex; align-items: baseline; gap: 6px 12px; flex-wrap: wrap; }
+.asp-head h3 { margin: 0; font-size: 0.9375rem; }
+.asp-head .ap-warn, .asp-sum { font-size: 0.8125rem; }
+.asp-sum { color: var(--text-secondary); }
+.asp-head .asp-toggle { margin-left: auto; align-self: center; }
+.asp-body { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
+.asp-loc { display: flex; align-items: flex-start; gap: 8px 12px; flex-wrap: wrap; }
+.asp-sel { display: flex; align-items: center; gap: 8px; flex: 0 1 480px; min-width: min(260px, 100%); font-size: 0.8125rem; color: var(--text-secondary); }
+.asp-sel > span { flex: none; white-space: nowrap; }
+.asp-sel select { flex: 1 1 auto; width: auto; min-width: 0; }
+.asp-find { position: relative; flex: 1 1 220px; min-width: 0; }
+.asp-find .cr-input { width: 100%; }
+.asp-find .ap-cmp-list { position: absolute; top: calc(100% + 4px); left: 0; right: 0; z-index: 40; padding: 6px; border-radius: var(--radius-lg); background: var(--bg-elevated); box-shadow: var(--shadow-lg); }
+.asp-find .ap-cmp-list[hidden] { display: none; }
+.asp-find .ap-cmp-list button span { display: flex; flex-direction: column; min-width: 0; }
+.asp-find .ap-cmp-list button small { font-size: 0.6875rem; color: var(--text-muted); }
+.asp-find .ap-cmp-list > p { margin: 4px 8px; font-size: 0.75rem; }
+.asp-card .ap-input { min-height: 150px; }
+.asp-foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.asp-msg { flex: 1 1 200px; min-width: 0; font-size: 0.8125rem; }
+.asp-btns { display: inline-flex; gap: 8px; margin-left: auto; }
+.asp-list { display: flex; flex-direction: column; gap: 4px; }
+.asp-row { display: flex; align-items: center; gap: 4px 12px; flex-wrap: wrap; padding: 6px 10px; border-radius: var(--radius-md); background: var(--bg-tertiary); font-size: 0.8125rem; }
+.asp-row b { flex: 1 1 200px; min-width: 0; font-weight: 500; overflow-wrap: anywhere; }
+.asp-row span { color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.asp-row.is-all { justify-content: flex-end; background: transparent; padding: 2px 10px; }
 .nw-delta { padding: 1px 8px; border-radius: 999px; font-size: 0.75rem; font-variant-numeric: tabular-nums; background: var(--bg-tertiary); }
 /* 当前构成：资产 / 订单 / 钱包 */
 .nw-mix { margin: 12px 0 4px; }

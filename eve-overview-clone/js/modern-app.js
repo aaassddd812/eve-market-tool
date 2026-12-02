@@ -1160,11 +1160,13 @@ async function getHubSellOrders(ids) {
 // 制造：首次进入时加载
 let industryLoading = null;
 function loadIndustryModule() {
-  if (!industryLoading) industryLoading = import('./industry.js?v=v85').then((m) => {
+  if (!industryLoading) industryLoading = import('./industry.js?v=v86').then((m) => {
     m.initIndustry({ addToCart, allChars,
       esc, formatISK, formatNumber, formatPrice, showToast, copyText, store, fetchESI,
       getHubPrices: getJitaPrices, getLiveHubPrices, getHubSellOrders, getCharacterSkills, getCharacterImplants, esiAuthFetch, esiAuthFetchPaged, ensureEsiToken,
       esiAccountFetch, esiAccountList, resolveTypeNames, hasScope, structureNameMap, saveStructureNames,
+      // 角色资产：ESI 404 时用资产页粘贴导入的
+      readAssets: (id) => readAssetsOr404(id, () => esiAuthFetchPaged('/characters/' + id + '/assets/')),
       readToken: () => state.esiToken || readEsiToken(),
       hasEsiToken: () => Boolean((state.esiToken || readEsiToken())?.access_token),
       openEsiBind: (group) => { switchView('profile'); openEsiModal(group); },
@@ -1300,7 +1302,7 @@ async function openContracts() {
 // 估价（市场 / 化矿）：首次进入时加载
 let appraisalLoading = null;
 function loadAppraisalModule() {
-  if (!appraisalLoading) appraisalLoading = import('./appraisal.js?v=v26').then((m) => {
+  if (!appraisalLoading) appraisalLoading = import('./appraisal.js?v=v27').then((m) => {
     m.initAppraisal({ addToCart, favStar: favStarHtml,
       structs: { readable: SM.readableStructs, hasScope: SM.hasStructScope, open: SM.openStructManager, market: (id) => structureMarket(id, SM.PICKED_PAGES) },
       esc, formatISK, formatNumber, showToast, copyText, store, fetchESIPaged, regionOrders, prefetchHubOrders, getMarketPriceMap,
@@ -5030,6 +5032,7 @@ function locationName(id) {
   const official = officialName(id);
   if (official) return official;
   if (id === ASSET_SAFETY_ID) return '资产安全';
+  if (!id) return '未指定位置';   // 粘贴导入时没选位置
   const ship = state.characterData?.ship;
   if (ship?.ship_item_id && Number(ship.ship_item_id) === Number(id)) {
     const sys = state.characterData.location?.solar_system_id;
@@ -5191,7 +5194,7 @@ async function loadCharacterData() {
     Promise.all(Object.entries(paths).map(async ([key, path]) => {
       try { return [key, await esiAuthFetch(path)]; } catch (error) { return [key, { __error: error.message }]; }
     })),
-    esiAuthFetchPaged('/characters/' + id + '/assets/').catch((error) => ({ __error: error.message })),
+    readAssetsOr404(id, () => esiAuthFetchPaged('/characters/' + id + '/assets/')).catch((error) => ({ __error: error.message, status: error.status })),
     loadNpcNames()
   ]);
   if (myCharacterId() !== id) return;   // 读取期间切换了角色，丢弃旧角色的数据
@@ -5857,7 +5860,7 @@ function bindAbyAssets(box) {
 let assetTools = null;
 let assetToolsLoading = null;
 function loadAssetTools() {
-  if (!assetToolsLoading) assetToolsLoading = import('./asset-tools.js?v=v6').then((m) => {
+  if (!assetToolsLoading) assetToolsLoading = import('./asset-tools.js?v=v7').then((m) => {
     m.initAssetTools({ esc, formatISK, formatNumber, typeName, serverKey, store, TF, server: SERVER.id, regions: REGIONS, showToast,
       regionHistory: (t, r) => (GLOBAL_MARKET_TYPES.has(Number(t)) ? regionHistory(t, GLOBAL_MARKET_REGION) : regionHistory(t, r)),   // 伊甸币是全服统一市场
       isActive: () => !$('profileView').hidden && activeProfileTab() === 'assets' });
@@ -5867,10 +5870,122 @@ function loadAssetTools() {
   return assetToolsLoading;
 }
 
+// ===== 粘贴导入的资产 =====
+// 国服 ESI 的资产接口从 2026-11 下旬起时好时坏（返回 404，接口清单里也没有了）。读到 404 时，资产页可以把游戏里复制的物品列表
+// 按位置粘贴进来（每个角色、每个位置一份，同一位置再导入就覆盖），存在本机；资产页、全部角色、制造规划的库存在 ESI 404 时用它代替，
+// ESI 恢复后自动改回 ESI 的数据。粘贴的物品没有单件 ID，也不知道装在哪个箱子 / 船里，只按位置合计。
+const PASTED_ASSETS_KEY = serverKey('eve-pasted-assets-v1');   // { 角色 ID: { 位置 ID: { at, items: [[typeId, 数量]] } } }，位置 0 = 未指定
+const pastedAll = () => store.getJSON(PASTED_ASSETS_KEY, {}) || {};
+const pastedLocs = (charId) => Object.entries(pastedAll()[charId] || {})
+  .map(([id, v]) => ({ id: Number(id), at: v.at, items: v.items || [] })).sort((x, y) => y.at - x.at);
+function pastedAssets(charId) {
+  const locs = pastedLocs(charId);
+  if (!locs.length) return null;
+  return locs.flatMap((l) => l.items.map(([type_id, quantity]) => ({
+    type_id, quantity, location_id: l.id, location_type: 'station', location_flag: 'Hangar', is_singleton: false, pasted: l.at
+  })));
+}
+function savePastedLoc(charId, locId, items) {
+  const all = pastedAll();
+  const mine = { ...(all[charId] || {}) };
+  if (items) mine[locId] = { at: Date.now(), items };
+  else Reflect.deleteProperty(mine, String(locId));
+  if (Object.keys(mine).length) all[charId] = mine;
+  else Reflect.deleteProperty(all, String(charId));
+  try { localStorage.setItem(PASTED_ASSETS_KEY, JSON.stringify(all)); return true; } catch { showToast('本机存储不可用，粘贴的资产没存上', 'error', 4000); return false; }
+}
+// 读资产：ESI 返回 404 时用粘贴的资产代替；没粘贴过就把 404 原样抛出（资产页据此显示粘贴入口）
+async function readAssetsOr404(charId, read) {
+  try { return await read(); } catch (error) {
+    const list = error?.status === 404 ? pastedAssets(charId) : null;
+    if (list) return list;
+    throw error;
+  }
+}
+// 导入 / 删除之后：当前角色的资产换成最新的粘贴数据，重画资产页
+async function applyPastedAssets(charId) {
+  const d = state.characterData;
+  if (!d || myCharacterId() !== charId) return;
+  const list = pastedAssets(charId);
+  d.assets = list || { __error: 'ESI 404', status: 404 };
+  if (list) {
+    buildAssetLocations(list);
+    const names = await resolveTypeNames(list.map((a) => a.type_id)).catch(() => new Map());
+    state.typeNames = new Map([...(state.typeNames || []), ...names]);
+    await resolveStructureNames(list.map((a) => a.rootId)).catch(() => {});
+  }
+  allCharCache.delete(charId);
+  if (myCharacterId() !== charId) return;
+  if (!allMode()) renderProfileHero();   // 顶部「资产 N 项 · N 个位置」
+  if (activeProfileTab() === 'assets') renderProfileTab('assets');
+}
+// 粘贴面板的位置选项：当前停靠的位置、已粘贴过的、订单所在的、交易中心；其他 NPC 空间站 / 读过名字的玩家建筑用搜索
+function pasteLocOptions(charId) {
+  const d = state.characterData || {};
+  const here = Number(d.location?.station_id || d.location?.structure_id) || 0;
+  const pasted = pastedLocs(charId).map((l) => l.id);
+  const orders = Array.isArray(d.orders) ? [...new Set(d.orders.map((o) => Number(o.location_id)))] : [];
+  const out = [];
+  const seen = new Set();
+  const add = (group, ids) => { for (const id of ids) if (id && !seen.has(id)) { seen.add(id); out.push({ id, name: locationName(id), group }); } };
+  add('当前位置', [here]);
+  add('已粘贴', pasted);
+  add('订单所在', orders);
+  add('交易中心', REGIONS.map((r) => Number(r.hub.id)));
+  out.push({ id: 0, name: locationName(0), group: '' });
+  return { list: out, here };
+}
+function searchPasteLocs(q) {
+  const lq = q.trim().toLowerCase();
+  if (lq.length < 2) return [];
+  const hit = (s) => String(s || '').toLowerCase().includes(lq);
+  const out = [];
+  for (const [id, v] of structureNameMap()) if (v?.n && hit(v.n) && out.length < 15) out.push({ id: Number(id), name: v.n, sub: '玩家建筑' });
+  for (const [id, n] of Object.entries(state.npcNames?.stations || {})) {
+    if (out.length >= 40) break;
+    if (hit(n)) out.push({ id: Number(id), name: n, sub: '' });
+  }
+  return out;
+}
+function mountAssetPaste(box, { charId, reason, open }) {
+  const el = document.createElement('div');
+  box.prepend(el);
+  const locs = pastedLocs(charId);
+  const { list, here } = pasteLocOptions(charId);
+  assetTools.mountPaste(el, {
+    reason, open,
+    locs: list,
+    pick: state.profileStation ?? (here || locs[0]?.id || 0),
+    pasted: locs.map((l) => ({ id: l.id, name: locationName(l.id), n: l.items.length, at: l.at })),
+    search: searchPasteLocs,
+    onImport: async (locId, text) => {
+      const m = await loadAppraisalModule();
+      const { items, unknown } = await m.parseItems(text);
+      if (!items.size) return { n: 0, unknown };
+      if (!savePastedLoc(charId, locId, [...items])) return { n: 0, unknown, failed: true };
+      await applyPastedAssets(charId);
+      return { n: items.size, unknown, name: locationName(locId) };
+    },
+    onRemove: async (locId) => {
+      if (locId == null) for (const l of pastedLocs(charId)) savePastedLoc(charId, l.id, null);
+      else savePastedLoc(charId, locId, null);
+      await applyPastedAssets(charId);
+    }
+  });
+}
+
 async function renderAssetsTab(box) {
   await loadAssetTools().catch(() => null);
   const data = profileData();
   const assets = Array.isArray(data.assets) ? data.assets : null;
+  // ESI 读不到资产（404）：单个角色时可以粘贴导入
+  const pasteReason = IS_TQ ? 'ESI 读不到资产（404）' : 'ESI 读不到资产（404）：国服 ESI 的资产接口目前不可用';
+  const canPaste = assetTools && !allMode() && myCharacterId();
+  if (!assets && canPaste && data.assets?.status === 404) {
+    box.innerHTML = '';
+    mountAssetPaste(box, { charId: myCharacterId(), reason: pasteReason, open: true });
+    return;
+  }
   if (!assets) { box.innerHTML = '<p class="text-muted">资产读取失败或权限不足' + (data.assets?.__error ? '：' + esc(data.assets.__error) : '') + '</p>'; return; }
   if (!assets.length) { box.innerHTML = '<p class="text-muted">暂无资产记录</p>'; return; }
 
@@ -5884,6 +5999,7 @@ async function renderAssetsTab(box) {
   renderProfileStationNav(groups);
   if (station) renderStationAssets(box, station, groups, ctx);
   else renderAssetsOverview(box, groups, ctx);
+  if (canPaste && assets.some((a) => a.pasted)) mountAssetPaste(box, { charId: myCharacterId(), reason: pasteReason, open: false });
   bindAssetToolbar(ctx.region);
   $('clearanceBtn')?.addEventListener('click', () => {
     $('profileStationNav')?.querySelectorAll('.active').forEach((b) => b.classList.remove('active'));
@@ -5928,7 +6044,8 @@ function renderAssetsOverview(box, groups, { region, tradable }) {
 
   const charId = allMode() ? 'all' : myCharacterId();   // 全部角色的净资产走势单独记
   const walletOk = typeof data.wallet === 'number';
-  assetTools?.recordNetWorth(charId, { sell: assetSell, buy: assetBuy, orders: sellOrderTotal + buyOrderTotal, wallet: walletOk ? data.wallet : null });
+  // 粘贴导入的资产往往只有几个位置，不记进净值趋势，免得走势忽高忽低
+  if (!assets.some((a) => a.pasted)) assetTools?.recordNetWorth(charId, { sell: assetSell, buy: assetBuy, orders: sellOrderTotal + buyOrderTotal, wallet: walletOk ? data.wallet : null });
   box.innerHTML =
     assetToolbar(region, '<h3 class="asset-view-title">资产总估值</h3><button type="button" class="btn btn-ghost" id="clearanceBtn" title="每种物品去哪个交易中心卖、直接卖收单还是挂卖单">清仓小助手</button>') +
     (assetTools ? assetTools.netWorthHtml(charId) : '') +
@@ -5981,7 +6098,9 @@ function charSummaryData(id) {
   const need = (scope, fn) => (allChars.can(id, scope) ? fn().catch((error) => ({ __error: error.message })) : Promise.resolve({ __error: '没有权限' }));
   const get = (scope, path) => need(scope, () => allChars.fetch(id, '/characters/' + id + path));
   const promise = Promise.all([
-    need('esi-assets.read_assets.v1', () => allChars.paged(id, '/characters/' + id + '/assets/')),
+    allChars.can(id, 'esi-assets.read_assets.v1')
+      ? readAssetsOr404(id, () => allChars.paged(id, '/characters/' + id + '/assets/')).catch((error) => ({ __error: error.message }))
+      : Promise.resolve(pastedAssets(id) || { __error: '没有权限' }),
     get('esi-markets.read_character_orders.v1', '/orders/'),
     get('esi-wallet.read_character_wallet.v1', '/wallet/'),
     get('esi-wallet.read_character_wallet.v1', '/wallet/journal/?page=1'),

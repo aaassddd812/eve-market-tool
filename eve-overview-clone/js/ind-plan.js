@@ -235,7 +235,9 @@ async function loadAssets(force) {
   S.assetsErr = null;
   try {
     const token = await X.ctx.ensureEsiToken();
-    const list = await X.ctx.esiAuthFetchPaged(`/characters/${token.character_id}/assets/`);
+    // ESI 404（国服资产接口不可用）时 readAssets 给的是个人中心资产页粘贴导入的
+    const list = await (X.ctx.readAssets ? X.ctx.readAssets(token.character_id) : X.ctx.esiAuthFetchPaged(`/characters/${token.character_id}/assets/`));
+    S.assetsPasted = (list || []).some((a) => a.pasted);
     const map = new Map();
     // 按所在位置（空间站 / 建筑）再分一份：容器、舰船里的东西往上找到最外层所在位置
     const byItem = new Map((list || []).map((a) => [a.item_id, a]));
@@ -253,7 +255,7 @@ async function loadAssets(force) {
     S.assetsLoc = loc;
     loadLocNames([...loc.entries()].sort((a, b) => b[1].size - a[1].size).slice(0, 25).map(([id]) => id));
   } catch (e) {
-    S.assetsErr = e.message;
+    S.assetsErr = e.status === 404 ? 'ESI 读不到资产（404），可以在个人中心「资产」页粘贴导入，或这里改用「粘贴清单」' : e.message;
   } finally {
     S.assetsBusy = false;
   }
@@ -1271,7 +1273,7 @@ function stockSourceHtml() {
     const locSel = locs.length > 1 ? `<label class="pi-inline" title="只用某个位置的库存；「按任务所在建筑」时每个任务只算它那座建筑里的货（判断能不能开工），购物清单仍按全部库存扣"><span>位置</span><select class="pi-input" data-plan-loc>
         <option value="all"${P.stockLoc === 'all' ? ' selected' : ''}>全部位置</option><option value="job"${P.stockLoc === 'job' ? ' selected' : ''}>按任务所在建筑</option>
         ${locs.map(([id, m]) => `<option value="${id}"${String(P.stockLoc) === String(id) ? ' selected' : ''}>${esc(locName(id))}（${m.size} 种）</option>`).join('')}</select></label>` : '';
-    extra = S.assetsErr ? `<p class="pi-note warn">资产读取失败：${esc(S.assetsErr)}</p>` : S.assets ? `<div class="pi-inline ind-stock-loc">${locSel}<span class="pi-note">已读取 ${S.assets.size} 种物品 <button type="button" class="link-btn" data-plan-assets>重新读取</button></span></div>` : '';
+    extra = S.assetsErr ? `<p class="pi-note warn">资产读取失败：${esc(S.assetsErr)}</p>` : S.assets ? `<div class="pi-inline ind-stock-loc">${locSel}<span class="pi-note">已读取 ${S.assets.size} 种物品${S.assetsPasted ? '（资产页粘贴导入的）' : ''} <button type="button" class="link-btn" data-plan-assets>重新读取</button></span></div>` : '';
   }
   if (P.stock === 'paste') {
     const { map, unknown } = parsePaste(P.paste);
