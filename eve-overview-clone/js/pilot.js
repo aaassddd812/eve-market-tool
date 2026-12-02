@@ -791,7 +791,14 @@ async function openCockpit(kind, id = null) {
   try {
     const st = await NE.status();
     if (ticket.cancelled) return true;
-    if (!st.pilot || !st.pilotDeferred) throw new Error('请更新桌面版后使用原生驾驶');
+    if (!st || typeof st !== 'object') throw new Error('桌面程序未返回驾驶功能状态，请退出后重新打开');
+    if (st.supported === false) throw new Error('独立原生驾驶需要 Windows 桌面版');
+    if (!st.pilot || !st.pilotDeferred) {
+      const version = window.__EVE_DESKTOP__;
+      throw new Error(version === '1.0.18'
+        ? '当前 1.0.18 构建缺少独立驾驶接口，请点击「检查更新」升级到 1.0.19'
+        : '当前桌面程序缺少独立驾驶接口，请安装正式 Windows 桌面版');
+    }
     if (st.pilotVisible) dismissNativeLaunch();
     if (kind === 'match') {
       matchInCockpit = true;
