@@ -1,6 +1,7 @@
 // ===== 制造 =====
 // 制造计算器：任意可制造 / 反应产品的材料、时间、安装费、发明成本（T2）、利润；材料可选择自制（逐级展开），汇总购物清单；
 //            推荐安装费最低的星系，显示吉他 30 天日均成交量。
+//            材料表和购物清单的单价可切换交易中心卖单 / 挂收单 / 中间价，也能改成自定义价格（和制造规划共用，按服务器存，PX_KEY）。
 // 利润排行：按全服均价估算全部产品的每流程利润与每小时利润，前列可用吉他实时行情精算并显示成交量。
 // 制造地点：按星系工业指数排序（制造 / 发明 / 反应 / 研究），可按星域、周边跳数、安全等级筛选。
 // 我的工业：ESI 工业任务（esi-industry.read_character_jobs.v1）与角色蓝图（esi-characters.read_blueprints.v1），蓝图按自身 ME / TE 算成本与每小时利润；
@@ -22,7 +23,7 @@
 //          × 蓝图要求的专属技能（industry-data 的 skt：T2 要求的工程学 / 物理学、高级舰船建造研究等每级 1%）× 制造植入体（BX-801/802/804）
 //   发明成功率 = 基础 × (1 + 科学技能之和/30 + 加密技能/40) × 解码器倍数；发明安装费以产品 EIV 的 2% 为基数
 import { SERVER, HUB, HUB_NAME, serverKey } from './server.js?v=s4';
-import * as Plan from './ind-plan.js?v=v23';
+import * as Plan from './ind-plan.js?v=v24';
 import * as Chain from './ind-chain.js?v=7';
 import * as IS from './ind-structs.js?v=6';
 import { skPage } from './skeleton.js?v=v18';
@@ -234,7 +235,7 @@ const lvl = (id) => (F.skills === 'esi' && D.skills ? D.skills.get(id) || 0 : 5)
 const salesTax = () => 7.5 * (1 - 0.11 * lvl(SKILL.accounting));   // %
 const brokerFee = () => Math.max(0, 3 - 0.3 * lvl(SKILL.broker));   // %
 
-// 价格：优先吉他实时行情，其次交易中心快照（每 30 分钟汇总），都没有时用全服均价
+// 价格：优先吉他实时行情，其次交易中心快照（约每 5 分钟汇总），都没有时用全服均价
 // strict：只认这一侧的挂单价（产品卖给收单时，没有收单就是卖不掉，不能拿卖单价或均价代替）；行情完全读不到时才退回均价
 function price(id, side, strict) {
   const has = (x) => x && (x.sell != null || x.buy != null);
@@ -280,11 +281,43 @@ function mktMatPrice(id) {
   const s = price(id, 'sell', true), b = price(id, 'buy', true);
   return s > 0 && b > 0 ? (s + b) / 2 : price(id, 'sell');
 }
-// 制造规划里自己填了单价的材料（ind-plan.js，只在算规划时生效）：按填的价，不再加中介费
-let pxHook = null;
-const setPxHook = (fn) => { pxHook = fn; };
-const matPrice = (id) => pxHook?.(id) ?? mktMatPrice(id);
-const matFee = (id) => (F.mat === 'buy' && (id == null || pxHook?.(id) == null) ? brokerFee() : 0);   // 挂收单买材料要付中介费
+// 自定义买入价：制造计算器的材料表 / 购物清单、制造规划的购物清单里把单价改成自己的价格（物品 → ISK，按服务器存在本机 PX_KEY）。
+// 只在算计算器和规划时生效（withPx 包起来的那段），按填的价、不加中介费；利润排行、库存可造、我的工业照常按市场价
+const PX_KEY = serverKey('eve-industry-px');
+let PX = null, pxOn = 0;
+const pxMap = () => {
+  if (!PX) { const o = ctx.store.getJSON(PX_KEY, {}); PX = Object.fromEntries(Object.entries(o && typeof o === 'object' ? o : {}).filter(([k, v]) => Number(k) > 0 && Number.isFinite(v) && v >= 0)); }
+  return PX;
+};
+const pxGet = (id) => pxMap()[id] ?? null;
+function setPx(id, v) {
+  const m = pxMap();
+  if (v == null) delete m[id]; else m[id] = v;
+  ctx.store.setJSON(PX_KEY, m);
+}
+const clearPx = (ids) => { const m = pxMap(); for (const id of ids) delete m[id]; ctx.store.setJSON(PX_KEY, m); };
+const withPx = (fn) => { pxOn++; try { return fn(); } finally { pxOn--; } };
+const customPx = (id) => (pxOn ? pxGet(id) : null);
+const matPrice = (id) => customPx(id) ?? mktMatPrice(id);
+const matFee = (id) => (F.mat === 'buy' && (id == null || customPx(id) == null) ? brokerFee() : 0);   // 挂收单买材料要付中介费
+// 单价格子：显示正在用的价（自定义价或市场价，带千分位），改了就是自定义价；改过的前面有「用市场价」改回
+const pxVal = (v) => (v == null ? '' : v.toLocaleString('en-US', { maximumFractionDigits: 2 }));
+function pxCell(id) {
+  const own = pxGet(id), mkt = mktMatPrice(id), isk = ctx.formatISK;
+  return `${own != null ? `<button type="button" class="link-btn ind-px-reset" data-ind-pxreset="${id}">用市场价</button>` : ''}<input type="text" class="pi-input ind-plan-num ind-px-in${own != null ? ' is-own' : ''}" inputmode="decimal" autocomplete="off" spellcheck="false" value="${pxVal(own ?? mkt)}" placeholder="无报价" data-ind-px="${id}" aria-label="单价" title="${ctx.esc(own != null ? `自定义价格，不加中介费 · 市场价 ${mkt != null ? isk(mkt) : '无报价'}` : '改成自己的价格就按自定义价格算')}">`;
+}
+// 表头：切换市场价种类（和制造设置的「买材料」同一个设置）；这张表里有自定义价时给「清除自定义价格（N）」
+function pxSeg(ids) {
+  const own = [...new Set(ids)].filter((id) => pxGet(id) != null);
+  return `<div class="pi-inline ind-shop-px"><span>单价</span><div class="segmented" role="group">${MAT_OPTS().map(([v, l]) => `<button type="button" data-ind-set="mat" data-v="${v}" class="${(F.mat || 'sell') === v ? 'active' : ''}">${l}</button>`).join('')}</div>${own.length ? `<button type="button" class="btn btn-ghost btn-sm" data-ind-pxclear="${own.join(',')}">清除自定义价格（${own.length}）</button>` : ''}</div>`;
+}
+const PX_TIP = '按选的市场价；在格子里改成自己的价格就是自定义价格（不加中介费），清空或点「用市场价」改回';
+// 格子里填的价：可带千分位逗号，也可写 1.5k / 2m / 1b；清空或填不出数字 = 改回市场价
+function parsePx(text) {
+  const m = /^(\d+(?:\.\d*)?|\.\d+)([kmb])?$/i.exec(String(text).replace(/[,，\s]/g, ''));
+  const v = m ? Number(m[1]) * ({ k: 1e3, m: 1e6, b: 1e9 }[m[2]?.toLowerCase()] || 1) : NaN;
+  return Number.isFinite(v) && v >= 0 ? v : null;
+}
 const prodPrice = (id) => (F.prod === 'buy' ? price(id, 'buy', true) : price(id, 'sell'));
 const sellFee = () => salesTax() + (F.prod === 'sell' ? brokerFee() : 0);
 
@@ -647,10 +680,10 @@ export async function showIndustry(hash = location.hash, restored = false) {
   await loadData();
   if (!planReady) {
     planReady = true;
-    Chain.initChain({ ctx, BP, T, tName, matPrice, pxOf: (id) => pxHook?.(id) ?? null, ICON, F, HUB: HUB_NAME, vol: (id) => D.vols?.[id], volReady: () => Boolean(D.vols), facSel: pfacSel });
+    Chain.initChain({ ctx, BP, T, tName, matPrice, pxOf: customPx, ICON, F, HUB: HUB_NAME, vol: (id) => D.vols?.[id], volReady: () => Boolean(D.vols), facSel: pfacSel });
     IS.initStructs({ ctx, D, F, sysLabel, onChange: () => { renderSettings(); refresh(); } });
     Plan.initPlan({ server: SERVER.id, BP_ICON, ctx, D, F, C, BP, T, tName, invFor, job, invention, calc, matPrice, matFee, prodPrice, sellFee, loadJita, fmtTime, lvl, facilityFor, facTax, facTaxOf, SCC, ICON, selectProduct, renderTab, sysSec, secMul, myBp, impPct,
-      npcBp: (bpId) => (NPC.data ? NPC.data.bp[bpId] || null : undefined), loadNpc, IS, setFacHook, setPxHook, mktMatPrice, MAT_OPTS, pfacOf, facKeyOf, sysLabel, saveF: save });
+      npcBp: (bpId) => (NPC.data ? NPC.data.bp[bpId] || null : undefined), loadNpc, IS, setFacHook, withPx, pxGet, setPx, pxCell, pxSeg, PX_TIP, pfacOf, facKeyOf, sysLabel, saveF: save });
   }
   await Promise.all([ensureSkills(), IS.loadRigs().catch(() => {})]);
   const m = /^#ind(?:\/(calc|rank|where|mine|plan|npc))?(?:\/(\d+))?/.exec(hash || '');
@@ -884,7 +917,9 @@ function fmtTime(secs) {
 const unitVal = (text, unit = 'ISK') => (text === '—' ? text : `${text}<span class="unit">${unit}</span>`);
 const timeVal = (secs) => fmtTime(secs).replace(/(\d+) (天|小时|分钟|分)/g, '$1<span class="unit">$2</span> ').trim();
 
-function drawCalc() {
+// 计算器按自定义买入价算（withPx）
+function drawCalc() { withPx(drawCalcImpl); }
+function drawCalcImpl() {
   const el = $('indCalc');
   if (!el || !C.pid) return;
   // 重渲染会重置滚动位置：外层 .kb-scroll 与各表格内嵌滚动条（材料表等 max-height 容器）都先记住再恢复
@@ -913,12 +948,12 @@ function drawCalc() {
   const facCells = new Map(matList.map((m) => [m.id, m.build && m.kind === 'bp' ? pfacSel(m.id) : '']));
   const facCol = [...facCells.values()].some(Boolean);
   const matRows = matList.map((m) => {
-    const cheaper = m.canBuild && m.buildUnit != null && m.buyUnit != null ? (m.buildUnit < m.buyUnit * (1 + matFee() / 100) ? 'build' : 'buy') : null;
+    const cheaper = m.canBuild && m.buildUnit != null && m.buyUnit != null ? (m.buildUnit < m.buyUnit * (1 + matFee(m.id) / 100) ? 'build' : 'buy') : null;
     return `<tr class="${m.build ? 'is-build' : ''}">
       <td><div class="pi-prod">${icon(m.id)}<span>${esc(tName(m.id))}</span></div></td>
       <td class="num pi-hide-sm">${num(m.base)}</td>
       <td class="num${m.qty < m.base ? ' up' : ''}"><b>${num(m.qty)}</b></td>
-      <td class="num">${m.buyUnit != null ? ctx.formatPrice(m.buyUnit) : '<span class="text-muted">无报价</span>'}</td>
+      <td class="num ind-px">${pxCell(m.id)}</td>
       <td class="num">${isk(m.unitCost * m.qty)}</td>
       <td>${m.canBuild ? `<button type="button" class="ind-build-btn${m.build ? ' on' : ''}" data-ind-build="${m.id}" title="${m.kind === 'ore' ? '化矿' : '自制'}单价 ${isk(m.buildUnit)}">${m.build ? (m.kind === 'ore' ? '化矿' : '自制') : '购买'}<small>${cheaper === 'build' ? (m.kind === 'ore' ? '化矿更省' : '自制更省') : cheaper === 'buy' ? '购买更省' : ''}</small></button>` : ''}</td>
       ${facCol ? `<td class="ind-pfac-cell">${facCells.get(m.id)}</td>` : ''}
@@ -929,7 +964,7 @@ function drawCalc() {
   // 矿石按实际挂单计价（买完便宜的挂单再买贵的）
   const shopCost = (id, q) => r.lp?.oreCost.get(id) ?? q * (matPrice(id) ?? 0);
   const shopping = [...r.raw.entries()].map(([id, q]) => [id, Math.ceil(q - 1e-9)]).sort((a, b) => shopCost(b[0], b[1]) - shopCost(a[0], a[1]));
-  const shopRows = shopping.map(([id, q]) => `<tr><td><div class="pi-prod">${icon(id, 20)}<span>${esc(tName(id))}</span></div></td><td class="num">${num(q)}</td><td class="num">${isk(shopCost(id, q))}</td></tr>`).join('');
+  const shopRows = shopping.map(([id, q]) => `<tr><td><div class="pi-prod">${icon(id, 20)}<span>${esc(tName(id))}</span></div></td><td class="num">${num(q)}</td><td class="num ind-px">${pxCell(id)}</td><td class="num">${isk(shopCost(id, q))}</td></tr>`).join('');
   R.shopping = shopping;
 
   // 发明
@@ -990,7 +1025,7 @@ function drawCalc() {
         ${r.bpCost ? `<span class="mk-chip"><small>蓝图</small><b>${isk(r.bpCost)}</b></span>` : ''}
       </div>
     </div>
-    <div class="pi-card"><div class="pi-card-head"><h3>材料</h3>${r.rows.some((m) => m.canBuild) ? '<span class="ind-mat-bulk"><button type="button" class="btn btn-ghost" data-ind-build-all>全自制</button><button type="button" class="btn btn-ghost" data-ind-build-none>全购买</button></span>' : ''}</div>
+    <div class="pi-card"><div class="pi-card-head"><h3>材料</h3><span class="toolbar-spacer"></span>${pxSeg(r.rows.map((m) => m.id))}${r.rows.some((m) => m.canBuild) ? '<span class="ind-mat-bulk"><button type="button" class="btn btn-ghost" data-ind-build-all>全自制</button><button type="button" class="btn btn-ghost" data-ind-build-none>全购买</button></span>' : ''}</div>
       <div class="pi-table-wrap"><table class="pi-table ind-mats"><thead><tr>${[['name', '材料', ''], ['base', '基础', 'num pi-hide-sm'], ['qty', '实际', 'num'], ['price', '单价', 'num'], ['total', '小计', 'num']].map(([k, l, c]) => sortTh('ind-msort', F.matSort, F.matDir, k, l, c)).join('')}<th></th>${facCol ? '<th>在哪造</th>' : ''}</tr></thead><tbody>${matRows}</tbody></table></div></div>
     ${r.g ? Chain.graphHtml(r.g, { reproc: F.reproc, lp: r.lp }) : ''}
     ${invHtml}
@@ -999,10 +1034,10 @@ function drawCalc() {
     <div class="pi-card"><div class="pi-card-head"><h3>去哪里造最省钱</h3>
       <div class="segmented ind-scope">${[['region', '同星域'], ['near', '周边 10 跳'], ['high', '全部高安'], ['all', '全宇宙']].map(([k, l]) => `<button data-ind-set="scope" data-v="${k}" class="${F.scope === k ? 'active' : ''}">${l}</button>`).join('')}</div></div>
       <div class="pi-table-wrap"><table class="pi-table"><thead><tr><th>星系</th><th class="pi-hide-sm">星域</th><th class="num">${r.act === 'r' ? '反应' : '制造'}指数</th><th class="num">距${HUB_NAME}</th><th class="num pi-hide-sm">NPC 站</th><th class="num">安装费</th><th class="num">比当前</th></tr></thead><tbody>${whereRows || '<tr><td colspan="7" class="text-muted">没有符合条件的星系</td></tr>'}</tbody></table></div></div>
-    <div class="pi-card"><div class="pi-card-head"><h3>购物清单</h3>
+    <div class="pi-card"><div class="pi-card-head"><h3>购物清单</h3><span class="toolbar-spacer"></span>${pxSeg(shopping.map(([id]) => id))}
       <button class="btn btn-ghost ind-copy" data-ind-copy title="可粘贴到游戏多重购买">复制清单</button>
       <button class="btn btn-ghost ind-copy" data-ind-cart title="材料加入购物车">加入购物车</button></div>
-      <div class="pi-table-wrap"><table class="pi-table"><thead><tr><th>材料</th><th class="num">数量</th><th class="num">费用</th></tr></thead><tbody>${shopRows}</tbody></table></div></div>`;
+      <div class="pi-table-wrap"><table class="pi-table"><thead><tr><th>材料</th><th class="num">数量</th><th class="num" title="${esc(PX_TIP)}">单价</th><th class="num">费用</th></tr></thead><tbody>${shopRows}</tbody></table></div></div>`;
   // 重渲染后内容高度要等图片 / 布局稳定，多帧兜底恢复滚动位置
   const restoreScrolls = () => {
     if (scroller && keepScroll != null) scroller.scrollTop = keepScroll;
@@ -1690,6 +1725,10 @@ function onClick(e) {
     renderTab();
     return;
   }
+  const pxr = e.target.closest('[data-ind-pxreset]');
+  if (pxr) { setPx(Number(pxr.dataset.indPxreset), null); refresh(); return; }
+  const pxc = e.target.closest('[data-ind-pxclear]');
+  if (pxc) { clearPx(pxc.dataset.indPxclear.split(',').map(Number)); refresh(); return; }
   const set = e.target.closest('[data-ind-set]');
   if (set) {
     const k = set.dataset.indSet;
@@ -1791,6 +1830,7 @@ function refresh() {
 function onChange(e) {
   const t = e.target;
   if (planResult(F.tab === 'calc' ? Plan.onCalcEvent(e) : Plan.onPlanEvent(e))) return;
+  if (t.dataset.indPx) { setPx(Number(t.dataset.indPx), parsePx(t.value)); refresh(); return; }
   if (t.dataset.indPfac) {
     const id = Number(t.dataset.indPfac);
     if (t.value) F.pfac[id] = t.value; else delete F.pfac[id];

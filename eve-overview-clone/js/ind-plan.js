@@ -6,7 +6,7 @@
 //   正在造的产出（ESI 工业任务）抵库存、组件按自己蓝图的 ME / TE、每个任务在哪座建筑造与状态（可开工 / 缺料 / 等组件 / 等发明），
 //   发明前先拷 T1 蓝图（每次发明用掉拷贝 1 个流程，P.copy），发明排在科研产线上（T2 成品等发明完成），
 //   每个任务按开工顺序分库存算现在能开几个流程（可先开 N），库存可按位置筛选或按任务所在建筑分开算，购物清单含发明材料并列出送到哪座建筑；
-//   购物清单的单价可切换交易中心卖单 / 挂收单 / 中间价（和制造设置的「买材料」是同一个设置），每种材料也能填自定义价格（P.px，不加中介费，产品成本跟着变）；
+//   购物清单的单价可切换交易中心卖单 / 挂收单 / 中间价（和制造设置的「买材料」是同一个设置），每种材料也能填自定义价格（和计算器共用，industry.js 的 PX_KEY，不加中介费，产品成本跟着变）；
 //   按制造 / 反应产线数排出的时间轴（「自动拆分」：多流程的任务——成品和自制组件都算——按空闲产线自动拆成几批同时造），购物清单可复制；「库存可造」按现有材料反推能造什么（工业清库）；
 // 「建筑」：多选我的建筑（P.structs），每个任务（成品、组件、反应、发明、拷贝）从选中的里挑一座——省钱优先（材料按市价 + 安装费）或省时优先；
 //   启动清单「地点」列显示每个任务在哪座（多座时编号，时间轴任务条、购物清单「送到」用同一个编号），也可以给任务指定建筑，可按建筑分组看。
@@ -23,7 +23,7 @@
 // 研究公式：第 n 级时间 = 蓝图基础研究时间 × 等级倍数[n] ÷ 105（倍数 105、250、595、1414、3360、8000、19000、45255、107700、256000），
 //   技能冶金学（ME）/ 研究（TE）/ 科学（拷贝）每级 −5%、高级工业理论每级 −3%，植入体 MY / RR / SC，工程复合体同制造的时间加成；
 //   费用按产品 EIV × 2% × 时间倍数 ×（研究 / 拷贝指数 × (1 − 建筑减免) + 设施税 + 4% SCC）估算。
-let X = null;   // industry.js 传入：ctx, D, F, C, BP, T, tName, invFor, job, invention, calc, matPrice, matFee, mktMatPrice（不看自填单价的市场价）, MAT_OPTS, setPxHook, prodPrice, sellFee, loadJita, fmtTime, lvl, facilityFor, facTax, SCC, ICON, BP_ICON, selectProduct, renderTab, save, sysSec, secMul, myBp, npcBp（NPC 卖的原图 [价格, 军团]，没读完为 undefined）, loadNpc
+let X = null;   // industry.js 传入：ctx, D, F, C, BP, T, tName, invFor, job, invention, calc, matPrice, matFee, withPx（期间按自定义买入价算）, pxGet, setPx, pxCell / pxSeg / PX_TIP（单价格子、表头切换）, prodPrice, sellFee, loadJita, fmtTime, lvl, facilityFor, facTax, SCC, ICON, BP_ICON, selectProduct, renderTab, save, sysSec, secMul, myBp, npcBp（NPC 卖的原图 [价格, 军团]，没读完为 undefined）, loadNpc
 const PLAN_KEY = 'eve-industry-plan';
 const LEVEL_MUL = [0, 105, 250, 595, 1414, 3360, 8000, 19000, 45255, 107700, 256000];
 const SK = { science: 3402, research: 3403, metallurgy: 3409, advIndustry: 3388 };
@@ -31,8 +31,8 @@ const SK = { science: 3402, research: 3403, metallurgy: 3409, advIndustry: 3388 
 // prio：拖动时放下的开工时间（秒，只用来排先后）；charOff：不参与的人物；charMax：人物各类产线最多用几条；
 // fix：手动分批，任务键（成品「t编号:0」、组件「c产品」）→ 拆成几个任务，不管开没开自动拆分都照它拆
 // structs：规划用的建筑（多选，按选的先后编号）；facMode：挑建筑 'cost' 省钱优先 / 'time' 省时优先；fpin：成品 / 发明 / 拷贝指定的建筑（任务键 → 建筑 key）；
-// jobView：启动清单 'time' 按开工顺序 / 'fac' 按建筑分组；px：购物清单里自己填的单价（物品 → ISK，没填的按制造设置的买材料价）
-const P = { items: [], build: [], slots: 10, rslots: 10, islots: 10, lanes: 'manual', auto: true, stock: 'none', stockLoc: 'all', running: true, copy: true, invConf: 'avg', paste: '', tab: 'plan', assign: {}, prio: {}, fix: {}, charOff: [], charMax: {}, structs: [], facMode: 'cost', fpin: {}, jobView: 'time', px: {} };
+// jobView：启动清单 'time' 按开工顺序 / 'fac' 按建筑分组
+const P = { items: [], build: [], slots: 10, rslots: 10, islots: 10, lanes: 'manual', auto: true, stock: 'none', stockLoc: 'all', running: true, copy: true, invConf: 'avg', paste: '', tab: 'plan', assign: {}, prio: {}, fix: {}, charOff: [], charMax: {}, structs: [], facMode: 'cost', fpin: {}, jobView: 'time' };
 const FOLD = {};   // 计算器里折叠卡片的展开状态（本次会话内）
 const S = { assets: null, assetsErr: null, assetsBusy: false, owned: null, ownedLoading: null, chars: null, charsLoading: null, bpStock: null, bpStockLoading: null };   // bpStock：「蓝图」统计用的我有的蓝图   // chars：按人物分配产线时各角色的产线数与进行中的任务
 
@@ -47,9 +47,9 @@ export function initPlan(api) {
   if (!Array.isArray(P.structs)) P.structs = [];
   if (P.facMode !== 'time') P.facMode = 'cost';
   if (P.jobView !== 'fac') P.jobView = 'time';
-  P.px = Object.fromEntries(Object.entries(P.px && typeof P.px === 'object' ? P.px : {}).filter(([k, v]) => Number(k) > 0 && Number.isFinite(v) && v >= 0));
+  // 自定义买入价原来存在规划里（P.px），现在和计算器共用（industry.js）：搬过去一次
+  if (P.px && typeof P.px === 'object') { for (const [k, v] of Object.entries(P.px)) if (Number(k) > 0 && Number.isFinite(v) && v >= 0 && X.pxGet(Number(k)) == null) X.setPx(Number(k), v); delete P.px; savePlan(); }
   X.setFacHook?.(facHook);
-  X.setPxHook?.(pxHook);
   // 旧版的成品「分批」（it.split，只在关掉自动拆分时用，任务键是「t编号:批号」）改成手动分批，指定的产线跟着换成新的批键
   for (const it of P.items) {
     if (it.split > 1 && !P.auto) {
@@ -60,7 +60,7 @@ export function initPlan(api) {
   }
 }
 const nextUid = () => Math.max(0, ...P.items.map((it) => it.uid || 0)) + 1;
-const savePlan = () => X.ctx.store.setJSON(PLAN_KEY, { items: P.items, build: P.build, slots: P.slots, rslots: P.rslots, islots: P.islots, lanes: P.lanes, auto: P.auto, stock: P.stock, stockLoc: P.stockLoc, running: P.running, copy: P.copy, invConf: P.invConf, paste: P.paste, tab: P.tab, assign: P.assign, prio: P.prio, fix: P.fix, charOff: P.charOff, charMax: P.charMax, structs: P.structs, facMode: P.facMode, fpin: P.fpin, jobView: P.jobView, px: P.px });
+const savePlan = () => X.ctx.store.setJSON(PLAN_KEY, { items: P.items, build: P.build, slots: P.slots, rslots: P.rslots, islots: P.islots, lanes: P.lanes, auto: P.auto, stock: P.stock, stockLoc: P.stockLoc, running: P.running, copy: P.copy, invConf: P.invConf, paste: P.paste, tab: P.tab, assign: P.assign, prio: P.prio, fix: P.fix, charOff: P.charOff, charMax: P.charMax, structs: P.structs, facMode: P.facMode, fpin: P.fpin, jobView: P.jobView });
 export const planCount = () => P.items.length;
 
 function newItem(pid, { runs = 1, me = null, te = null, invent = null, dec = 0 } = {}) {
@@ -144,14 +144,13 @@ function decryptorHtml(r) {
 function meHtml(r) {
   if (r.act !== 'm') return '';
   const { formatISK: isk } = X.ctx;
-  const fee = 1 + X.matFee() / 100;
   const unit = X.prodPrice(r.pid) ?? 0;
   // 材料数量每个流程至少 1 个、按整批取整，流程数太少时看不出 ME 差别：至少按 10 个流程算
   const runs = Math.max(r.runs, 10), k = runs / r.runs;
   const rows = [];
   for (let me = 0; me <= 10; me++) {
     const j = X.job(r.pid, runs, me, r.te);
-    const mats = j.items.reduce((t, it) => t + it.qty * (X.matPrice(it.id) ?? 0) * fee, 0);
+    const mats = j.items.reduce((t, it) => t + it.qty * (X.matPrice(it.id) ?? 0) * (1 + X.matFee(it.id) / 100), 0);
     const total = mats + j.cost + (r.invCost + r.bpCost) * k;
     rows.push({ me, mats, total, profit: unit * j.out * (1 - X.sellFee() / 100) - total, out: j.out });
   }
@@ -195,8 +194,7 @@ function researchHtml(r) {
   const cruns = Math.max(1, Math.min(maxRuns, R.runs ?? maxRuns));
   const cp = scienceJob(r.pid, 'copy', cruns * R.copies);
   // 研究后每流程省下的材料费（全部购买口径）
-  const fee = 1 + X.matFee() / 100;
-  const perRunMats = (meLv) => X.job(r.pid, 100, meLv, r.te).items.reduce((t, it) => t + it.qty * (X.matPrice(it.id) ?? 0) * fee, 0) / 100;
+  const perRunMats = (meLv) => X.job(r.pid, 100, meLv, r.te).items.reduce((t, it) => t + it.qty * (X.matPrice(it.id) ?? 0) * (1 + X.matFee(it.id) / 100), 0) / 100;
   const save = perRunMats(curMe) - perRunMats(tme);
   const payback = save > 0 ? Math.ceil(me.cost / save) : null;
   return `<details class="pi-card ind-fold"${FOLD.research ? ' open' : ''} data-plan-fold="research"><summary><h3>研究与拷贝</h3><span class="text-muted">${X.ctx.esc(X.facilityFor('i', r.pid).name)}</span></summary>
@@ -420,15 +418,13 @@ function facScore(act, pid, role, key) {
 }
 
 // ---------- 规划计算 ----------
-// 购物清单里自己填的单价：只在算规划时（S.inPlan）生效，产品成本、挑建筑、购物清单都按它；计算器、利润排行照常按市场价
-const pxHook = (id) => (S.inPlan && P.px[id] != null ? P.px[id] : null);
 // 供应顺序：库存（资产 / 粘贴）+ 正在造的产出（ESI 工业任务，P.running）→ 自制组件 → 购买。
 // 每个任务记下在哪座建筑造（job().fac），购物清单按用到它的建筑列出「送到」。
 // T2 产品还要发明：按「发明进度」里还差的拷贝数算发明次数（默认按平均，可选按 95% 把握，planAttempts），排到科研产线上，成品等发明完成才开工；
-// 数据核心、解码器列进购物清单（费用已含在发明成本里，不重复计入材料费）。
+// 数据核心、解码器列进购物清单（费用已含在发明成本里，不重复计入材料费）。买材料按自定义买入价算（X.withPx：产品成本、挑建筑、购物清单都按它）。
 function planCompute() {
   S.inPlan = true; S.picks = new Map(); S.sts = planStructs(); S.cur = null; S.force = null;
-  try { return planComputeImpl(); } finally { S.inPlan = false; S.cur = null; S.force = null; }
+  try { return X.withPx(planComputeImpl); } finally { S.inPlan = false; S.cur = null; S.force = null; }
 }
 function planComputeImpl() {
   const { BP, job } = X;
@@ -501,7 +497,7 @@ function planComputeImpl() {
     b.have = b.need - b.toBuy;
     const unit = X.matPrice(id) ?? 0;
     if (!b.inv) matCost += b.toBuy * unit * (1 + X.matFee(id) / 100);   // 发明材料的费用在发明成本里
-    shop.push({ id, ...b, to: [...b.to], unit, mkt: X.mktMatPrice(id), own: P.px[id] != null });
+    shop.push({ id, ...b, to: [...b.to], unit });
   }
   shop.sort((a, b) => b.toBuy * b.unit - a.toBuy * a.unit);
   const install = jobs.reduce((t, j) => t + (j.inv ? 0 : j.cost), 0);   // 含拷贝费；发明费在发明成本里
@@ -867,12 +863,9 @@ function drawPlan(body, tabs) {
   const toHtml = (to) => to.map((n) => `<span class="ind-shop-fac">${nameNo.has(n) ? facTag(nameNo.get(n)) : ''}<span${own(nameFk.get(n))}>${esc(n)}</span></span>`).join('');
   const deduct = P.stock !== 'none' || (P.running && S.running?.size);
   // 单价：默认按制造设置的买材料价（这里也能切换）；改成自己的价格就是自定义价格，按填的算、不加中介费，清空或点「用市场价」改回
-  const pxVal = (v) => (v == null ? '' : v.toLocaleString('en-US', { maximumFractionDigits: 2 }));
-  const pxInput = (s) => `${s.own ? `<button type="button" class="link-btn ind-px-reset" data-plan-pxreset="${s.id}">用市场价</button>` : ''}<input type="text" class="pi-input ind-plan-num ind-px-in${s.own ? ' is-own' : ''}" inputmode="decimal" autocomplete="off" spellcheck="false" value="${pxVal(s.own ? P.px[s.id] : s.mkt)}" placeholder="无报价" data-plan-px="${s.id}" aria-label="单价" title="${esc(s.own ? `自定义价格，不加中介费 · 市场价 ${s.mkt != null ? isk(s.mkt) : '无报价'}` : '改成自己的价格就按自定义价格算')}">`;
-  const nOwn = r.shop.filter((s) => s.own).length;
-  const pxSeg = `<div class="pi-inline ind-shop-px"><span>单价</span><div class="segmented" role="group">${X.MAT_OPTS().map(([v, l]) => `<button type="button" data-ind-set="mat" data-v="${v}" class="${(X.F.mat || 'sell') === v ? 'active' : ''}">${l}</button>`).join('')}</div>${nOwn ? `<button type="button" class="btn btn-ghost btn-sm" data-plan-pxclear>清除自定义价格（${num(nOwn)}）</button>` : ''}</div>`;
+  // 单价格子、表头切换和计算器共用（industry.js pxCell / pxSeg）
   const shopRows = r.shop.map((s) => `<tr class="${s.toBuy ? '' : 'is-done'}"><td><div class="pi-prod">${icon(s.id, 20)}<span>${esc(X.tName(s.id))}${s.inv ? '<small title="发明用，费用已算在发明成本里">发明</small>' : ''}${isPi(s.id) ? `<button type="button" class="ind-pi-link" data-plan-pi="${s.id}" title="在行星工业规划里算怎么自己产">行星工业</button>` : ''}</span></div></td>
-      <td class="num">${num(s.need)}</td>${deduct ? `<td class="num">${s.have ? num(s.have) : '—'}</td>` : ''}<td class="num"><b>${num(s.toBuy)}</b></td><td class="num ind-px">${pxInput(s)}</td><td class="num">${isk(s.toBuy * s.unit)}</td>${shopFacs.size > 1 ? `<td class="pi-hide-sm ind-shop-to">${toHtml(s.to)}</td>` : ''}</tr>`).join('');
+      <td class="num">${num(s.need)}</td>${deduct ? `<td class="num">${s.have ? num(s.have) : '—'}</td>` : ''}<td class="num"><b>${num(s.toBuy)}</b></td><td class="num ind-px">${X.pxCell(s.id)}</td><td class="num">${isk(s.toBuy * s.unit)}</td>${shopFacs.size > 1 ? `<td class="pi-hide-sm ind-shop-to">${toHtml(s.to)}</td>` : ''}</tr>`).join('');
   // 合计：和计算器、市场中心一样的指标卡片，数字后面的单位小一号
   const unit = (text, u = 'ISK') => (text === '—' ? text : `${text}<span class="unit">${u}</span>`);
   const span = X.fmtTime(r.schedule.span).replace(/(\d+) (天|小时|分钟|分)/g, '$1<span class="unit">$2</span> ').trim();
@@ -906,8 +899,8 @@ function drawPlan(body, tabs) {
       ${ganttHtml(r.schedule, facNo)}</div>
     <div class="pi-card"><div class="pi-card-head"><h3>产线启动清单</h3>${facNo.size > 1 ? `<div class="segmented">${[['time', '按开工顺序'], ['fac', '按建筑']].map(([k, l]) => `<button type="button" data-plan-jobview="${k}" class="${(byFac ? 'fac' : 'time') === k ? 'active' : ''}">${l}</button>`).join('')}</div>` : '<span class="text-muted">按开工顺序</span>'}<span class="toolbar-spacer"></span><button type="button" class="btn btn-ghost btn-sm" data-plan-copy="jobs">复制清单</button></div>
       <div class="pi-table-wrap"><table class="pi-table ind-jobs"><thead><tr><th>产品</th><th>类型</th><th class="num">流程</th><th class="num pi-hide-sm" title="这个任务拆成几个同时造。空着 = 自动（灰色数字是自动拆出的批数）；填了就照填的拆，清空恢复自动">分批</th><th class="num pi-hide-sm">ME / TE</th><th class="num">时间</th><th class="num pi-hide-sm">安装费</th>${showFac ? `<th${facSelOn ? '' : ' class="pi-hide-sm"'}>地点</th>` : ''}<th class="num pi-hide-sm">安排</th><th>状态</th></tr></thead><tbody>${jobRows}</tbody></table></div></div>
-    <div class="pi-card"><div class="pi-card-head"><h3>购物清单</h3><span class="text-muted">${r.shop.filter((s) => s.toBuy).length} 种要买${piShop.length ? ` · 其中行星工业产品 ${piShop.length} 种共 ${isk(piShop.reduce((t, x) => t + x.toBuy * x.unit, 0))}` : ''}</span><span class="toolbar-spacer"></span>${pxSeg}<button type="button" class="btn btn-ghost btn-sm" data-plan-copy="shop" title="可粘贴到游戏多重购买">复制清单</button><button type="button" class="btn btn-ghost btn-sm" data-plan-cart title="要买的材料加入购物车">加入购物车</button></div>
-      <div class="pi-table-wrap"><table class="pi-table"><thead><tr><th>材料</th><th class="num">需要</th>${deduct ? '<th class="num">库存抵扣</th>' : ''}<th class="num">要买</th><th class="num" title="按选的市场价；在格子里改成自己的价格就是自定义价格（不加中介费），清空或点「用市场价」改回">单价</th><th class="num">费用</th>${shopFacs.size > 1 ? '<th class="pi-hide-sm">送到</th>' : ''}</tr></thead><tbody>${shopRows}</tbody></table></div>
+    <div class="pi-card"><div class="pi-card-head"><h3>购物清单</h3><span class="text-muted">${r.shop.filter((s) => s.toBuy).length} 种要买${piShop.length ? ` · 其中行星工业产品 ${piShop.length} 种共 ${isk(piShop.reduce((t, x) => t + x.toBuy * x.unit, 0))}` : ''}</span><span class="toolbar-spacer"></span>${X.pxSeg(r.shop.map((s) => s.id))}<button type="button" class="btn btn-ghost btn-sm" data-plan-copy="shop" title="可粘贴到游戏多重购买">复制清单</button><button type="button" class="btn btn-ghost btn-sm" data-plan-cart title="要买的材料加入购物车">加入购物车</button></div>
+      <div class="pi-table-wrap"><table class="pi-table"><thead><tr><th>材料</th><th class="num">需要</th>${deduct ? '<th class="num">库存抵扣</th>' : ''}<th class="num">要买</th><th class="num" title="${esc(X.PX_TIP)}">单价</th><th class="num">费用</th>${shopFacs.size > 1 ? '<th class="pi-hide-sm">送到</th>' : ''}</tr></thead><tbody>${shopRows}</tbody></table></div>
       ${r.fromStock.size ? `<p class="pi-note">组件用库存${P.running && S.running?.size ? ' / 在造产出' : ''}抵掉：${[...r.fromStock].map(([id, q]) => `${esc(X.tName(id))} ×${num(q)}`).join('、')}</p>` : ''}</div>`;
   S.body = body;
   bindGantt(body);
@@ -1399,9 +1392,6 @@ export function onPlanEvent(e) {
     if (pi) { location.hash = '#pi/' + pi.dataset.planPi; return 'none'; }
     const bld = t.closest('[data-plan-build]');
     if (bld) { const id = Number(bld.dataset.planBuild); P.build = P.build.includes(id) ? P.build.filter((x) => x !== id) : [...P.build, id]; savePlan(); return 'plan'; }
-    const pxr = t.closest('[data-plan-pxreset]');
-    if (pxr) { delete P.px[pxr.dataset.planPxreset]; savePlan(); return 'plan'; }
-    if (t.closest('[data-plan-pxclear]')) { P.px = {}; savePlan(); return 'plan'; }
     if (t.closest('[data-plan-cart]') && S.lastPlan) {
       X.ctx.addToCart(S.lastPlan.shop.filter((s) => s.toBuy).map((s) => ({ id: s.id, qty: s.toBuy, name: X.tName(s.id) })));
       return 'none';
@@ -1423,14 +1413,6 @@ export function onPlanEvent(e) {
       const k = item.dataset.k;
       const lim = { runs: [1, 100000], me: [0, 10], te: [0, 20], invTry: [0, 100000], invGot: [0, 100000] }[k];
       it[k] = Math.min(lim[1], Math.max(lim[0], Math.round(Number(t.value) || 0)));
-      savePlan();
-      return 'plan';
-    }
-    if (t.matches('[data-plan-px]')) {
-      // 可带千分位逗号，也可写 1.5k / 2m / 1b
-      const m = /^(\d+(?:\.\d*)?|\.\d+)([kmb])?$/i.exec(t.value.replace(/[,，\s]/g, ''));
-      const id = Number(t.dataset.planPx), v = m ? Number(m[1]) * ({ k: 1e3, m: 1e6, b: 1e9 }[m[2]?.toLowerCase()] || 1) : NaN;
-      if (Number.isFinite(v) && v >= 0) P.px[id] = v; else delete P.px[id];
       savePlan();
       return 'plan';
     }

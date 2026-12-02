@@ -2,7 +2,7 @@ import { skCards, skRows, skToolbar, skTitle, skPage, skPilot } from './skeleton
 import * as CS from './cloud-sync.js?v=2';
 import * as TF from './trade-fees.js?v=v7';
 import { initHubCompare, renderHubCompare, refreshHubCompare, loadVolumes, loadHubs } from './hub-compare.js?v=v16';
-import { initHubRank, showHubRank, refreshHubRank, prefetchHubRank } from './hub-rank.js?v=v47';
+import { initHubRank, showHubRank, refreshHubRank, prefetchHubRank } from './hub-rank.js?v=v48';
 import * as SM from './struct-markets.js?v=v8';
 import { initAlertCenter, openAlertCenter, setTabState } from './alert-center.js?v=v23';
 import * as AH from './alert-host.js?v=v8';
@@ -319,7 +319,51 @@ async function esiFetch(url, options = {}) {
 }
 const esiError = (status) => new Error(ESI_RETRY.has(status) ? `官方 ESI 暂时无响应（${status}），已自动重试，请稍后再试` : `ESI ${status}`);
 
+// ===== 本站行情 =====
+// 交易中心所在星域的订单由本站服务器约每 5 分钟整星域读一次；其他星域的订单、星域历史、全服均价有人查过就在服务器上共享缓存到 ESI 下次更新。
+// 这几类公开行情先问本站（/api/v1/market/*，结果和 ESI 原样相同），本站给不了（还没读好、ESI 额度不够、连不上）再直连 ESI；
+// 本站连不上或没有这些接口（旧版服务器、纯静态部署）时 10 分钟内不再问
+const MIRROR_RE = /^\/markets\/(\d+)\/(orders|history)\/\?([^#]*)$/;
+const MIRROR_OFF = 10 * 60e3;
+let mirrorOff = 0;
+function mirrorOf(endpoint, options) {
+  if (Date.now() < mirrorOff || endpoint.startsWith('http') || options.method || options.body || options.headers?.Authorization) return null;
+  const sv = 'server=' + SERVER.id;
+  if (endpoint === '/markets/prices/') return { url: `/api/v1/market/prices?${sv}` };
+  const m = MIRROR_RE.exec(endpoint);
+  if (!m) return null;
+  const q = new URLSearchParams(m[3]);
+  const type = q.get('type_id') || '', side = q.get('order_type') || 'all';
+  if (!/^\d+$/.test(type) || [...q.keys()].some((k) => k !== 'type_id' && k !== 'order_type')) return null;
+  if (m[2] === 'history') return q.has('order_type') ? null : { url: `/api/v1/market/history?${sv}&region=${m[1]}&type=${type}` };
+  return ['all', 'buy', 'sell'].includes(side) ? { url: `/api/v1/market/orders?${sv}&region=${m[1]}&type=${type}`, side } : null;
+}
+// 返回 ESI 原样的结果；本站转来的是 ESI 自己的错误（物品不存在、没有历史）照 ESI 报错；本站给不了返回 undefined（调用方直连 ESI）
+async function fromMirror(mr, signal) {
+  let res, data;
+  try {
+    res = await fetch(mr.url, { signal });
+    if (res.ok) data = await res.json();
+  } catch (e) {
+    if (e?.name === 'AbortError') throw e;
+    mirrorOff = Date.now() + MIRROR_OFF;
+    return undefined;
+  }
+  if (!res.ok) {
+    if (res.headers.get('X-Esi-Status')) throw esiError(res.status);
+    if (res.status === 404) mirrorOff = Date.now() + MIRROR_OFF;   // 旧版服务器没有这些接口
+    return undefined;
+  }
+  if (!Array.isArray(data)) { mirrorOff = Date.now() + MIRROR_OFF; return undefined; }
+  const out = mr.side && mr.side !== 'all' ? data.filter((o) => o.is_buy_order === (mr.side === 'buy')) : data;
+  const exp = Date.parse(res.headers.get('Expires') || '');
+  if (exp) Object.defineProperty(out, 'expires', { value: exp });
+  return out;
+}
+
 async function fetchESI(endpoint, options = {}) {
+  const mr = mirrorOf(endpoint, options);
+  if (mr) { const hit = await fromMirror(mr, options.signal); if (hit !== undefined) return hit; }
   const url = endpoint.startsWith('http') ? endpoint : esiUrl(endpoint);
   const response = await esiFetch(url, {
     ...options,
@@ -331,6 +375,8 @@ async function fetchESI(endpoint, options = {}) {
 
 // 市场订单接口分页（X-Pages），热门物品在大星域可能超过一页
 async function fetchESIPaged(endpoint, options = {}) {
+  const mr = mirrorOf(endpoint, options);
+  if (mr) { const hit = await fromMirror(mr, options.signal); if (hit !== undefined) return hit; }
   const sep = endpoint.includes('?') ? '&' : '?';
   const first = await esiFetch(esiUrl(`${endpoint}${sep}page=1`), options);
   if (!first.ok) throw esiError(first.status);
@@ -1039,13 +1085,14 @@ async function getJitaPrices(ids, onProgress, { maxAge, region } = {}) {
 
 // 实时行情：和市场中心同一份订单（ESI，5 分钟缓存），取默认交易中心空间站的最低卖 / 最高收；同时更新交易中心价格缓存。
 // 另带 sp / bp：卖单 / 收单前 1% / 5% / 10% / 25% 均价（DEPTH_PCTS，LP 商店的「均价比例」用；不存进价格缓存）。
-// 逐个物品读 ESI，只用于物品不多的场合（制造计算器、利润排行精算、LP 商店按均价比例估价）
+// 先向本站成批要交易中心订单（prefetchHubOrders），本站给不了的再逐个物品读（制造计算器、利润排行精算、LP 商店按均价比例估价）
 const DEPTH_PCTS = [0.01, 0.05, 0.1, 0.25];
 async function getLiveHubPrices(ids, onProgress) {
   const hub = REGIONS[0];
   const out = new Map();
   let done = 0, cursor = 0;
   onProgress?.(0, ids.length);
+  await prefetchHubOrders(hub.id, ids);
   const worker = async () => {
     while (cursor < ids.length) {
       const id = ids[cursor++];
@@ -1075,6 +1122,7 @@ async function getHubSellOrders(ids) {
   const hub = REGIONS[0];
   const out = new Map();
   let cursor = 0;
+  await prefetchHubOrders(hub.id, ids);
   const worker = async () => {
     while (cursor < ids.length) {
       const id = ids[cursor++];
@@ -1091,7 +1139,7 @@ async function getHubSellOrders(ids) {
 // 制造：首次进入时加载
 let industryLoading = null;
 function loadIndustryModule() {
-  if (!industryLoading) industryLoading = import('./industry.js?v=v84').then((m) => {
+  if (!industryLoading) industryLoading = import('./industry.js?v=v85').then((m) => {
     m.initIndustry({ addToCart, allChars,
       esc, formatISK, formatNumber, formatPrice, showToast, copyText, store, fetchESI,
       getHubPrices: getJitaPrices, getLiveHubPrices, getHubSellOrders, getCharacterSkills, getCharacterImplants, esiAuthFetch, esiAuthFetchPaged, ensureEsiToken,
@@ -1231,10 +1279,10 @@ async function openContracts() {
 // 估价（市场 / 化矿）：首次进入时加载
 let appraisalLoading = null;
 function loadAppraisalModule() {
-  if (!appraisalLoading) appraisalLoading = import('./appraisal.js?v=v25').then((m) => {
+  if (!appraisalLoading) appraisalLoading = import('./appraisal.js?v=v26').then((m) => {
     m.initAppraisal({ addToCart, favStar: favStarHtml,
       structs: { readable: SM.readableStructs, hasScope: SM.hasStructScope, open: SM.openStructManager, market: (id) => structureMarket(id, SM.PICKED_PAGES) },
-      esc, formatISK, formatNumber, showToast, copyText, store, fetchESIPaged, getMarketPriceMap,
+      esc, formatISK, formatNumber, showToast, copyText, store, fetchESIPaged, regionOrders, prefetchHubOrders, getMarketPriceMap,
       getTypeIndex: async () => { if (!state.catalog && state.catalogReady) await state.catalogReady; return state.typeIndex; },
       valuation, loadVolumes,
       hasEsiToken: () => Boolean((state.esiToken || readEsiToken())?.access_token),
@@ -2614,12 +2662,47 @@ function marketCached(key, make, force) {
   while (marketCache.size > MARKET_CACHE_MAX) marketCache.delete(marketCache.keys().next().value);
   return promise;
 }
-// 读到新订单时通知订阅方（倒卖排行：市场中心、交易中心比价读到的新订单直接拿去更新排行，不用等它自己核对）
+// 读到新订单时通知订阅方（倒卖排行：市场中心、交易中心比价读到的新订单直接拿去更新排行）
 const ordersListeners = new Set();
+const notifyOrders = (typeId, regionId, list) => { for (const fn of ordersListeners) { try { fn(Number(typeId), Number(regionId), list); } catch { /* 订阅方出错不影响行情 */ } } };
 const regionOrders = (typeId, regionId, force = false) => marketCached(`o:${regionId}:${typeId}`, () => fetchESIPaged(`/markets/${regionId}/orders/?order_type=all&type_id=${typeId}`).then((list) => {
-  for (const fn of ordersListeners) { try { fn(Number(typeId), Number(regionId), list); } catch { /* 订阅方出错不影响行情 */ } }
+  notifyOrders(typeId, regionId, list);
   return list;
 }), force);
+// 交易中心所在星域：一次向本站要 200 种物品的订单放进行情缓存（之后 regionOrders 直接命中），估价、制造、LP 一次查几百种时快很多；
+// 本站给不了（还没读好、连不上）就什么也不做，调用方照常逐个查
+const HUB_BATCH = 200;
+async function prefetchHubOrders(regionId, ids) {
+  regionId = Number(regionId);
+  if (Date.now() < mirrorOff || !REGIONS.some((r) => r.id === regionId)) return;
+  const fresh = (k) => { const h = marketCache.get(k); return h && Date.now() - h.at < MARKET_TTL; };
+  const todo = [...new Set(ids.map(Number))].filter((t) => t > 0 && !GLOBAL_MARKET_TYPES.has(t) && !fresh(`o:${regionId}:${t}`)).sort((a, b) => a - b);
+  const batches = [];
+  for (let i = 0; i < todo.length; i += HUB_BATCH) batches.push(todo.slice(i, i + HUB_BATCH));
+  let cursor = 0;
+  await Promise.all(Array.from({ length: Math.min(3, batches.length) }, async () => {
+    while (cursor < batches.length && Date.now() >= mirrorOff) {
+      const batch = batches[cursor++];
+      let data = null;
+      try {
+        const res = await fetch(`/api/v1/market/orders?server=${SERVER.id}&region=${regionId}&types=${batch.join(',')}`);
+        if (res.ok) data = await res.json();
+        else if (res.status === 404) mirrorOff = Date.now() + MIRROR_OFF;
+      } catch { mirrorOff = Date.now() + MIRROR_OFF; }
+      if (!data?.types) return;
+      const exp = Date.parse(data.expires || '');
+      for (const t of batch) {
+        const list = Array.isArray(data.types[t]) ? data.types[t] : [];
+        if (exp) Object.defineProperty(list, 'expires', { value: exp });
+        const key = `o:${regionId}:${t}`;
+        marketCache.delete(key);
+        marketCache.set(key, { at: Date.now(), promise: Promise.resolve(list) });
+        notifyOrders(t, regionId, list);
+      }
+      while (marketCache.size > MARKET_CACHE_MAX) marketCache.delete(marketCache.keys().next().value);
+    }
+  }));
+}
 // 部分物品没有历史数据会返回 404
 const regionHistory = (typeId, regionId, force = false) => marketCached(`h:${regionId}:${typeId}`, () => fetchESI(`/markets/${regionId}/history/?type_id=${typeId}`).catch(() => []), force);
 function regionMarket(typeId, regionId, { force = false } = {}) {
@@ -5430,18 +5513,19 @@ async function fetchHubPrices(region, typeIds, onProgress, maxAge = HUB_PRICE_TT
     onProgress?.(++done, typeIds.length);
   };
   let rest = todo;
-  // 宁静服：击杀记录服务每小时汇总全部订单，一次查 200 种；服务不可用（或旧版不支持 hub）时退回逐个物品查 ESI
-  if (SERVER.kb) {
+  // 本站服务器约每 5 分钟整读交易中心订单（宁静服全宇宙价格每小时汇总），一次查 200 种；
+  // 服务不可用（国服刚开始读、旧版不支持国服）时退回逐个物品查（先问本站行情缓存，再直连 ESI）
+  if (SERVER.kb || !region.all) {
     const viaServer = todo.filter((t) => !GLOBAL_MARKET_TYPES.has(Number(t)));
     const ok = new Set();
     for (let i = 0; i < viaServer.length; i += 200) {
       const batch = viaServer.slice(i, i + 200);
       let data = null;
       try {
-        const res = await fetch(`/api/v1/prices?types=${batch.join(',')}&hub=${region.all ? 'all' : region.id}`);
+        const res = await fetch(`/api/v1/prices?server=${SERVER.id}&types=${batch.join(',')}&hub=${region.all ? 'all' : region.id}`);
         if (res.ok) data = await res.json();
       } catch { /* 走 ESI */ }
-      if (!data?.hub || !data.types) break;
+      if (!data?.hub || !data.types || (data.server || 'tq') !== SERVER.id) break;   // 旧版服务器不认 server 参数，给的是宁静服
       for (const t of batch) {
         const p = data.types[t] || {};
         settle(t, { sell: p.sell ?? null, buy: p.buy ?? null, med: p.med || null, at: Date.now() });

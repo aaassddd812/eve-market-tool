@@ -1,5 +1,5 @@
 // 市场中心 ·「倒卖排行」（#arb）：所有物品一起比交易中心差价，和 LP 商店全服排行一样按利润排序。
-// 数据：击杀记录服务 GET /api/v1/hubs/arbitrage?server=，每 30 分钟汇总当前服务器五个交易中心的全部挂单
+// 数据：击杀记录服务 GET /api/v1/hubs/arbitrage?server=，服务器约每 5 分钟整读一次当前服务器五个交易中心所在星域的全部订单并汇总挂单
 //      （每个物品每个交易中心：最低卖 / 最高收、最优价 5% 以内的深度）与星域日均成交（宁静服 EVE Ref 每日历史，国服逐个查 ESI，缓存 1 天）。
 // 路线与利润的算法与单个物品的「交易中心比价」相同（hub-compare.js 的 calcRoutes），技能与税费用全站设置；每个物品只列筛选条件下最好的一条路线。
 // 运费设置与单品比价共用（跨中心路线扣 包装体积 × 每立方运费 + 抵押费），可按每立方利润排序（适合按货舱容量选品）
@@ -36,10 +36,9 @@
 // 排序：点表头排序（再点一次换方向），普通倒卖按预计利润 / 利润率 / 每件利润 / 每立方利润排序时，每个物品也按这一项挑最好的路线。
 // 分页：全部结果都能看，每页 50 / 100 / 200 / 500 条。
 // 跟着市场刷新（autoTick，倒卖排行开着、浏览器标签在前台时每 15 秒看一次）：
-//   本页每一行的交易中心挂单到了 ESI 的更新时间（Expires，约 5 分钟一次）就重新核对、重排，没利润了的掉出排行；
-//   市场中心、交易中心比价读到某个物品的新订单时（ctx.onOrders），本页有这个物品就直接用新订单更新，不等核对；
-//   服务器汇总放了一轮（30 分钟）以上就重取一次；自定义 NPC 市场过期（10 分钟）重读；玩家建筑由 modern-app 提前刷新（structs.onData）。
-//   改单推荐、按销量选品也一样按实时订单核对（化矿排行、消耗排行只用汇总）。
+//   服务器汇总约每 5 分钟一轮，快照里的 next 是预计下一轮的时间，到点后稍等再取（没变就 1 分钟后再看），重排后没利润了的掉出排行；
+//   市场中心、交易中心比价读到某个物品的新订单时（ctx.onOrders），本页有这个物品就直接用新订单更新（比汇总新的才用）；
+//   自定义 NPC 市场过期（10 分钟）重读；玩家建筑由 modern-app 提前刷新（structs.onData）。
 // 预加载（prefetchHubRank，用过倒卖排行的浏览器在页面空闲时调用）：先取服务器汇总、包装体积、勾选建筑与自定义市场的挂单，
 //   打开倒卖排行时直接出结果；建筑订单后台刷新完（structs.onData）悄悄换上新数据，不显示「正在读取」。
 // 按当前舰船规划（planHaul）：读角色正在开的船（装配页按装配与技能算出货舱容量），在当前筛选出来的路线里装满一船：
@@ -125,7 +124,7 @@ const F = { sdir: {}, size: 100, csort: 'use', lossOnly: false, target: 0, win: 
 const CUSTOM_MAX = 3;
 const CUSTOM_TTL = 10 * 60e3;
 const customCache = new Map();   // 市场 ID -> { at, quotes }
-const S = { page: 1, pageKey: '', data: null, loading: null, error: null, q: '', timer: 0, rows: null, key: '', vols: {}, sm: [], smKey: '', smNote: '', cm: [], cmKey: '', cmNote: '', showCustom: false, tq: '', tOpen: false, top: [], liveVer: 0, liveRun: 0, liveNote: '' };
+const S = { page: 1, pageKey: '', data: null, loading: null, error: null, q: '', timer: 0, rows: null, key: '', vols: {}, sm: [], smKey: '', smNote: '', cm: [], cmKey: '', cmNote: '', showCustom: false, tq: '', tOpen: false, top: [], liveVer: 0 };
 try { Object.assign(F, JSON.parse(localStorage.getItem('eve-hub-rank') || '{}')); } catch { /* 用默认 */ }
 if (!Array.isArray(F.excl)) F.excl = [];
 if (!Array.isArray(F.custom)) F.custom = [];
@@ -245,6 +244,7 @@ async function load(force) {
   if (S.loading && !force) return S.loading;
   S.loading = (async () => {
     if (wantHist()) S.hist = true;
+    S.tried = Date.now();
     const res = await fetch(`/api/v1/hubs/arbitrage?server=${ctx.server}${S.hist ? '&hist=1' : ''}`);
     const data = await res.json().catch(() => null);
     if (!res.ok) throw new Error(data?.error?.message || 'HTTP ' + res.status);
@@ -1004,7 +1004,7 @@ function html(all0) {
   S.page = Math.min(Math.max(1, S.page), pages);
   const off = (S.page - 1) * size;
   const top = list.slice(off, off + size);
-  S.top = ['route', 'demand', 'relist'].includes(modeKind()) ? top : [];   // 这几种模式的本页按实时订单核对
+  S.top = ['route', 'demand', 'relist'].includes(modeKind()) ? top : [];   // 这几种模式的本页跟着市场中心读到的新订单更新
   const hubOpts = [[0, '全部'], ...S.data.hubs.map((id) => [id, ctx.regions.find((r) => r.id === id)?.hub.name.split(' ')[0].replace(/海\d+$/, '') || id]),
     ...S.sm.map(({ s }) => [s.id, s.label]), ...S.cm.map(({ s }) => [s.id, s.label])];
   const catName = F.cat ? catNameOf(F.cat) : '';
@@ -1073,7 +1073,7 @@ function html(all0) {
       </div>`}
       ${C || RL || RP ? '' : `<div class="ind-rank-row">${freightHtml('hr')}</div>`}
       <p class="pi-note" title="${RP ? '在同一个交易中心买进物品、化矿、把产物卖掉。化矿率和再处理税用估价页的化矿设置，产出按期望值算。每天可做 = 日成交 × 份额（直接买不超过最优价 5% 以内的卖单数量），按化矿批量取整。' : RL ? '同一个交易中心挂收单收货、挂卖单出货。卖单侧成交占比：ESI 每天只有成交均价，按「均价 = f × 当天最高价 + (1 − f) × 当天最低价」解出，近 30 天按成交量加权；标「估」的是用现在的收单价、卖单价和 30 天均价近似。每天可做 = 收单侧、卖单侧每天成交量取小 × 份额；每件利润已扣销售税、两边中介费和每天的改单费。只推荐做什么，改成多少钱看市场行情。' : C ? `日成交量是五大交易中心所在星域的统计加起来（含周边玩家建筑）；消耗额 = 日成交额合计 + 近 7 天日均被击毁数 × 均价（只有宁静服有击杀数据）。建筑卖价是已启用的玩家建筑市场里的最低卖价，百分比是比最便宜的交易中心贵多少。` : D ? `目标市场的成交量是整个星域的统计（含周边玩家建筑；自定义市场借用同星域交易中心的数据），库存天数用目标市场自己的卖单；建议数量 = 日均成交 × 份额 × 计划天数，不超过进货地卖单深度（挂收单按进货地日均成交 × 份额）。挂单价偏离 30 天成交均价太多的不算。` : '买入、卖出方式可以任意组合；中位价 / 最低价 / 最高价收出是按近 ' + daysLabel(F.med) + '的成交价挂单（付中介费），成交价偏离 30 天均价超过 60%–140% 的不用（乱价成交），现价偏离挂单价 20% 以上标「现价偏离」。可做数量：直接成交按最优价 5% 以内的订单深度，挂单按星域日均成交 10%，两端取小。日均成交是整个星域的 30 天平均；挂单价偏离 30 天成交均价太多（收单低于 60%、卖单高于 140%）的不算。'}">
-        ${ok} 个物品符合条件${list.length > ok ? `，另有 ${list.length - ok} 个不符合` : ''}${C || RL || RP ? '' : ` · ${freight().m3 || freight().collat ? '跨中心路线已扣运费' : '未计运费'}`} · 行情 ${S.data.updated ? new Date(S.data.updated).toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit' }) : '—'} 汇总${S.top.length ? ` · <span data-hr-live title="汇总约每 30 分钟一次；本页每一行的交易中心挂单再用 ESI 实时订单核对（和市场中心同一份数据）。开着这一页时，ESI 订单一更新（约 5 分钟）就自动重新核对，没利润了的会掉出排行；市场中心读到新订单时这里也跟着更新">${esc(S.liveNote || liveDone())}</span>` : ''}${S.data.progress ? ` · <span title="读完后自动更新">服务器${esc(S.data.progress)}</span>` : ''}${S.smNote ? ` · <span data-hr-smnote>${S.smNote.split('；').map((t) => `<span>${esc(t)}</span>`).join('；')}</span>` : ''}${S.cmNote ? ` · <span data-hr-cmnote>${esc(S.cmNote)}</span>` : ''}</p>
+        ${ok} 个物品符合条件${list.length > ok ? `，另有 ${list.length - ok} 个不符合` : ''}${C || RL || RP ? '' : ` · ${freight().m3 || freight().collat ? '跨中心路线已扣运费' : '未计运费'}`} · 行情 ${snapAt() ? new Date(snapAt()).toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit' }) : '—'} 汇总${S.data.progress ? ` · <span title="读完后自动更新">服务器${esc(S.data.progress)}</span>` : ''}${S.smNote ? ` · <span data-hr-smnote>${S.smNote.split('；').map((t) => `<span>${esc(t)}</span>`).join('；')}</span>` : ''}${S.cmNote ? ` · <span data-hr-cmnote>${esc(S.cmNote)}</span>` : ''}</p>
     </div>
     ${planHtml()}
     <div class="pi-card"><div class="pi-table-wrap"><table class="pi-table hr-table"><thead><tr>
@@ -1182,102 +1182,43 @@ function render(box) {
   if (focus != null) { const inp = box.querySelector('[data-hr-q]'); inp.focus(); inp.setSelectionRange(focus, focus); }
   if (tFocus != null && S.tOpen) { const inp = box.querySelector('[data-hr-tq]'); if (inp) { inp.focus(); inp.setSelectionRange(tFocus, tFocus); } }
   if (S.data.progress) poll(box);
-  if (S.top.length) verifyLive(box);
 }
 
-// ---------- 实时核对 ----------
-// 排行先用服务器的挂单快照（约 30 分钟汇总一次）选品；当前这一页每一行的交易中心挂单再用 ESI 实时订单核对，
-// 订单走市场中心的缓存（regionOrders，与物品详情、交易中心比价共用）。快照里的单已经被买走、改价时，核对后按实时价重算，路线变了的重新排序，
-// 新排进本页的物品接着核对。玩家建筑与自定义市场本来就是实时读的，不用核对。
-// 每条核对结果记下 ESI 的下次更新时间（exp，限制在 1–5 分钟之间，防止电脑时钟不准时反复请求）；到时间由 autoTick 重新核对。
-// 核对过的价格在新的汇总到来之前一直用（过期了也比汇总新）。
-const LIVE_TTL = 5 * 60e3;
-const LIVE_MIN = 60e3;
-const AUTO_TICK = 15e3;
-const SNAP_CYCLE = 30 * 60e3;   // 服务器汇总的周期（kb_service.py ARB_TTL）
-const live = new Map();   // 交易中心星域:物品 -> { at, exp, q }
-const snapAt = () => new Date(S.data?.updated || 0).getTime() || 0;
+// ---------- 跟着市场刷新 ----------
+// 市场中心 / 交易中心比价读到的新订单（ctx.onOrders）：本页有这个物品（或之前换上过）就直接用它的交易中心挂单，
+// 比当前汇总读订单的时间（orders_at）新才用，新的汇总到来后作废
+const live = new Map();   // 交易中心星域:物品 -> { at, q }
+const snapAt = () => new Date(S.data?.orders_at || S.data?.updated || 0).getTime() || 0;
 function liveQuote(region, id) {
   const h = live.get(region + ':' + id);
   return h && h.at > snapAt() ? h.q : null;
 }
-const liveStale = (k) => { const h = live.get(k); return !h || Date.now() >= h.exp; };
 function liveSet(region, id, orders) {
   const station = ctx.regions.find((r) => r.id === region)?.hub.id;
-  const now = Date.now();
-  const exp = Math.min(now + LIVE_TTL, Math.max(now + LIVE_MIN, (orders?.expires || 0) + 5e3));   // ESI 到点后稍等几秒再取
-  live.set(region + ':' + id, { at: now, exp, q: orders ? ctx.quote(orders.filter((o) => o.location_id === station)) : null });
+  live.set(region + ':' + id, { at: Date.now(), q: orders ? ctx.quote(orders.filter((o) => o.location_id === station)) : null });
 }
-// 本页每一行要核对的交易中心
-function liveTodo() {
-  const hubIds = new Set(S.data?.hubs || []);
-  const todo = [];
-  for (const x of S.top) {
-    const hs = x.r ? [x.r.a?.id, x.r.b?.id] : [x.hub];
-    for (const h of hs) {
-      if (!h || !hubIds.has(h)) continue;
-      const k = h + ':' + x.id;
-      if (liveStale(k) && !todo.some((t) => t.k === k)) todo.push({ k, region: h, id: x.id });
-    }
-  }
-  return todo;
-}
-const hhmm = (t) => new Date(t).toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit' });
-const liveDone = () => (S.liveAt ? `实时订单 ${hhmm(S.liveAt)} 核对` : '本页已按实时订单核对');
-// 每次重画都调：换了页 / 筛选，没核对完的上一轮作废，按新的一页重来（S.liveBusy = 正在跑的那一轮）
-function verifyLive(box) {
-  if (!ctx.regionOrders) return;
-  const todo = liveTodo();
-  if (!todo.length) {
-    if (S.liveBusy) { S.liveRun++; S.liveBusy = 0; }
-    if (S.liveNote) { S.liveNote = ''; const n = box.querySelector('[data-hr-live]'); if (n) n.textContent = liveDone(); }
-    return;
-  }
-  const run = ++S.liveRun;
-  S.liveBusy = run;
-  let done = 0;
-  const note = () => { const n = box.querySelector('[data-hr-live]'); if (n) n.textContent = S.liveNote; };
-  S.liveNote = `实时核对 0/${todo.length}`;
-  note();
-  const queue = [...todo];
-  Promise.all(Array.from({ length: Math.min(8, queue.length) }, async () => {
-    while (queue.length && run === S.liveRun) {
-      const t = queue.shift();
-      try {
-        let orders = await ctx.regionOrders(t.id, t.region);
-        if (orders?.expires && orders.expires + 5e3 <= Date.now()) orders = await ctx.regionOrders(t.id, t.region, true);   // 缓存里的已经过了 ESI 更新时间
-        liveSet(t.region, t.id, orders || []);
-      } catch { const h = live.get(t.k); live.set(t.k, { at: h?.at || 0, q: h?.q || null, exp: Date.now() + LIVE_MIN }); }   // 读不到：沿用上次的，1 分钟后再试
-      S.liveNote = `实时核对 ${++done}/${todo.length}`;
-      note();
-    }
-  })).then(() => {
-    if (run !== S.liveRun) return;
-    S.liveBusy = 0;
-    S.liveAt = Date.now();
-    S.liveNote = '';
-    S.liveVer++;
-    S.rows = null;
-    if (box.isConnected && !box.hidden) render(box);   // 重排后新进本页的物品会接着核对
-  });
-}
-// 市场中心 / 交易中心比价读到了某个物品的新订单：本页有这个物品（或核对过）就直接换上
 let ordT = 0;
 function onOrders(type, region, orders) {
   if (!S.data?.hubs?.includes(region)) return;
   if (!live.has(region + ':' + type) && !S.top.some((x) => x.id === type)) return;
   liveSet(region, type, orders);
-  if (S.liveBusy) return;   // 自己在核对：核对完一起重画
   S.liveVer++;
   S.rows = null;
   clearTimeout(ordT);
   ordT = setTimeout(() => { if (S.box?.isConnected && !S.box.hidden && S.data && !S.data.loading) render(S.box); }, 400);
 }
-// 倒卖排行开着、标签页在前台：到时间就刷新（见文件开头「跟着市场刷新」）
+// 下一次取汇总的时间：服务器预计的下一轮（next）之后 15 秒；没给 next 按 5 分钟；离上次取至少 1 分钟、最多 10 分钟。
+// 浏览器与 CDN 按服务器给的缓存时间（到 next 为止）缓存快照，提前取也只会拿到缓存里的同一份
+const NEXT_WAIT = 15e3, RETRY = 60e3, MAX_WAIT = 10 * 60e3;
+function nextLoad() {
+  const last = S.tried || S.at || 0;
+  const next = Date.parse(S.data?.next || '') || last + 5 * 60e3;
+  return Math.min(Math.max(next + NEXT_WAIT, last + RETRY), last + MAX_WAIT);
+}
 function autoTick() {
   const box = S.box;
-  if (!box?.isConnected || box.hidden || document.hidden || !S.data || S.data.loading || S.loading || S.liveBusy) return;
-  if (Date.now() - (S.at || 0) > 10 * 60e3 && Date.now() - snapAt() > SNAP_CYCLE) {
+  if (!box?.isConnected || box.hidden || document.hidden || !S.data || S.data.loading || S.loading) return;
+  if (Date.now() >= nextLoad()) {
     const at = S.data.updated;
     load(true).then(() => { if (S.data?.updated !== at && box.isConnected && !box.hidden) render(box); });
     return;
@@ -1285,10 +1226,9 @@ function autoTick() {
   if (F.custom.length && !S.cmBusy && S.cm.some((x) => Date.now() - (customCache.get(x.s.id)?.at || 0) > CUSTOM_TTL)) {
     S.cmBusy = true;
     loadCustom(box).finally(() => { S.cmBusy = false; });
-    return;
   }
-  if (S.top.length && liveTodo().length) verifyLive(box);
 }
+const AUTO_TICK = 15e3;
 let autoOn = false;
 function startAuto() {
   if (autoOn) return;
@@ -1330,7 +1270,7 @@ export async function showHubRank(box, side) {
   }
   S.vols = await loadVolumes();
   if (!S.data || S.data.loading) await load();
-  else if (Date.now() - (S.at || 0) > 10 * 60e3) load(true).then(() => render(box));   // 预加载的结果放久了：先显示，后台换新（服务器 30 分钟汇总一次）
+  else if (Date.now() >= nextLoad()) load(true).then(() => render(box));   // 预加载的结果放久了：先显示，后台换新（服务器约 5 分钟汇总一次）
   render(box);
   loadMine();
   // 建筑市场缓存 5 分钟，过期或勾选变了再读

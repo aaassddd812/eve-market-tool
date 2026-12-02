@@ -13,7 +13,7 @@ import { SERVER } from './server.js?v=s4';
 import * as TF from './trade-fees.js?v=v7';
 import * as IS from './ind-structs.js?v=6';
 
-let ctx;   // esc, formatISK, formatNumber, showToast, copyText, store, fetchESIPaged, getMarketPriceMap, getTypeIndex() -> Map(id -> { type }), valuation, loadVolumes,
+let ctx;   // esc, formatISK, formatNumber, showToast, copyText, store, fetchESIPaged, regionOrders, prefetchHubOrders, getMarketPriceMap, getTypeIndex() -> Map(id -> { type }), valuation, loadVolumes,
           // hasEsiToken, getCharacterSkills, getCharacterImplants, openEsiBind, loadAbyssal() -> abyssal.js 模块,
           // 化矿地点：fetchESI, esiAuthFetch, esiAuthFetchPaged, readToken, hasScope(scope), structureNameMap, saveStructureNames, loadNpcNames, officialName
 const $ = (id) => document.getElementById(id);
@@ -148,6 +148,7 @@ async function hubOrders(region, ids, onProgress) {
   const todo = ids.filter((id) => !A.orders.has(region.id + ':' + id));
   let done = ids.length - todo.length;
   onProgress(done, ids.length);
+  await ctx.prefetchHubOrders?.(region.id, todo);   // 先向本站成批要（交易中心订单服务器约 5 分钟整读一次），给不了的下面逐个查
   const queue = todo.slice();
   await Promise.all(Array.from({ length: 8 }, async () => {
     while (queue.length) {
@@ -155,7 +156,8 @@ async function hubOrders(region, ids, onProgress) {
       let entry;
       try {
         const global = GLOBAL_MARKET_TYPES.has(Number(id));
-        const orders = (await ctx.fetchESIPaged(`/markets/${global ? GLOBAL_MARKET_REGION : region.id}/orders/?order_type=all&type_id=${id}`)).filter((o) => global || o.location_id === region.hub.id);
+        const rid = global ? GLOBAL_MARKET_REGION : region.id;
+        const orders = (await (ctx.regionOrders ? ctx.regionOrders(id, rid) : ctx.fetchESIPaged(`/markets/${rid}/orders/?order_type=all&type_id=${id}`))).filter((o) => global || o.location_id === region.hub.id);
         const sells = orders.filter((o) => !o.is_buy_order).sort((a, b) => a.price - b.price);
         const buys = orders.filter((o) => o.is_buy_order).sort((a, b) => b.price - a.price);
         entry = { sell: sells[0]?.price ?? null, buy: buys[0]?.price ?? null, buys: buys.map((o) => [o.price, o.volume_remain, o.min_volume || 1]), sells: sells.map((o) => [o.price, o.volume_remain]) };

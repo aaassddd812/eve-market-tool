@@ -6222,6 +6222,7 @@ td .hc-sub { display: inline; margin-left: 6px; }
 .ind-px .ind-px-in { width: 112px; }
 .ind-px-in.is-own { color: var(--accent-primary); font-weight: 600; }
 .ind-px-reset { margin-right: 8px; font-size: 0.75rem; }
+@media (max-width: 768px) { .ind-px .ind-px-in { width: 88px; } .ind-px-reset { margin-right: 6px; } }
 .ind-gantt-axis { position: relative; height: 18px; font-size: 0.6875rem; color: var(--text-muted); }
 .ind-gantt-axis span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
 .ind-gantt-axis span:first-child { transform: none; }
