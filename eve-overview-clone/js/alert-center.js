@@ -6,10 +6,10 @@
 // 「本地红名」（local-watch.js）：共享游戏画面，本地频道出现红名就报警。
 // 「总览预警」（ov-watch.js）：看总览的类型一列，出现设定的东西（泰坦怪、官员怪等）就报警，和本地红名共用画面。
 // 「虫洞求救」（sos-watch.js）：有人在虫洞里发求救时提醒（虫洞页「求救」也有入口）。
-// 「消息推送」（alert-push.js）：企业微信、邮箱、Server酱、PushPlus、钉钉、飞书、Bark。
+// 「消息推送」（alert-push.js）：企业微信、邮箱、QQ 群（OneBot）、Server酱、PushPlus、钉钉、飞书、Bark。
 
 import * as AM from './alert-mail.js?v=v8';
-import * as AP from './alert-push.js?v=v15';
+import * as AP from './alert-push.js?v=v16';
 import { skText } from './skeleton.js?v=v18';
 
 let deps = null;   // { loadKill, loadIntel, loadLocal, loadOv, loadSos, esc, showToast, host（服务器托管用，见 alert-host.js）}

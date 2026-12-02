@@ -9,7 +9,9 @@
 //   NPC 空间站的基础化矿率与税读 ESI 空间站资料；玩家建筑的改装件：手动改过的 > 军团资产（总监）> 制造页「我的建筑」，点重新读取时不算手动的。
 // 识别格式：制表符或两个以上空格分列，第一列物品名（游戏复制的名称后可能带 *），第二列数量；
 // 也支持「名称 x 数量」「数量 x 名称」「名称 数量」和单独一行物品名。
+// 蓝图（宁静服）：认出来的蓝图行拿出来，在结果下面单独一张卡片按公开合同估价（appraisal-bp.js），和深渊装备一样不进市场估价。
 import { SERVER } from './server.js?v=s4';
+import * as BP from './appraisal-bp.js?v=1';
 import * as TF from './trade-fees.js?v=v7';
 import * as IS from './ind-structs.js?v=6';
 
@@ -35,6 +37,7 @@ const IMPLANTS = { 27175: 1, 27169: 2, 27174: 4 };   // 载诺 守财奴 提炼 
 
 export function initAppraisal(context) {
   ctx = context;
+  BP.initBp(ctx);
   const saved = ctx.store.getJSON(STORE_KEY, {});
   A.hub = ctx.valuation.region().id;   // 交易中心与全站估值共用同一个选择
   if (saved.view === 'reproc') A.view = 'reproc';
@@ -190,17 +193,25 @@ function walk(book, qty, isBuy) {
 async function appraise() {
   const text = $('apInput').value;
   const out = $('apResult');
-  if (!text.trim()) { out.innerHTML = '<div class="ap-empty">先在左边粘贴物品列表</div>'; return; }
+  if (!text.trim()) { out.innerHTML = '<div class="ap-empty">先在左边粘贴物品列表</div>'; BP.mount($('apBp'), []); return; }
+  // 蓝图：单独一张卡片按公开合同估价（宁静服）；其余内容照常
+  const region = ctx.valuation.sources.find((r) => r.id === A.hub) || ctx.valuation.sources[0];
+  let bp = { list: [], rest: text };
+  try { bp = await BP.split(text); } catch (e) { console.warn('蓝图名称载入失败', e); }
+  BP.mount($('apBp'), bp.list, {
+    hubName: region.hub.name,
+    sells: async (ids) => { await hubOrders(region, ids, () => {}); return new Map(ids.map((id) => [id, A.orders.get(region.id + ':' + id)?.sell ?? null])); }
+  });
+  const rest = bp.rest;
   // 深渊装备：游戏里拖进聊天框的物品链接带有单件 item_id（showinfo:类型//物品），单独按 MutaMarket 模型估价
-  const hasLinks = /showinfo:\d+\/\/\d+/.test(text);
-  mountAbyssal(hasLinks ? text : '');
-  const plain = hasLinks ? text.split('\n').filter((l) => !/showinfo:\d+\/\/\d+/.test(l)).join('\n') : text;
+  const hasLinks = /showinfo:\d+\/\/\d+/.test(rest);
+  mountAbyssal(hasLinks ? rest : '');
+  const plain = hasLinks ? rest.split('\n').filter((l) => !/showinfo:\d+\/\/\d+/.test(l)).join('\n') : rest;
   if (!plain.trim()) { A.result = null; out.innerHTML = ''; return; }
   out.innerHTML = '<div class="ap-empty" id="apProgress">载入物品名称…</div>';
   try { await loadNames(); } catch (e) { out.innerHTML = `<div class="ap-empty">物品名称载入失败：${ctx.esc(e.message)}</div>`; return; }
   const { items, unknown } = parse(plain);
   if (!items.size) { A.result = null; out.innerHTML = `<div class="ap-empty">没有识别出物品${unknown.length ? '：' + ctx.esc(unknown.slice(0, 3).join('、')) : ''}</div>`; return; }
-  const region = ctx.valuation.sources.find((r) => r.id === A.hub) || ctx.valuation.sources[0];
   const ids = [...items.keys()];
   // 化矿产物也要挂单价；化矿数据载入失败时只做市场估价
   const rp = await loadReprocess().catch((e) => { console.warn('化矿数据载入失败', e); return null; });
@@ -962,6 +973,7 @@ export function showAppraisal() {
         <div class="ap-col">
           <div class="ap-result" id="apResult"><div class="ap-empty">游戏里 Ctrl+C 物品，粘贴后点「估价」</div></div>
           <div id="apAby"></div>
+          <div id="apBp"></div>
         </div>
       </div>
     </section>`;

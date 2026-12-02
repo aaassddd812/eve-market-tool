@@ -66,11 +66,12 @@ async function settings(src) {
   const { P, ready, CH } = deps.channels();
   const use = (ch) => src.filter((s) => P[ch].use[s]);
   // Server酱 / PushPlus / 钉钉 / 飞书 / Bark
-  const tk = Object.fromEntries(CH.filter((ch) => ch !== 'wecom' && ch !== 'mail').map((ch) => [ch, ready(ch) ? { key: P[ch].key, secret: P[ch].secret || '', use: use(ch) } : null]));
+  const tk = Object.fromEntries(CH.filter((ch) => !['wecom', 'mail', 'onebot'].includes(ch)).map((ch) => [ch, ready(ch) ? { key: P[ch].key, secret: P[ch].secret || '', use: use(ch) } : null]));
   const k = src.includes('kill') ? await deps.killSettings() : {};
   return {
     src, lang: deps.lang(), ...tk,
     wecom: ready('wecom') ? { key: P.wecom.key, use: use('wecom') } : null,
+    onebot: ready('onebot') ? { url: P.onebot.url, token: P.onebot.token, group: P.onebot.group, use: use('onebot') } : null,
     mail: ready('mail') ? { user: P.mail.user, password: P.mail.pass, to: P.mail.to || P.mail.user, host: P.mail.host, port: Number(P.mail.port), security: P.mail.security, use: use('mail') } : null,
     kill: src.includes('kill') ? {
       on: Boolean(k.on), jumps: k.jumps, pods: k.pods, minValue: k.minValue, maxAge: k.maxAge, offlineMute: k.offlineMute,
@@ -203,7 +204,7 @@ ${cancel ? '<button class="btn btn-ghost btn-sm" data-ah-cancel>取消</button>'
 }
 
 const RISKS = [
-  '服务器会保存：这个角色的 ESI 授权（只含勾选的预警用得到的权限）、上面设置的企业微信机器人地址、邮箱账号和授权码，以及 Server酱、钉钉等渠道的 key。',
+  '服务器会保存：这个角色的 ESI 授权（只含勾选的预警用得到的权限）、上面设置的企业微信机器人地址、邮箱账号和授权码、QQ 群的 OneBot 地址和 Token，以及 Server酱、钉钉等渠道的 key。',
   '这些信息加密保存，数据库单独泄露时读不出来；但服务器本身被攻破时仍可能泄露：别人可以读到你勾选的那些角色数据（位置、订单、技能队列、工业、行星、合同），用你的邮箱发信、往你的群里发消息。',
   '授权都是只读的，不能转账、交易或改游戏设置。',
   '随时可以关掉托管开关，服务器上的数据立即删除；也可以在 CCP 的第三方应用授权页撤销授权。',

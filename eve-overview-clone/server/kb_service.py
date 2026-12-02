@@ -8050,6 +8050,9 @@ class Plaza:
 # 浏览器里的击杀预警 / 本地日志命中后，把要推送的内容交给本服务转发：
 #   企业微信：浏览器不能跨域调群机器人接口，由这里转发到 qyapi.weixin.qq.com（只接受机器人 key，不接受任意地址）
 #   Server酱、PushPlus、钉钉、飞书、Bark（PUSH_TOKEN）：同样只接受各自的 key / token，发到固定的官方地址
+#   QQ 群：QQ 没有群 webhook，用户自己运行 OneBot 11 程序（登录一个 QQ 号的机器人程序），填它的 HTTP 地址、access_token、群号，
+#     这里 POST 到 {地址}/send_group_msg。只连公网地址（同邮件，连接前固定解析出的 IP），端口只能 80 / 443 / 1024 以上，
+#     不跟随跳转，回应只看成功与否；地址和 token 不保存、不写日志。
 #   邮件：浏览器不能直连 SMTP。用户在网页上填自己的发件邮箱、授权码（只存在用户浏览器里），每次发信连同内容一起带过来，
 #     这里登录用户的邮件服务器发给用户指定的一个收件地址；账号、授权码用完即丢，不保存、不写日志。
 #     只连公网地址的常用邮件端口（不能拿来探测内网），只发一个收件人，必须加密连接。
@@ -8073,7 +8076,13 @@ PUSH_TOKEN = {
     "bark": ("Bark", re.compile(r"[0-9A-Za-z]{16,40}"), None),
 }
 PUSH_TOKEN_GAP = 3
-PUSH_TEST_PRIVATE = os.environ.get("EVE_PUSH_TEST_SMTP") == "1"   # 仅本机测试：允许连内网 / 不加密的邮件服务器
+PUSH_ONEBOT_GAP = 3             # 同一个 QQ 群两条至少隔几秒（浏览器按 10 秒合并）
+PUSH_ONEBOT_IP_DAY = 1000       # 同一个 IP 每天最多发几条 QQ 群消息
+PUSH_ONEBOT_MAX = 3000          # 一条 QQ 群消息最多几个字
+PUSH_ONEBOT_GROUP_RE = re.compile(r"[1-9]\d{4,11}")
+PUSH_ONEBOT_TOKEN_RE = re.compile(r"[\x21-\x7e]{1,200}")
+PUSH_ONEBOT_PATH_RE = re.compile(r"(/[A-Za-z0-9._~-]{1,64}){0,4}")
+PUSH_TEST_PRIVATE = os.environ.get("EVE_PUSH_TEST_SMTP") == "1"   # 仅本机测试：允许连内网 / 不加密的邮件服务器、内网的 OneBot
 
 
 class _PinnedSMTP:
@@ -8090,6 +8099,47 @@ class _PinnedSMTPSSL(_PinnedSMTP, smtplib.SMTP_SSL):
 
 class _PinnedSMTPPlain(_PinnedSMTP, smtplib.SMTP):
     pass
+
+
+class _PinnedHTTP(http.client.HTTPConnection):
+    # 同上：连到检查过的 IP，Host 头仍是用户填的域名
+    pin = None
+
+    def connect(self):
+        self.sock = socket.create_connection((self.pin, self.port), self.timeout)
+
+
+class _PinnedHTTPS(http.client.HTTPSConnection):
+    pin = None
+
+    def connect(self):
+        sock = socket.create_connection((self.pin, self.port), self.timeout)
+        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+
+
+def _onebot_target(body):
+    """QQ 群（OneBot 11 HTTP）：检查地址、access_token、群号。地址只能是 http(s)://域名或 IPv4[:端口][/路径]"""
+    url = str(body.get("url") or "").strip()
+    token = str(body.get("token") or "").strip()
+    group = str(body.get("group") or "").strip()
+    try:
+        u = urllib.parse.urlsplit(url)
+        host = (u.hostname or "").lower().rstrip(".")
+        port = u.port or (443 if u.scheme == "https" else 80)
+        path = u.path.rstrip("/")
+    except ValueError:
+        u = None
+    if not u or len(url) > 300 or u.scheme not in ("http", "https") or u.username or u.password or u.query or u.fragment \
+            or not PUSH_HOST_RE.fullmatch(host) or not PUSH_ONEBOT_PATH_RE.fullmatch(path):
+        raise ValueError("OneBot 地址不对：应为 http://服务器IP或域名:端口")
+    if not (port in (80, 443) or 1024 <= port <= 65535):
+        raise ValueError("OneBot 端口不对：只能用 80、443 或 1024 以上的端口")
+    if not PUSH_ONEBOT_TOKEN_RE.fullmatch(token):
+        raise ValueError("请填写 access_token（OneBot 程序里设的 Token）")
+    if not PUSH_ONEBOT_GROUP_RE.fullmatch(group):
+        raise ValueError("群号不对：只能是 5 到 12 位数字")
+    return {"url": f"{u.scheme}://{host}" + (f":{u.port}" if u.port else "") + path, "https": u.scheme == "https",
+            "host": host, "port": port, "path": path, "token": token, "group": int(group)}
 
 
 class AlertPush:
@@ -8240,17 +8290,68 @@ class AlertPush:
             raise ValueError(f"{name}返回错误 {code}：{msg}")
         return {"ok": True}
 
+    # ---------- QQ 群（用户自己的 OneBot 11 程序）----------
+    def onebot(self, body, ip=None):
+        t = _onebot_target(body)
+        title, lines, more = self.content(body)
+        en = body.get("lang") == "en"
+        rows = [f"• {x}" + (f"\n  {u}" if u else "") for x, u in lines]
+
+        def build(n):
+            return "\n".join([f"【{title}】"] + rows + ([f"… and {n} more" if en else f"……另有 {n} 条"] if n else []) + ["— EVE Market"])
+        text = build(more)
+        while len(rows) > 1 and len(text) > PUSH_ONEBOT_MAX:   # 太长：从后面去掉几条
+            rows.pop(-1)
+            more += 1
+            text = build(more)
+        text = text[:PUSH_ONEBOT_MAX]
+        self.gap(f"onebot:{t['host']}:{t['port']}:{t['group']}", PUSH_ONEBOT_GAP)
+        self.count("ip:" + (ip or ""), "onebot", PUSH_ONEBOT_IP_DAY, "今天发的 QQ 群消息太多了，明天再试")
+        pin = self.resolve(t["host"], t["port"], "域名")
+        data = json.dumps({"group_id": t["group"], "message": [{"type": "text", "data": {"text": text}}]}, ensure_ascii=False).encode()
+        conn = _PinnedHTTPS(t["host"], t["port"], timeout=15, context=ssl.create_default_context()) if t["https"] else _PinnedHTTP(t["host"], t["port"], timeout=15)
+        conn.pin = pin
+        try:
+            conn.request("POST", t["path"] + "/send_group_msg", body=data, headers={
+                "Content-Type": "application/json; charset=utf-8", "Authorization": "Bearer " + t["token"], "User-Agent": "eve-market-alerts/1.0"})
+            r = conn.getresponse()
+            status, raw = r.status, r.read(65536)
+        except ssl.SSLError as e:
+            raise ValueError("HTTPS 连接失败：IP 地址或自签证书请改用 http://") from e
+        except (OSError, http.client.HTTPException) as e:
+            raise EsiUnavailable(f"连不上 {t['host']}:{t['port']}：确认 OneBot 程序在运行，端口已在防火墙 / 安全组放行") from e
+        finally:
+            conn.close()
+        if status in (401, 403):
+            raise ValueError(f"access_token 不对（OneBot 返回 {status}）")
+        if status == 404:
+            raise ValueError("这个地址没有 send_group_msg 接口：要填 OneBot 程序里「HTTP 服务」的地址和端口")
+        try:
+            res = json.loads(raw)
+        except ValueError:
+            res = None
+        if status != 200 or not isinstance(res, dict) or "retcode" not in res:
+            raise ValueError(f"OneBot 返回 HTTP {status}" if status != 200 else "这个地址返回的不是 OneBot 的回应，检查地址和端口")
+        if res.get("retcode") != 0 or res.get("status") not in ("ok", "async"):
+            msg = str(res.get("wording") or res.get("message") or res.get("msg") or "")[:160]
+            if en and re.search(r"[\u3000-\u9fff]", msg):   # 程序自己的中文报错在英文界面会被逐词误译：换成通用提示
+                msg = ""
+            raise ValueError(f"OneBot 返回错误 {res.get('retcode')}：{msg or '看看机器人 QQ 号是不是在这个群里、有没有被禁言'}")
+        return {"ok": True}
+
     # ---------- 邮件（用户自己的发件邮箱）----------
     @staticmethod
-    def resolve(host, port):
+    def resolve(host, port, what="邮件服务器"):
         # 只连公网地址：返回第一个可用的公网 IP
         try:
             infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
         except OSError as e:
-            raise ValueError(f"找不到邮件服务器 {host}") from e
+            raise ValueError(f"找不到{what} {host}") from e
         ips = [i[4][0] for i in infos]
         if not PUSH_TEST_PRIVATE and any(not ipaddress.ip_address(ip.split("%")[0]).is_global for ip in ips):
-            raise ValueError("邮件服务器地址不对")
+            if what == "邮件服务器":
+                raise ValueError("邮件服务器地址不对")
+            raise ValueError("这是本机或内网地址，本站服务器连不到：要填能从公网访问的地址")
         return ips[0]
 
     def mail(self, body, ip=None):
@@ -8337,7 +8438,7 @@ class AlertPush:
 #     触发过的记下来不再推（网页上重新启用会换一个 key）。
 #   角色提醒（同 js/char-alerts.js）：技能队列（练完、剩不到 24 小时、空了）、工业任务完成、行星开采器停了、订单全部成交 / 过期、
 #     合同（我发的被接 / 完成 / 失败 / 被拒，拍卖有新出价，收到指定给我的合同）。都是和上次读到的比，刚开启时只记下现状、不推。
-# 保存的东西：刷新令牌、企业微信机器人 key、邮箱账号和授权码、预警设置。整份加密后存进 hosted 表（密钥在数据库旁的 .hostkey 文件，
+# 保存的东西：刷新令牌、企业微信机器人 key、邮箱账号和授权码、QQ 群的 OneBot 地址和 token、预警设置。整份加密后存进 hosted 表（密钥在数据库旁的 .hostkey 文件，
 #   或环境变量 EVE_HOSTED_KEY），数据库单独泄露时读不出来；服务器本身被攻破时仍可能泄露，所以要用户确认风险。
 #   刷新令牌每次使用都会更换，新的立刻写回。授权失效（用户在 CCP 撤销 / 改密码）时停掉要令牌的部分，网页上提示重新授权。
 # 管理：开启时返回一个凭证（只存在用户浏览器里，服务器存它的哈希），凭证 + 角色 ID 才能查看状态、改设置、停止托管；
@@ -8356,7 +8457,7 @@ HOSTED_SOS_GAP = 60
 HOSTED_ORDER_GAP = 300          # 订单比价间隔（市场订单 ESI 缓存 5 分钟）
 HOSTED_ORDER_MAX = 120          # 一个角色最多比价多少张订单
 HOSTED_SENT_KEEP = 20           # 状态里保留最近几条推送
-HOSTED_PUSH_GAP = {"wecom": 5, "mail": 60, "sct": 60, "pushplus": 30, "dingtalk": 5, "feishu": 5, "bark": 5}
+HOSTED_PUSH_GAP = {"wecom": 5, "mail": 60, "onebot": 10, "sct": 60, "pushplus": 30, "dingtalk": 5, "feishu": 5, "bark": 5}
 HOSTED_SRCS = ("kill", "sos", "order", "battle", "price", "skill", "job", "pi", "sold", "contract")
 HOSTED_LABELS = {"kill": ("击杀预警", "Kill alert"), "sos": ("虫洞求救", "Wormhole SOS"), "order": ("订单被压价", "Order undercut"), "battle": ("会战", "Battle"),
                  "price": ("到价提醒", "Price alert"), "skill": ("技能队列", "Skill queue"), "job": ("工业任务", "Industry job"), "pi": ("行星开采", "PI extractor"),
@@ -8514,6 +8615,13 @@ class Hosted:
             if not PUSH_MAIL_RE.fullmatch(to):
                 raise ValueError("收件邮箱不对")
             ch["mail"] = {"smtp": smtp, "to": to, "use": [x for x in src if x in (m.get("use") or [])]}
+        o = s.get("onebot") if isinstance(s.get("onebot"), dict) else None
+        if o and o.get("url"):
+            try:
+                t = _onebot_target(o)
+            except ValueError:
+                raise ValueError("QQ 群设置不对") from None
+            ch["onebot"] = {"url": t["url"], "token": t["token"], "group": str(t["group"]), "use": [x for x in src if x in (o.get("use") or [])]}
         for k, (name, key_re, secret_re) in PUSH_TOKEN.items():
             t = s.get(k) if isinstance(s.get(k), dict) else None
             if not (t and t.get("key")):
@@ -8828,6 +8936,8 @@ class Hosted:
                     self.push.wecom({**body, "key": c["key"]})
                 elif ch in PUSH_TOKEN:
                     self.push.token(ch, {**body, "key": c["key"], "secret": c["secret"]})
+                elif ch == "onebot":
+                    self.push.onebot({**body, "url": c["url"], "token": c["token"], "group": c["group"]}, "hosted:" + str(sub["char"]))
                 else:
                     self.push.mail({**body, "smtp": c["smtp"], "to": c["to"]}, "hosted:" + str(sub["char"]))
                 sub["state"].setdefault("errors", {}).pop("push_" + ch, None)
@@ -10943,7 +11053,7 @@ def make_handler(api, static_dir, industry, abyssal, cn_apis=None, bazaar=None, 
         def push(self, path):
             # 预警推送（同源调用，不带 CORS 头）；机器人 key、邮箱账号、授权码不写日志
             op = path[len("/api/kb/push/"):]
-            ops = {"wecom": api.push.wecom, "mail": api.push.mail, **{k: functools.partial(api.push.token, k) for k in PUSH_TOKEN}}
+            ops = {"wecom": api.push.wecom, "mail": api.push.mail, "onebot": api.push.onebot, **{k: functools.partial(api.push.token, k) for k in PUSH_TOKEN}}
             if op not in ops:
                 return self.send_json(404, {"error": "not found"})
             ip = self.client_ip()

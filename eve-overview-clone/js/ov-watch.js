@@ -11,9 +11,9 @@
 //   没框过的窗口先用最近一次框的（多开的几个客户端界面一般一样），不对再给这个窗口重新框。
 // 提醒方式：提示音、网页卡片、系统通知、消息推送（alert-push.js 的 ov）。设置存在 eve-ovwatch-v1（不分服务器）。
 // 国服（晨曦、曙光）的桌面版不能用总览预警（LOCKED，和本地红名一样）：不截游戏画面、不列 EVE 窗口，「开始」按钮变灰不能点；设置照旧保存。宁静服和网页版不变。
-import * as AP from './alert-push.js?v=v15';
+import * as AP from './alert-push.js?v=v16';
 import * as SND from './alert-sound.js?v=v1';
-import * as LW from './local-watch.js?v=v35';
+import * as LW from './local-watch.js?v=v36';
 import { IS_TQ } from './server.js?v=s4';
 
 let ctx;   // esc, showToast

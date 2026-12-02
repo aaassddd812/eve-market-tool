@@ -16,7 +16,7 @@
 //   改单以价格变化为准（游戏里改单必须改价）。
 
 import * as TF from './trade-fees.js?v=v7';
-import * as AP from './alert-push.js?v=v15';
+import * as AP from './alert-push.js?v=v16';
 import * as SND from './alert-sound.js?v=v1';
 import { L } from './alert-mail.js?v=v8';
 
@@ -300,7 +300,7 @@ function settingsHtml() {
 // 消息推送：已设置的渠道显示开关，都没设置就给一个去设置的按钮
 function pushHtml() {
   const chs = AP.readyList();
-  if (!chs.length) return '<button type="button" class="btn btn-ghost btn-sm" data-ow-push-set title="在「预警 → 消息推送」里设置企业微信、邮箱、Server酱、钉钉等">消息推送</button>';
+  if (!chs.length) return '<button type="button" class="btn btn-ghost btn-sm" data-ow-push-set title="在「预警 → 消息推送」里设置企业微信、QQ 群、邮箱、钉钉等">消息推送</button>';
   return chs.map(([ch, label]) => `<label class="pi-check" title="被压价时推送到${label}（在「预警 → 消息推送」里设置）"><input type="checkbox" data-ow-push="${ch}"${AP.uses(ch, 'order') ? ' checked' : ''}${SET.bg ? '' : ' disabled'}><span>${label}</span></label>`).join('');
 }
 

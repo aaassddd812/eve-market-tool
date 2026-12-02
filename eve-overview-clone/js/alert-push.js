@@ -1,21 +1,24 @@
-// ===== 消息推送：企业微信 / 邮箱 / Server酱 / PushPlus / 钉钉 / 飞书 / Bark（击杀预警、本地日志、本地红名、虫洞求救、订单被压价、会战、到价提醒、角色提醒共用）=====
+// ===== 消息推送：企业微信 / 邮箱 / QQ 群 / Server酱 / PushPlus / 钉钉 / 飞书 / Bark（击杀预警、本地日志、本地红名、虫洞求救、订单被压价、会战、到价提醒、角色提醒共用）=====
 // 「预警」弹窗的「消息推送」标签页（alert-center.js）：
 //   企业微信：群里添加「群机器人」，把它的 Webhook 地址填进来；
 //   邮箱：用户自己的发件邮箱 + 授权码（SMTP 服务器按邮箱域名自动填，也可手改），发给自己指定的收件邮箱；保存时先发一封测试，成功才保存。
+//   QQ 群：QQ 没有群 webhook，用户自己运行 OneBot 11 程序（登录一个 QQ 号），填它的 HTTP 地址、access_token、群号；
+//     服务器转发到 {地址}/send_group_msg，所以地址要能从公网访问（本机 / 局域网地址在这里就拦下）。保存时先发一条测试。
 //   Server酱、PushPlus、钉钉、飞书、Bark（TK）：只填 key（钉钉、飞书可加签名密钥），保存时先发一条测试，成功才保存；没设置的收在「添加渠道」里。
 //   每个渠道分别勾选推送哪种预警。都经击杀记录服务转发（/api/kb/push/*，浏览器不能直接跨域调企业微信，也不能直连 SMTP），
 //   邮箱账号和授权码只存在本机浏览器，每次发信随请求带给服务器，服务器不保存。
 // 发送：push(src, { sig, text, url })。多个标签页同一条只发一次（sig 记在 localStorage 5 分钟）；
 //   同一渠道把一段时间里的提醒合并成一条（企业微信至少隔 5 秒，邮件至少隔 60 秒，上次发送时间多个标签页共用）。
 //   内容语言跟随界面语言（调用方用 alert-mail.js 的 L() 生成文字）。
-// 设置存在 eve-alert-push-v1（各服务器共用）：{ wecom: { key, use: { 提醒种类: 是否推送 } }, mail: { user, pass, to, host, port, security, ok, use }, sct / pushplus / …: { key, secret, use } }；
+// 设置存在 eve-alert-push-v1（各服务器共用）：{ wecom: { key, use: { 提醒种类: 是否推送 } }, mail: { user, pass, to, host, port, security, ok, use },
+//   onebot: { url, token, group, use }, sct / pushplus / …: { key, secret, use } }；
 //   种类见 SRC；技能队列、工业任务、行星开采、订单成交、合同只能推送（char-alerts.js 在有渠道要推时才去读角色数据）。
 //   ok：测试邮件发成功过（这之后才推送）。
 // 下面还有「服务器托管」分区（alert-host.js）：托管了的预警由服务器推送，这里的 push 跳过，免得重复。
 
 import { SERVER } from './server.js?v=s4';
 import { L } from './alert-mail.js?v=v8';
-import * as AH from './alert-host.js?v=v8';
+import * as AH from './alert-host.js?v=v9';
 
 let ctx;   // esc, showToast
 const KEY = 'eve-alert-push-v1';
@@ -30,17 +33,18 @@ const TK = {
   feishu: { name: '飞书', sub: '群机器人', ph: 'https://open.feishu.cn/open-apis/bot/v2/hook/…', re: /\/hook\/([0-9a-f-]{36})/i, secret: ['签名校验密钥（没开就留空）', /^[0-9A-Za-z]{10,64}$/], gap: 5e3 },
   bark: { name: 'Bark', sub: 'iPhone 通知', ph: 'https://api.day.app/你的key/ 或 key', re: /^(?:https:\/\/api\.day\.app\/)?([0-9A-Za-z]{16,40})(?:\/.*)?$/, gap: 5e3 }
 };
-const CH = ['wecom', 'mail', ...Object.keys(TK)];
-const LABEL = { wecom: '企业微信', mail: '邮箱', ...Object.fromEntries(Object.entries(TK).map(([k, t]) => [k, t.name])) };
-const GAP = { wecom: 5e3, mail: 60e3, ...Object.fromEntries(Object.entries(TK).map(([k, t]) => [k, t.gap])) };
+const CH = ['wecom', 'mail', 'onebot', ...Object.keys(TK)];
+const LABEL = { wecom: '企业微信', mail: '邮箱', onebot: 'QQ 群', ...Object.fromEntries(Object.entries(TK).map(([k, t]) => [k, t.name])) };
+const GAP = { wecom: 5e3, mail: 60e3, onebot: 10e3, ...Object.fromEntries(Object.entries(TK).map(([k, t]) => [k, t.gap])) };
 // [种类, 名称, 说明]；会战默认不推（全服的会战，开了会比较多）
 const SRC = [['kill', '击杀预警'], ['intel', '本地日志'], ['local', '本地红名'], ['ov', '总览预警', '总览里出现设定的东西（泰坦怪、官员怪等）'], ['sos', '虫洞求救'], ['order', '订单被压价'], ['battle', '会战', '击杀页「疑似会战」，按那里设的提醒规模'],
   ['price', '到价提醒', '自选看板里设的到价提醒'], ['skill', '技能队列', '当前角色的技能练完、队列剩不到 24 小时、队列空了'], ['job', '工业任务', '当前角色的制造、研究、发明、反应任务完成'],
   ['pi', '行星开采', '当前角色的行星开采器停了'], ['sold', '订单成交', '当前角色的市场订单全部成交或过期'], ['contract', '合同', '当前角色发布的合同被接、完成、失败，拍卖有新出价，收到指定给你的合同']];
 const useDefault = () => Object.fromEntries(SRC.map(([s]) => [s, s !== 'battle']));
 const P = { wecom: { key: '', use: useDefault() }, mail: { user: '', pass: '', to: '', host: '', port: 465, security: 'ssl', ok: false, use: useDefault() },
+  onebot: { url: '', token: '', group: '', use: useDefault() },
   ...Object.fromEntries(Object.keys(TK).map((k) => [k, { key: '', secret: '', use: useDefault() }])) };
-// edit：正在修改邮箱设置；custom：展开了服务器设置；help：展开的教程；adding：正在填写的 TK 渠道
+// edit：正在修改邮箱设置；custom：展开了服务器设置；help：展开的教程；adding：正在填写的 TK 渠道或 QQ 群（onebot）
 const S = { edit: false, custom: false, help: '', busy: '', adding: '', error: Object.fromEntries(CH.map((k) => [k, ''])) };
 // 标题旁「?」展开的教程：[步骤…]、[提示…]；步骤可以是 [文字, [分项…]]
 const HELP = {
@@ -66,6 +70,18 @@ const HELP = {
     '1 分钟内的多条提醒合并成一封发送',
     '账号和授权码只存在这台电脑的浏览器里，发信时经本站服务器转发，服务器不保存；换浏览器或清除网站数据后要重新填写',
     'Outlook / Hotmail 邮箱微软正在停用授权码登录，可能用不了，建议用 QQ 或 163 邮箱'
+  ]],
+  onebot: [[
+    '准备一个 QQ 小号，在一台长期开机、能从公网访问的电脑或云服务器上运行支持 OneBot 11 的 QQ 机器人程序，用小号登录',
+    '把小号拉进要接收提醒的 QQ 群',
+    '在程序的 OneBot 11 设置里开启「HTTP 服务」（有的叫 HTTP 服务器），主机填 0.0.0.0，记下端口，并设置一个 Token（access_token）',
+    '云服务器在安全组 / 防火墙里放行这个端口；家里的电脑要在路由器上做端口转发，或者用内网穿透',
+    '「HTTP 地址」填 http://公网 IP 或域名:端口，再填 Token 和群号，点「保存并发送测试」，群里收到消息就成功了'
+  ], [
+    '10 秒内的多条提醒合并成一条发送',
+    '这类程序不是 QQ 官方的，登录的号有被风控、封号的风险，请用小号',
+    '地址加 Token 能用这个 QQ 号发任何消息，Token 一定要设得复杂些，不要发给别人',
+    '地址和 Token 只存在这台电脑的浏览器里，发消息时经本站服务器转发，服务器不保存（开启服务器托管时会加密保存）'
   ]],
   sct: [[
     '打开 sct.ftqq.com，用微信扫码登录',
@@ -140,7 +156,7 @@ function changed() {
   render();
 }
 
-const ready = (ch) => (ch === 'mail' ? P.mail.ok : Boolean(P[ch].key));
+const ready = (ch) => (ch === 'mail' ? P.mail.ok : ch === 'onebot' ? Boolean(P.onebot.url && P.onebot.group) : Boolean(P[ch].key));
 // 有渠道在推送（标签上的状态点）
 export const isOn = () => CH.some((ch) => ready(ch) && SRC.some(([s]) => P[ch].use[s]));
 // 别的页面（改单小助手）自己画开关时用：渠道是否已设置、某种提醒推不推送
@@ -217,6 +233,7 @@ async function send(ch, title, lines, test = false) {
   markSent(ch, Date.now());
   try {
     if (ch === 'mail') await post('mail', mailBody(P.mail, title, lines, test));
+    else if (ch === 'onebot') await post('onebot', { url: P.onebot.url, token: P.onebot.token, group: P.onebot.group, title, lines, lang: L('zh', 'en') });
     else await post(ch, { key: P[ch].key, secret: P[ch].secret || '', title, lines, lang: L('zh', 'en') });
     if (S.error[ch]) { S.error[ch] = ''; render(); }
   } catch (error) {
@@ -231,11 +248,11 @@ const testLines = () => [{ text: L('这是一条测试消息：EVE Market 预警
 
 // ---------- 击杀预警 / 本地日志标签页「提醒方式」里的两行开关 ----------
 // 已设置的渠道显示开关（即这种预警推不推送）；一个都没设置时显示一行「去设置」（跳到「消息推送」标签页）
-const subOf = (ch) => (ch === 'wecom' ? '群机器人' : ch === 'mail' ? P.mail.to || P.mail.user : TK[ch].sub);
+const subOf = (ch) => (ch === 'wecom' ? '群机器人' : ch === 'mail' ? P.mail.to || P.mail.user : ch === 'onebot' ? '群号 ' + P.onebot.group : TK[ch].sub);
 export function switchHtml(src) {
   const esc = ctx.esc;
   const on = CH.filter(ready);
-  if (!on.length) return '<div class="ka-opt"><span><b>消息推送</b><small>企业微信、邮箱、Server酱、钉钉等，未设置</small></span><button type="button" class="ka-chip toggle ka-chip-link" data-ac-goto="push">去设置</button></div>';
+  if (!on.length) return '<div class="ka-opt"><span><b>消息推送</b><small>企业微信、QQ 群、邮箱、钉钉等，未设置</small></span><button type="button" class="ka-chip toggle ka-chip-link" data-ac-goto="push">去设置</button></div>';
   return on.map((ch) => `<label class="ka-opt"><span><b>${LABEL[ch]}</b><small>${esc(subOf(ch))}</small></span><input type="checkbox" class="ka-switch" data-ap-src="${ch}:${src}"${P[ch].use[src] ? ' checked' : ''}></label>`).join('');
 }
 // 开关的事件（每个面板容器绑一次）
@@ -287,6 +304,7 @@ function draw() {
       ${w.key ? `<div class="ka-actions"><button class="btn btn-ghost btn-sm" data-ap-test="wecom"${busy('test-wecom')}>发送测试</button></div>` : ''}</section>
     <section class="ka-sec">${head('mail', '邮箱')}<div class="ka-list">${mail}</div>${errLine('mail')}
       ${editing ? '' : `<div class="ka-actions"><button class="btn btn-ghost btn-sm" data-ap-test="mail"${busy('test-mail')}>发送测试</button></div>`}</section>
+    ${obSection(busy)}
     ${Object.keys(TK).map((ch) => tkSection(ch, busy)).join('')}
     ${addRow()}
     ${AH.html()}`;
@@ -305,11 +323,29 @@ function tkSection(ch, busy) {
   return `<section class="ka-sec">${head(ch, t.name)}<div class="ka-list">${body}</div>${errLine(ch)}
     ${c.key ? `<div class="ka-actions"><button class="btn btn-ghost btn-sm" data-ap-test="${ch}"${busy('test-' + ch)}>发送测试</button></div>` : ''}</section>`;
 }
-// 还没设置的渠道收成一行按钮
+// QQ 群（OneBot）：设置了或正在填写 / 修改时显示一个分区
+function obSection(busy) {
+  const esc = ctx.esc, o = P.onebot;
+  const editing = S.adding === 'onebot';
+  if (!o.url && !editing) return '';
+  const body = editing
+    ? `<div class="ka-opt ka-stack ap-form">
+        ${field('ob-url', 'HTTP 地址', `type="text" value="${esc(o.url)}" placeholder="http://服务器 IP:端口" autocomplete="off"`)}
+        ${field('ob-token', 'Token', `type="text" class="ap-secret" value="${esc(o.token)}" placeholder="程序里设的 access_token" autocomplete="off"`)}
+        ${field('ob-group', '群号', `type="text" inputmode="numeric" value="${esc(o.group)}" placeholder="接收提醒的 QQ 群号" autocomplete="off"`)}
+        <div class="ka-actions"><button class="btn btn-primary btn-sm" data-ap-ob${busy('save-onebot')}>${S.busy === 'save-onebot' ? '发送测试中…' : '保存并发送测试'}</button><button class="btn btn-ghost btn-sm" data-ap-add="">取消</button></div></div>`
+    : `<div class="ka-opt"><span><b>群号 ${esc(o.group)}</b><small translate="no">${esc(o.url)}</small></span>
+         <span class="ka-chips"><button class="btn btn-ghost btn-sm" data-ap-ob-edit>修改</button><button class="btn btn-ghost btn-sm" data-ap-del="onebot">移除</button></span></div>
+       <div class="ka-opt"><span class="ap-use-label"><b>推送</b></span>${chips('onebot')}</div>`;
+  return `<section class="ka-sec">${head('onebot', 'QQ 群')}<div class="ka-list">${body}</div>${errLine('onebot')}
+    ${o.url && !editing ? `<div class="ka-actions"><button class="btn btn-ghost btn-sm" data-ap-test="onebot"${busy('test-onebot')}>发送测试</button></div>` : ''}</section>`;
+}
+// 还没设置的渠道收成一行按钮（QQ 群排最前）
 function addRow() {
-  const left = Object.keys(TK).filter((ch) => !P[ch].key && S.adding !== ch);
+  const left = [...(P.onebot.url || S.adding === 'onebot' ? [] : ['onebot']), ...Object.keys(TK).filter((ch) => !P[ch].key && S.adding !== ch)];
   if (!left.length) return '';
-  return `<section class="ka-sec"><h4 class="ka-h">添加更多渠道</h4><div class="ka-list"><div class="ka-opt"><div class="ka-chips">${left.map((ch) => `<button type="button" class="ka-chip toggle" data-ap-add="${ch}" title="${TK[ch].sub}">+ <span>${TK[ch].name}</span></button>`).join('')}</div></div></div></section>`;
+  const sub = (ch) => (ch === 'onebot' ? '自己运行的 QQ 机器人（OneBot 11）' : TK[ch].sub);
+  return `<section class="ka-sec"><h4 class="ka-h">添加更多渠道</h4><div class="ka-list"><div class="ka-opt"><div class="ka-chips">${left.map((ch) => `<button type="button" class="ka-chip toggle" data-ap-add="${ch}" title="${sub(ch)}">+ <span>${LABEL[ch]}</span></button>`).join('')}</div></div></div></section>`;
 }
 // 分区标题 + 「?」教程按钮；展开时标题下面显示步骤和提示
 function head(ch, label) {
@@ -318,12 +354,12 @@ function head(ch, label) {
   return `<h4 class="ka-h">${label}<button type="button" class="ap-help-btn${open ? ' on' : ''}" data-ap-help="${ch}" aria-expanded="${open}" aria-label="使用教程" title="使用教程">?</button></h4>
     ${open ? `<div class="ap-help"><ol>${steps.map((x) => (Array.isArray(x) ? `<li>${x[0]}<ul>${x[1].map((y) => `<li>${y}</li>`).join('')}</ul></li>` : `<li>${x}</li>`)).join('')}</ol><ul>${tips.map((x) => `<li>${x}</li>`).join('')}</ul></div>` : ''}`;
 }
+// 带标题的输入框（邮箱、QQ 群）。授权码 / Token 用普通输入框 + 圆点遮挡（不用 password：浏览器会弹「保存密码」，把它存进本站的密码库）
+const field = (k, label, attrs) => `<label class="ap-field"><span>${label}</span><input class="cr-input${/ap-secret/.test(attrs) ? ' ap-secret' : ''}" data-ap-in="${k}" ${attrs.replace(' class="ap-secret"', '')} spellcheck="false"></label>`;
 // 邮箱设置表单：发件邮箱、授权码、收件邮箱；服务器按发件邮箱自动填，点「修改」展开
 function mailForm(m, busy) {
   const esc = ctx.esc;
   const [host, port, sec] = S.custom ? [m.host, m.port, m.security] : presetOf(m.user);
-  // 授权码用普通输入框 + 圆点遮挡（不用 password：浏览器会弹「保存密码」，把邮箱授权码存进本站的密码库）
-  const field = (k, label, attrs) => `<label class="ap-field"><span>${label}</span><input class="cr-input${/ap-secret/.test(attrs) ? ' ap-secret' : ''}" data-ap-in="${k}" ${attrs.replace(' class="ap-secret"', '')} spellcheck="false"></label>`;
   return `<div class="ka-opt ka-stack ap-form">
       ${field('user', '发件邮箱', `type="email" value="${esc(m.user)}" placeholder="例如 12345@qq.com" autocomplete="email"`)}
       ${field('pass', '授权码', `type="text" class="ap-secret" value="${esc(m.pass)}" placeholder="邮箱设置里生成的授权码" autocomplete="off"`)}
@@ -369,6 +405,29 @@ function saveToken(ch) {
     ctx.showToast(`已保存，测试消息已发到${t.name}，请查看`, 'success', 5000);
   });
 }
+// QQ 群：地址补全 http://、去掉末尾的 /send_group_msg；本机 / 局域网地址服务器连不到，这里就拦下
+const LAN_RE = /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|0\.|\[)/i;
+function saveOnebot() {
+  let url = val('ob-url').replace(/\/+$/, '').replace(/\/send_group_msg$/i, '');
+  if (url && !/^[a-z]+:\/\//i.test(url)) url = 'http://' + url;
+  const token = val('ob-token'), group = val('ob-group').replace(/\s+/g, '');
+  let u = null;
+  try { u = new URL(url); } catch { /* 下面报错 */ }
+  if (!u || !/^https?:$/.test(u.protocol) || u.search || u.hash || u.username || u.password) { ctx.showToast('HTTP 地址不对，例如 http://1.2.3.4:3000', 'error', 4000); return; }
+  if (u.hostname.startsWith('[')) { ctx.showToast('暂不支持 IPv6 地址，请填 IPv4 地址或域名', 'error', 4000); return; }
+  if (LAN_RE.test(u.hostname) || !u.hostname.includes('.')) { ctx.showToast('这是本机或局域网地址，本站服务器连不到：要填能从公网访问的地址（云服务器 IP、路由器端口转发或内网穿透）', 'error', 6000); return; }
+  if (!token) { ctx.showToast('请填写 Token（程序里设的 access_token）', 'error', 4000); return; }
+  if (!/^[1-9]\d{4,11}$/.test(group)) { ctx.showToast('群号只能是 5 到 12 位数字', 'error', 4000); return; }
+  const o = { url: u.origin + u.pathname.replace(/\/+$/, ''), token, group };
+  run('save-onebot', async () => {
+    await post('onebot', { ...o, title: testTitle(), lines: testLines(), lang: L('zh', 'en') });
+    Object.assign(P.onebot, o);
+    S.adding = '';
+    S.error.onebot = '';
+    changed();
+    ctx.showToast('已保存，测试消息已发到 QQ 群，请查看', 'success', 5000);
+  });
+}
 function saveMail() {
   const user = val('user'), pass = panel.querySelector('[data-ap-in="pass"]')?.value || '', to = val('to');
   const [host, port, security] = S.custom ? [val('host').toLowerCase(), Number(val('port')), val('sec')] : presetOf(user);
@@ -391,7 +450,7 @@ function saveMail() {
 function test(ch) {
   run('test-' + ch, async () => {
     await send(ch, testTitle(), testLines(), true);
-    ctx.showToast(ch === 'mail' ? '测试邮件已发送，请查收（没收到看看垃圾邮件）' : ch === 'wecom' ? '测试消息已发送，请在企业微信群里查看' : `测试消息已发到${TK[ch].name}，请查看`, 'success', 5000);
+    ctx.showToast(ch === 'mail' ? '测试邮件已发送，请查收（没收到看看垃圾邮件）' : ch === 'wecom' ? '测试消息已发送，请在企业微信群里查看' : ch === 'onebot' ? '测试消息已发到 QQ 群，请查看' : `测试消息已发到${TK[ch].name}，请查看`, 'success', 5000);
   });
 }
 
@@ -402,16 +461,18 @@ export function mountPanel(el, opts) {
   shell = opts;
   panel.addEventListener('click', (e) => {
     if (AH.onClick(e.target)) return;
-    const t = e.target.closest('[data-ap-help], [data-ap-wecom], [data-ap-tk], [data-ap-add], [data-ap-save], [data-ap-edit], [data-ap-cancel], [data-ap-custom], [data-ap-test], [data-ap-del], [data-ap-use]');
+    const t = e.target.closest('[data-ap-help], [data-ap-wecom], [data-ap-tk], [data-ap-ob], [data-ap-ob-edit], [data-ap-add], [data-ap-save], [data-ap-edit], [data-ap-cancel], [data-ap-custom], [data-ap-test], [data-ap-del], [data-ap-use]');
     if (!t) return;
     if (t.dataset.apHelp) { S.help = S.help === t.dataset.apHelp ? '' : t.dataset.apHelp; render(); }
     else if (t.dataset.apWecom != null) saveWecom();
     else if (t.dataset.apTk) saveToken(t.dataset.apTk);
+    else if (t.dataset.apOb != null) saveOnebot();
+    else if (t.dataset.apObEdit != null) { S.adding = 'onebot'; render(); }
     else if (t.dataset.apAdd != null) {
       S.adding = t.dataset.apAdd;
       S.help = S.adding;   // 新加渠道时直接展开教程
       render();
-      panel.querySelector(`[data-ap-in="${S.adding}"]`)?.focus();
+      panel.querySelector(`[data-ap-in="${S.adding === 'onebot' ? 'ob-url' : S.adding}"]`)?.focus();
     }
     else if (t.dataset.apSave != null) saveMail();
     else if (t.dataset.apEdit != null || t.dataset.apCancel != null) {
@@ -430,6 +491,7 @@ export function mountPanel(el, opts) {
     else if (t.dataset.apDel) {
       const ch = t.dataset.apDel;
       if (ch === 'mail') Object.assign(P.mail, { pass: '', ok: false });
+      else if (ch === 'onebot') Object.assign(P.onebot, { url: '', token: '', group: '' });
       else Object.assign(P[ch], { key: '', secret: '' });
       Q[ch].length = 0;
       S.error[ch] = '';
@@ -446,7 +508,7 @@ export function mountPanel(el, opts) {
     if (e.key !== 'Enter' || !e.target.matches('[data-ap-in]')) return;
     e.preventDefault();
     const k = e.target.dataset.apIn.replace(/-secret$/, '');
-    if (k === 'wecom') saveWecom(); else if (TK[k]) saveToken(k); else saveMail();
+    if (k === 'wecom') saveWecom(); else if (TK[k]) saveToken(k); else if (k.startsWith('ob-')) saveOnebot(); else saveMail();
   });
   // 改发件邮箱时，服务器那一行跟着变
   panel.addEventListener('input', (e) => {

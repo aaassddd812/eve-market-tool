@@ -5268,7 +5268,7 @@ button.cr-row:focus-visible { outline: 2px solid var(--accent-primary); outline-
 
 /* ===== 深渊装备估价（MutaMarket）===== */
 .ap-col { display: flex; flex-direction: column; gap: var(--spacing-md); min-width: 0; }
-.ap-col > .ap-result:empty, #apAby:empty { display: none; }
+.ap-col > .ap-result:empty, #apAby:empty, #apBp:empty { display: none; }
 .aby-card .btn-sm, .aby-box .btn-sm { padding: 3px 10px; font-size: 0.75rem; height: auto; }
 .aby-box { margin-top: 14px; padding: 12px 14px; border: 1px solid var(--border-primary); border-radius: var(--radius-md); background: var(--bg-tertiary); display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; font-size: 0.8125rem; }
 .aby-value { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; width: 100%; }
@@ -5295,6 +5295,12 @@ button.cr-row:focus-visible { outline: 2px solid var(--accent-primary); outline-
 .aby-meta-cell { white-space: normal !important; min-width: 180px; font-size: 0.75rem; color: var(--text-secondary); }
 .aby-meta-cell [title] { cursor: help; text-decoration: underline dotted; text-underline-offset: 3px; }
 .aby-card .aby-note { margin-top: 10px; }
+/* 估价页蓝图卡片（appraisal-bp.js）：原图 / 拷贝切换、流程数 */
+.bp-nm { color: var(--text-primary); font-weight: 600; }
+.bp-kind { display: flex; align-items: center; gap: 6px 8px; flex-wrap: wrap; }
+.bp-kind .segmented button { padding: 3px 10px; font-size: 0.75rem; }
+.bp-runs { display: inline-flex; align-items: center; gap: 4px; font-size: 0.75rem; color: var(--text-secondary); white-space: nowrap; }
+.bp-runs input { width: 64px; height: auto; padding: 3px 6px; font-size: 0.75rem; }
 .dyn-more { margin-top: 10px; font-size: 0.8125rem; }
 .dyn-more summary { cursor: pointer; color: var(--text-muted); }
 
