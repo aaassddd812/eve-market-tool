@@ -13,7 +13,7 @@
 //     （entityWarpScrambleChance 504、modifyTargetSpeedChance 512、ECMEntityChance 930、energyNeutralizerEntityChance 931 等）
 //   · 旧式本地维修（entityArmorRepairing* / entityShieldBoosting*）：带「延迟几率」（638 / 639 / 1008～1011），
 //     这里按每个周期有这个几率不修计算
-// 没做的：攻城模式（npcBehaviorSiege）、NPC 微跃 / 微型跃迁推进器、末日武器、连锁闪电、防御导弹（entityDefenderChance）。
+// 没做的：攻城模式（npcBehaviorSiege）、NPC 微跃 / 微型跃迁推进器、末日武器、防御导弹（entityDefenderChance）。
 // n = { id, a: { 属性ID: 值 }, e: [效果名], r: 半径, m: 质量 }；msl = { 导弹 typeID: { a } }
 const DMG = [114, 118, 117, 116];   // EM、热能、动能、爆炸（同 FE.DAMAGE）
 const RES = [[271, 274, 273, 272], [267, 270, 269, 268], [113, 110, 109, 111]];
@@ -52,7 +52,7 @@ export function npcUnit(n, msl = {}) {
   if (has('targetAttack')) turret('gun');
   if (has('targetDisintegratorAttack')) turret('disint');
   // 电涌（EntityChainLightning，雷裔级等 Edencom NPC）：和玩家的电涌投射器同一套——射程 maxRange，按爆炸半径 / 速度算命中，
-  // 再跳到附近的 VortonArcTargets 个目标（VortonArcRange 内）；伤害 = 伤害属性 × damageMultiplier，周期 speed
+  // 以主目标为中心取 VortonArcRange 内的跳链目标。VortonArcTargets 包含主目标；伤害 = 伤害属性 × damageMultiplier，周期 speed。
   if (has('EntityChainLightning')) {
     const dmg = DMG.map((a) => A(a) * A(64, 1));
     const volley = dmg.reduce((s, x) => s + x, 0);
@@ -65,7 +65,7 @@ export function npcUnit(n, msl = {}) {
     const dmg = DMG.map((a) => M(a) * A(212, 1));
     const volley = dmg.reduce((s, x) => s + x, 0);
     const mvel = M(37) * A(645, 1), flight = (M(281) / 1000) * A(646, 1);
-    if (volley > 0 && mvel > 0) guns.push({ turret: false, type: A(507), cycle: A(506) / 1000, volley, dmg, capNeed: 0, ammo: Infinity, reload: 0, m: m++,
+    if (volley > 0 && mvel > 0) guns.push({ turret: false, type: A(507), charge: A(507), cycle: A(506) / 1000, volley, dmg, capNeed: 0, ammo: Infinity, reload: 0, m: m++,
       mvel, flight, reach: mvel * flight, er: M(654) * A(858, 1), ev: M(653) * A(859, 1), drf: M(1353, 1), fx: { ...gunFx(dmg, 'missile'), er: M(654) * A(858, 1) || 50, v: mvel } });
   }
   const webs = [], points = [], neuts = [], noses = [], paints = [], damps = [], ecms = [], tds = [], gds = [], remote = [], localReps = [], smarts = [];

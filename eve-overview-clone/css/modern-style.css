@@ -9981,6 +9981,13 @@ html[data-skin="eve"] .ai-send { border-radius: var(--radius-lg); }
 /* ===== 驾驶模拟（pilot.js）：游戏客户端原版贴图 + EVE Sans Neue 字体（assets/eveui/，版权归 CCP）===== */
 @font-face { font-family: "EVE Sans Neue"; src: url("../assets/eveui/fonts/evesansneue-regular.otf") format("opentype"); font-weight: 400; font-display: swap; }
 @font-face { font-family: "EVE Sans Neue"; src: url("../assets/eveui/fonts/evesansneue-bold.otf") format("opentype"); font-weight: 700; font-display: swap; }
+/* 独立驾驶窗口沿用驾驶页及其弹窗，驾驶区占满桌面窗口的客户区。 */
+html.native-pilot-window:root { --header-h: 0px; --rail-w: 0px; }
+html.native-pilot-window #app { flex-direction: column; }
+html.native-pilot-window #pilotView { padding: 0; gap: 0; }
+html.native-pilot-window #app > :is(.app-header, footer),
+html.native-pilot-window #app > .app-body > :is(.view-container:not(#pilotView), .sidebar-backdrop),
+html.native-pilot-window :is(.to-top, .battle-alerts) { display: none !important; }
 .pl-view { overflow: hidden; }
 .pl-main { flex: 1; min-width: 0; position: relative; overflow: auto; background: #05070b; }
 .pl-page { position: absolute; inset: 0; color: #d6dde5; }
@@ -10567,6 +10574,21 @@ html[data-skin="eve"] .pl-stage .pl-ov th { padding-top: 0; padding-bottom: 0; h
 html[data-skin="eve"] .pl-stage .pl-ov th:hover { color: rgba(255, 255, 255, 0.9); }
 /* 开局加载画面：游戏的转圈贴图 + 进度条，加载完淡出 */
 .pl-loading { position: absolute; inset: 0; z-index: 50; display: grid; place-items: center; background: radial-gradient(ellipse at 50% 45%, #0c1520 0%, #04060b 70%); transition: opacity 0.5s; }
+.pl-native-launch {
+  position: fixed; inset: 0; margin: auto; width: min(360px, calc(100vw - 32px)); height: fit-content;
+  padding: 26px 28px 22px; text-align: center; color: var(--text-primary); background: var(--bg-secondary);
+  border: 1px solid var(--border-primary); border-radius: var(--radius-xl); box-shadow: var(--shadow-lg);
+}
+.pl-native-launch[open] { display: grid; justify-items: center; gap: 12px; }
+.pl-native-launch::backdrop { background: rgba(0, 0, 0, 0.55); backdrop-filter: blur(3px); }
+.pl-native-launch h3 { margin: 0; font-size: 1.125rem; }
+.pl-native-launch p { margin: 0; color: var(--text-secondary); min-height: 1.5em; }
+.pl-native-launch progress { width: 100%; height: 6px; accent-color: var(--accent-primary); }
+.pl-native-launch-spin {
+  width: 30px; height: 30px; border: 2px solid var(--border-primary); border-top-color: var(--accent-primary);
+  border-radius: 50%; animation: pl-spin 0.8s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) { .pl-native-launch-spin { animation-duration: 2s; } }
 .pl-loading.out { opacity: 0; pointer-events: none; }
 .pl-loading-box { display: flex; flex-direction: column; align-items: center; gap: 8px; width: 280px; color: #9aa7b4; font-size: 0.8rem; text-align: center; }
 .pl-loading-box b { color: #e6edf3; font-size: 1rem; font-weight: 400; letter-spacing: 0.04em; }

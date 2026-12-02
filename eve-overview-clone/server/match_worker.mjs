@@ -133,14 +133,22 @@ function check({ fit: f, levels }) {
 const P_DISTS = [10, 20, 30, 50, 80], P_SKIES = ['', 'a01', 'c01', 'g01', 'm01'];
 function cleanPreset(p) {
   const shipOf = (id) => { const t = data.types.get(Number(id)); if (!t || t.category !== FE.CAT.ship) throw new Error('预设里有不是舰船的物品'); return t; };
+  const openFit = (value, hull) => {
+    if (value === 'hull') return 'hull';
+    if (!value || typeof value !== 'object') return null;
+    const fit = cleanFit(value, hull, true);
+    fit.name = String(value.name || '').trim().slice(0, 40);
+    return fit;
+  };
   const ship = shipOf(p?.ship);
   const name = String(p?.name || '').replace(/\s+/g, ' ').trim().slice(0, 40);
   if (!name) throw new Error('预设要有名字');
-  const foes = (Array.isArray(p.foes) ? p.foes : []).slice(0, 8).map((x) => ({ ship: shipOf(x?.ship).id, count: Math.max(1, Math.min(20, Math.round(Number(x?.count)) || 1)) }));
+  const foes = (Array.isArray(p.foes) ? p.foes : []).slice(0, 8).map((x) => {
+    const hull = shipOf(x?.ship);
+    return { ship: hull.id, count: Math.max(1, Math.min(20, Math.round(Number(x?.count)) || 1)), fit: openFit(x.fit, hull) };
+  });
   if (!foes.length) throw new Error('预设里至少要有一个敌人');
-  let fit = null;
-  if (p.fit === 'hull') fit = 'hull';
-  else if (p.fit && typeof p.fit === 'object') { fit = cleanFit(p.fit, ship, true); fit.name = String(p.fit.name || '').trim().slice(0, 40); }
+  const fit = openFit(p.fit, ship);
   // 队友（AI）：常见装配或空船
   const allies = (Array.isArray(p.allies) ? p.allies : []).slice(0, 8).map((x) => ({ ship: shipOf(x?.ship).id, count: Math.max(1, Math.min(20, Math.round(Number(x?.count)) || 1)), fit: x?.fit === 'hull' ? 'hull' : 'kb' }));
   return { name, ship: ship.id, fit, foes, allies, dist: P_DISTS.includes(p.dist) ? p.dist : 30, sky: P_SKIES.includes(p.sky) ? p.sky : '' };

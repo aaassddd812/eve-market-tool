@@ -9,25 +9,59 @@
 //   Ctrl + D = 战术视图（距离网格、武器射程、竖线，默认打开）。
 // 起飞后先显示加载画面（游戏的转圈贴图 + 进度条），等舰船模型、星空、特效贴图、界面贴图都加载完才开始计时；
 // 特效用游戏的粒子 / 爆炸序列 / 光束贴图（sim-fx.js opt.tex）；鼠标指针用游戏的指针贴图（css .pl-stage）。
-import { createBattle, GRID, AU as AU_M } from './sim-engine.js?v=v45';
+import { createBattle, GRID, AU as AU_M } from './sim-engine.js?v=v52';
 import { loadShipIndex } from './sim-ships.js?v=v20';
-import { warpShake } from './sim-warp.js?v=5';
+import { warpShake } from './sim-warp.js?v=6';
 import { makeRules, applyRackSnap, MATCH_CAPS, MATCH_BRACKETS, bracketOf, celOf, matchSky } from './pilot-rules.js?v=v12';
 import { bindUnit, pilotUnit } from './sim-unit.js?v=v11';
 import { buildMatch, stepMatch } from './match-sim.js?v=v12';
-import { MT, matchConnect, matchSend, fetchPresets, fetchPreset } from './pilot-match.js?v=v4';
+import { MT, matchConnect, matchClose, matchSend, fetchPresets, fetchPreset } from './pilot-match.js?v=v5';
 import { initTutor, tutListHtml, tutSpec, tutBegin, tutTick, tutEnd, tutStop } from './pilot-tutor.js?v=v20';
-import * as FL from './pilot-fleet.js?v=7';
-import * as SC from './pilot-scan.js?v=7';
-import * as ST from './pilot-site.js?v=24';
-import * as CG from './pilot-cargo.js?v=2';
-import * as OS from './pilot-ovset.js?v=1';
-import * as NE from './native-engine.js?v=v3';
+import * as FL from './pilot-fleet.js?v=8';
+import * as SC from './pilot-scan.js?v=11';
+import * as ST from './pilot-site.js?v=33';
+import * as CG from './pilot-cargo.js?v=5';
+import * as OS from './pilot-ovset.js?v=4';
+import * as NE from './native-engine.js?v=v14';
+import { flightAssetPlan, nativeFlightManifest } from './pilot-preflight.js?v=2';
 
 let ctx = null;
 let root = null;
+const inCockpit = window.__EVE_NATIVE_PILOT__ === true;
+const cockpitLaunch = inCockpit ? window.__EVE_PILOT_LAUNCH__ : null;
+let pendingCockpitLaunch = cockpitLaunch;
+try { if (sessionStorage.getItem('eve-pilot-cockpit-started')) pendingCockpitLaunch = null; } catch { /* 隐私模式 */ }
+let openingCockpit = false, matchInCockpit = false;
+const currentFit = () => cockpitLaunch?.settings?.windowFit || ctx.getFit?.();
+const esiFlightFits = () => S.esiFits || cockpitLaunch?.settings?.windowEsiFits || [];
 const KEY = 'eve-pilot';
+function normalizeFoes(rows) {
+  return (Array.isArray(rows) ? rows : []).flatMap((row) => {
+    const ship = Number(row?.ship);
+    if (!Number.isSafeInteger(ship) || ship <= 0) return [];
+    const count = Math.max(1, Math.min(20, Math.round(Number(row.count)) || 1));
+    const data = typeof row.fit === 'object' && row.fit ? row.fit : row.fitData;
+    const fitData = Number(data?.ship) === ship ? data : null;
+    const choice = typeof row.fit === 'string' ? row.fit : fitData ? 'shared' : 'kb';
+    const valid = ['kb', 'hull', 'current'].includes(choice) || /^(?:saved|esi):.+$/.test(choice) || (choice === 'shared' && fitData);
+    const fit = valid ? choice : 'kb';
+    return [{ ship, count, fit, ...(fitData && fit !== 'kb' && fit !== 'hull' ? { fitData } : {}) }];
+  });
+}
+const MOUSE_KEY = 'eve-pilot-mouse';
+const NATIVE_MOUSE_OPTIONS = [['invertZoom', '反转滚轮缩放'], ['invertPitch', '反转镜头上下拖动']];
+const nativeMousePrefs = (value) => Object.fromEntries(NATIVE_MOUSE_OPTIONS.map(([key]) => [key, value?.[key] === true]));
 const UI = 'assets/eveui/';
+const NATIVE_MENU_ICONS = /^(?:eveicon\/(?:control_icons|system_icons)\/[a-z0-9_]+_16px|classes\/fleet\/broadcast\/16\/[a-z0-9_]+)\.png$/;
+const NATIVE_TIP_ICONS = /^icons\/\d+_\d+_\d+\.png$/;
+function nativeTexture(url, allowed) {
+  if (typeof url !== 'string' || !url.startsWith(UI)) return null;
+  const path = url.slice(UI.length).split('?', 1)[0];
+  return allowed.exec(path)?.[0] === path ? path : null;
+}
+function menuDamageIcons(icons) {
+  return Array.isArray(icons) ? icons.filter((icon) => typeof icon === 'string' && NATIVE_TIP_ICONS.exec(icon)?.[0] === icon).slice(0, 2) : [];
+}
 const IMG = (id, kind = 'icon', size = 64) => `https://images.evetech.net/types/${id}/${kind}?size=${size}`;
 const tr = (t) => (window.I18N?.lang === 'en' && window.I18N.t ? window.I18N.t(t) : t);   // 画在画布上的文字不走自动翻译
 const DISTS = [10, 20, 30, 50, 80];
@@ -104,23 +138,40 @@ export function initPilot(context) {
     log: (t, k) => pushLog(t, k), openWin: (id, show) => toggleWin(id, show ? true : undefined),
   });
   ST.initSite({
-    S, ctx, esc, tr, log: (t, k) => pushLog(t, k), msg: (t) => { pushLog(t, 'sys'); quickMsg(t); },
+    S, ctx, esc, tr, log: (t, k) => pushLog(t, k), msg: (t) => {
+      pushLog(t, 'sys');
+      quickMsg(t);
+    },
     finish: (won, text) => { S.siteEnd = { won, text }; end(); }, fade: () => siteFade(),
     approach: (i) => celApproach(i), envFx: (list) => { S.envFx = list; S.view?.setEnvFx?.(list); },
     // 深渊过导管：客户端 JumpOutAbyssalBetween 的跃迁隧道过场（sim-jump.js）；没有 3D 画面就返回 false，调用方退回淡入淡出
-    jumpFx: (i, cb) => { if (!S.view?.abyssJump) return false; S.jumpFx = S.view.abyssJump(i, cb); return true; },
+    jumpFx: (i, cb) => Boolean(S.jumpFx = S.view?.abyssJump?.(i, cb)),
+    gateFx: (i) => NE.activateGate(i),
+    stopForSite: () => R.cmd({ cmd: 'stop', tgt: null }),
+    changeSiteSky: (sky) => {
+      S.sel = S.selC = -1;
+      S.sky = sky;
+      const system = SYS?.systems?.[S.sky];
+      S.view?.setSkybox?.(UI + 'sky/' + S.sky + '/', system ? { seed: system.con, sec: system.sec } : null);
+    },
     openLoot: (i) => CG.openLoot(i), wreck: () => renderOverview(true),
     rerender: () => { const box = root?.querySelector('#plSites'); if (box) keepScroll(() => { box.innerHTML = sitesHtml(); }); },
   });
-  CG.initCargo({ S, ctx, esc, tr, UI, IMG, ST, root: () => root, toggleWin: (id, show) => toggleWin(id, show), msg: (t) => { pushLog(t, 'bad'); quickMsg(t); },
-    wreckEmpty: (i) => { ST.wreckEmptied(i); renderOverview(true); } });
+  CG.initCargo({ S, ctx, esc, tr, UI, IMG, ST, root: () => root, toggleWin: (id, show) => toggleWin(id, show), msg: (t) => pushLog(t, 'bad'),
+    wreckEmpty: (i) => { ST.wreckEmptied(i); renderOverview(true); },
+    nativeLoot: (i) => { if (!ownNativeWindow()) return false; openFlightInventory(i); return true; },
+  });
   // 总览页签 / 预设（自己改过的记在本机）
   OS.initOvSet({ S, store: ctx.store, esc, tr, UI, root: () => root, defaults: () => ovPresets, presetNames: () => OV_PRESET, presetLabel: (p) => tr(OV_PRESET[p] || p),
-    groupName: (g) => ovGroupName(g), openWin: (id) => toggleWin(id, true), changed: (tabsToo) => ovChanged(tabsToo) });
-  const saved = ctx.store.getJSON(KEY, null);
+    groupName: (g) => ovGroupName(g), openWin: (id) => toggleWin(id, true), changed: (tabsToo) => ovChanged(tabsToo),
+    nativeEdit: (state) => { if (!ownNativeWindow()) return false; flightEdit(state); return true; },
+    nativeMenu: (items) => { if (ownNativeWindow()) flightMenu(items); },
+  });
+  const saved = pendingCockpitLaunch?.settings || ctx.store.getJSON(KEY, null);
+  S.mouse = nativeMousePrefs(pendingCockpitLaunch?.settings?.mouse ?? ctx.store.getJSON(MOUSE_KEY, null));
   const ot = Number(ctx.store.getJSON(OV_KEY, 0));
   S.ovTab = ot >= 0 && ot < OS.tabs().length ? ot : 0;
-  if (saved && typeof saved === 'object') Object.assign(S.set, { ship: Number(saved.ship) || 0, fit: saved.fit || 'kb', foes: Array.isArray(saved.foes) ? saved.foes : [], dist: DISTS.includes(saved.dist) ? saved.dist : 30, sky: SKIES.includes(saved.sky) ? saved.sky : '', tac: saved.tac !== false, mmode: saved.mmode === '2v2' ? '2v2' : '1v1', mcap: MATCH_CAPS.includes(saved.mcap) ? saved.mcap : MATCH_CAPS[0],
+  if (saved && typeof saved === 'object') Object.assign(S.set, { ship: Number(saved.ship) || 0, fit: saved.fit || 'kb', foes: normalizeFoes(saved.foes), dist: DISTS.includes(saved.dist) ? saved.dist : 30, sky: SKIES.includes(saved.sky) ? saved.sky : '', tac: saved.tac !== false, mmode: saved.mmode === '2v2' ? '2v2' : '1v1', mcap: MATCH_CAPS.includes(saved.mcap) ? saved.mcap : MATCH_CAPS[0],
     tab: ['match', 'tut'].includes(saved.tab) ? saved.tab : 'solo', mskill: saved.mskill === 'max' ? 'max' : 'esi', mroomf: ['1v1', '2v2'].includes(saved.mroomf) ? saved.mroomf : '', ptab: ['rec', 'mine', 'pub'].includes(saved.ptab) ? saved.ptab : 'rec', mpub: saved.mpub !== false,
     pfit: saved.pfit?.fit?.ship ? saved.pfit : null, pid: saved.pid || '', boost: Array.isArray(saved.boost) ? saved.boost.map(Number).filter(Boolean).slice(0, 16) : Array.isArray(saved.imp) ? saved.imp.map(Number).filter(Boolean) : null, tutSel: typeof saved.tutSel === 'string' ? saved.tutSel : '',
     mode: ['ded', 'abyss'].includes(saved.mode) ? saved.mode : 'free', site: typeof saved.site === 'string' ? saved.site : '', abyWx: typeof saved.abyWx === 'string' ? saved.abyWx : '',
@@ -130,7 +181,23 @@ export function initPilot(context) {
   if (hud && typeof hud === 'object') for (const k of Object.keys(HUD_DEF)) if (k in hud) S.hud[k] = hud[k] ? 1 : 0;
   for (const n of ['keydown', 'keyup']) document.addEventListener(n, onKey);
   document.addEventListener('pointerdown', (e) => { if (!e.target.closest?.('.pl-umenu, .pl-cmenu, [data-pl-hudopt]')) closeMenus(); }, true);
-  window.addEventListener('blur', () => { S.keys.clear(); S.ctrl = false; cursorMode(); });
+  window.addEventListener('blur', resetFlightInput);
+  window.addEventListener('focus', resumeMatchLobby);
+  if (inCockpit) window.addEventListener('storage', (e) => {
+    if (e.storageArea !== localStorage || e.key !== MOUSE_KEY) return;
+    S.mouse = nativeMousePrefs(ctx.store.getJSON(MOUSE_KEY, null));
+    NE.pilotMouseSettings(S.mouse);
+  });
+  window.addEventListener('eve-native-pilot-loading', (e) => {
+    if (inCockpit) return;
+    const state = e.detail;
+    if (state?.phase === 'loading') showNativeLaunch(state);
+    if (state?.phase === 'shown' || state?.phase === 'closed') dismissNativeLaunch();
+  });
+  window.addEventListener('eve-native-pilot-failed', (e) => {
+    dismissNativeLaunch();
+    ctx.showToast(String(e.detail), 'error', 9000);
+  });
 }
 const save = () => ctx.store.setJSON(KEY, S.set);
 // 深渊自选刷怪（作弊）存下来的格式：{ 场景 id: { lv: 天气强度序号, rooms: [{ sp: 组合 id, n: { NPC 类型: 艘数 } }] } }
@@ -159,11 +226,18 @@ const PRESETS = [
   { id: 'p7', name: '战列舰对决', ship: 641, foes: [{ ship: 638, count: 1 }], dist: 50 },
 ];
 const userPresets = () => { try { const l = ctx.store.getJSON(PRESET_KEY, []); return Array.isArray(l) ? l.filter((x) => x && x.ship && Array.isArray(x.foes)) : []; } catch { return []; } };
-const sameFoes = (p) => p.foes.length === S.set.foes.length && p.foes.every((f, i) => f.ship === S.set.foes[i].ship && f.count === S.set.foes[i].count);
+const sameFoes = (p) => {
+  const foes = normalizeFoes(p.foes);
+  return foes.length === S.set.foes.length && foes.every((f, i) => {
+    const selected = S.set.foes[i];
+    return f.ship === selected.ship && f.count === selected.count && f.fit === selected.fit &&
+      (f.fit !== 'shared' || JSON.stringify(f.fitData) === JSON.stringify(selected.fitData));
+  });
+};
 const sameAllies = (p) => { const a = p.allies || []; return a.length === S.set.allies.length && a.every((x, i) => x.ship === S.set.allies[i].ship && x.count === S.set.allies[i].count && (x.fit || 'kb') === S.set.allies[i].fit); };
 const samePreset = (p) => p.ship === S.set.ship && (p.fit || 'kb') === S.set.fit && p.dist === S.set.dist && (p.sky ?? S.set.sky) === S.set.sky && sameFoes(p) && sameAllies(p);
 function applyPreset(p) {
-  Object.assign(S.set, { ship: p.ship, fit: p.fit || 'kb', foes: p.foes.map((f) => ({ ship: f.ship, count: f.count })), allies: (p.allies || []).map((a) => ({ ship: a.ship, fit: a.fit || 'kb', count: a.count })), dist: DISTS.includes(p.dist) ? p.dist : S.set.dist, pid: p.id || '' });
+  Object.assign(S.set, { ship: p.ship, fit: p.fit || 'kb', foes: normalizeFoes(p.foes), allies: (p.allies || []).map((a) => ({ ship: a.ship, fit: a.fit || 'kb', count: a.count })), dist: DISTS.includes(p.dist) ? p.dist : S.set.dist, pid: p.id || '' });
   if (p.fit === 'pub') { if (p.pfit) S.set.pfit = p.pfit; else S.set.fit = 'kb'; }
   if (p.sky != null && (p.sky === '' || SKIES.includes(p.sky))) S.set.sky = p.sky;
   save();
@@ -175,7 +249,7 @@ function savePreset() {
   const name = (box?.value || '').trim().slice(0, 40) || presetTitle();
   if (!S.set.foes.length) { ctx.showToast('先加至少一个敌人', 'error'); return; }
   const list = userPresets().filter((x) => x.name !== name);
-  list.unshift({ id: 'u' + Date.now().toString(36), name, ship: S.set.ship, fit: S.set.fit, foes: S.set.foes.map((f) => ({ ship: f.ship, count: f.count })), allies: S.set.allies.map((a) => ({ ...a })), dist: S.set.dist, sky: S.set.sky, ...(S.set.fit === 'pub' ? { pfit: S.set.pfit } : {}) });
+  list.unshift({ id: 'u' + Date.now().toString(36), name, ship: S.set.ship, fit: S.set.fit, foes: normalizeFoes(S.set.foes), allies: S.set.allies.map((a) => ({ ...a })), dist: S.set.dist, sky: S.set.sky, ...(S.set.fit === 'pub' ? { pfit: S.set.pfit } : {}) });
   ctx.store.setJSON(PRESET_KEY, list.slice(0, 30));
   ctx.showToast('已保存预设「' + name + '」', 'success');
   renderSetup();
@@ -199,16 +273,19 @@ async function publishPreset(id) {
   const p = userPresets().find((x) => x.id === id);
   if (!p || PUB.wait) return;
   if (!canMatch()) { ctx.showToast('公开分享要先绑定 EVE 角色（ESI）', 'error'); return; }
+  PUB.wait = p.name;
+  renderPresets();
   try {
     let fit = null;
     if (p.fit === 'hull') fit = 'hull';
     else if (p.fit === 'pub') fit = p.pfit?.fit || null;
     else if (p.fit && p.fit !== 'kb') { const f = await fitFor(p.ship, p.fit); if (f) fit = { ...ctx.normalize(f), name: f.name || '' }; }
-    PUB.wait = p.name;
-    renderPresets();
+    const foes = await Promise.all(normalizeFoes(p.foes).map(async (f) => ({
+      ship: f.ship, count: f.count, fit: f.fit === 'hull' ? 'hull' : await foeFitSnapshot(f),
+    })));
     if (!(await matchConnect(MH, () => ctx.getEsiToken()))) throw new Error(MT.err || '连不上服务器');
     PUB.me = MT.me?.id || PUB.me;
-    matchSend({ op: 'preset_pub', p: { name: p.name, ship: p.ship, fit, foes: p.foes, allies: (p.allies || []).map((a) => ({ ship: a.ship, count: a.count, fit: a.fit === 'hull' ? 'hull' : 'kb' })), dist: p.dist, sky: p.sky ?? '' } });
+    matchSend({ op: 'preset_pub', p: { name: p.name, ship: p.ship, fit, foes, allies: (p.allies || []).map((a) => ({ ship: a.ship, count: a.count, fit: a.fit === 'hull' ? 'hull' : 'kb' })), dist: p.dist, sky: p.sky ?? '' } });
   } catch (e) { PUB.wait = null; ctx.showToast(e.message, 'error'); renderPresets(); }
 }
 async function unpublishPreset(id) {
@@ -221,10 +298,9 @@ async function usePub(id) {
   const p = PUB.list?.find((x) => x.id === id);
   if (!p) return;
   try {
-    if (p.fit === 'fit') {
-      const full = await fetchPreset(id);
-      applyPreset({ ...full, fit: 'pub', pfit: { id, name: full.fit?.name || full.name, fit: full.fit } });
-    } else applyPreset(p);
+    const full = p.fit === 'fit' || p.foes.some((f) => f.fit === 'fit') ? await fetchPreset(id) : p;
+    if (p.fit === 'fit') applyPreset({ ...full, fit: 'pub', pfit: { id, name: full.fit?.name || full.name, fit: full.fit } });
+    else applyPreset(full);
   } catch (e) { ctx.showToast(e.message, 'error'); }
 }
 const foesText = (p) => p.foes.map((f) => `${typeName(f.ship)}×${f.count}`).join('、');
@@ -255,22 +331,23 @@ function pubList() {
   return PUB.busy && !PUB.list ? '<p class="text-muted">正在读取…</p>' : PUB.err ? `<p class="pl-mt-err">${esc(PUB.err)}</p>` : list.map(card).join('') || `<p class="text-muted">${PUB.list?.length ? '没有符合的预设' : '还没有人分享预设'}</p>`;
 }
 function renderPresets() { const box = root?.querySelector('#plPresets'); if (box) box.innerHTML = presetInner(); }
-// 查看装配：和战场模拟「装配详情」同一套内容（属性 + 按槽位的装备）；我的船按当前选的装配来源，敌人是击杀记录常见装配
+// 查看装配：使用对应编组选择的装配来源。
 const fitViews = new Map();
 async function viewFit(who) {
   const foe = who.startsWith('f:') ? S.set.foes[Number(who.slice(2))] : null;
   const ally = who.startsWith('a:') ? S.set.allies[Number(who.slice(2))] : null;
-  const ship = foe ? foe.ship : ally ? ally.ship : S.set.ship, key = foe ? 'kb' : ally ? ally.fit : S.set.fit;
-  const k = ship + '|' + key;
-  S.fitView = { k, ship, who, busy: !fitViews.has(k) };
+  const ship = foe ? foe.ship : ally ? ally.ship : S.set.ship, key = foe ? foe.fit : ally ? ally.fit : S.set.fit;
+  const k = foe ? `${who}|${ship}|${key}` : `${ship}|${key}`;
+  if (foe) fitViews.delete(k);
+  const view = S.fitView = { k, ship, who, busy: !fitViews.has(k) };
   renderFitView();
   if (!fitViews.has(k)) {
     try {
-      const fit = key === 'kb' ? null : await fitFor(ship, key);
-      const r = await ctx.pilotRow(ship, fit ? ctx.normalize(fit) : null, fit?.name || '');
+      const fit = foe || key === 'kb' ? null : await fitFor(ship, key);
+      const r = foe ? await foePilotRow(foe) : await ctx.pilotRow(ship, fit ? ctx.normalize(fit) : null, fit?.name || '');
       fitViews.set(k, { row: r.row, label: r.row.label || fit?.name || '' });
     } catch (error) { fitViews.set(k, { error: error.message }); }
-    if (S.fitView?.k === k) { S.fitView.busy = false; renderFitView(); }
+    if (S.fitView === view) { view.busy = false; renderFitView(); }
   }
 }
 function renderFitView() {
@@ -347,26 +424,49 @@ export function mountPilot(el) {
   }
   if (S.b && el.querySelector('#plStage')) { startLoop(); return; }
   if (!S.set.ship) {
-    const cur = ctx.getFit?.();
+    const cur = currentFit();
     S.set.ship = cur?.ship || 587;   // 默认：装配页当前的船，没有就用 Rifter
   }
-  if (!S.set.foes.length) S.set.foes = [{ ship: S.set.ship, count: 1 }];
+  if (!S.set.foes.length) S.set.foes = [{ ship: S.set.ship, count: 1, fit: 'kb' }];
   renderSetup();
+  if (pendingCockpitLaunch) {
+    const next = pendingCockpitLaunch;
+    pendingCockpitLaunch = null;
+    try { sessionStorage.setItem('eve-pilot-cockpit-started', '1'); } catch { /* 隐私模式 */ }
+    queueMicrotask(() => {
+      if (root !== el || !el.isConnected) return;
+      if (next.kind === 'tutorial') launchTut(next.id);
+      else if (next.kind === 'match') {
+        const [action, code] = String(next.id || '').split(':');
+        if (['queue', 'room', 'join'].includes(action)) matchGo(action, code).finally(matchTab);
+      } else if (next.kind === 'solo') launch();
+    });
+    return;
+  }
   // 刷新前在对局里：连上服务器，服务器会把对局接回来
   let live = null;
   try { live = sessionStorage.getItem(LIVE_KEY); } catch { /* 隐私模式 */ }
+  if (ownNativeWindow() && !live) { cockpitFailure('驾驶会话已结束，请从主界面重新起飞'); return; }
   if (live && MT.state === 'off') matchConnect(MH, () => ctx.getEsiToken()).then((ok) => setTimeout(() => { if (!S.match) { try { sessionStorage.removeItem(LIVE_KEY); } catch { /* 隐私模式 */ } } }, ok ? 4000 : 0));
 }
 
 // 出发前的设置：我的船（装配来源）、敌人、开局距离
 function fitChoices(ship) {
   const out = [['kb', '击杀记录常见装配']];
-  const cur = ctx.getFit?.();
+  const cur = currentFit();
   if (cur?.ship === ship) out.push(['current', '装配页当前装配']);
   for (const f of ctx.savedFits().filter((x) => x.ship === ship)) out.push(['saved:' + f.id, '我的装配 · ' + (f.name || '未命名')]);
-  for (const f of (S.esiFits || []).filter((x) => x.ship === ship)) out.push(['esi:' + f.esiId, '游戏装配 · ' + (f.name || '未命名')]);
+  for (const f of esiFlightFits().filter((x) => x.ship === ship)) out.push(['esi:' + f.esiId, '游戏装配 · ' + (f.name || '未命名')]);
   if (S.set.pfit?.fit?.ship === ship) out.push(['pub', '分享的装配 · ' + (S.set.pfit.name || '未命名')]);
   out.push(['hull', '空船（无装备）']);
+  return out;
+}
+function foeFitChoices(foe) {
+  const out = fitChoices(foe.ship).filter(([key]) => key !== 'pub');
+  if (foe.fitData && !out.some(([key]) => key === foe.fit)) {
+    const prefix = foe.fit === 'shared' ? '分享的装配' : '已选装配';
+    out.push([foe.fit, `${prefix} · ${foe.fitData.name || '未命名'}`]);
+  }
   return out;
 }
 // 设置页整页重画（innerHTML）时保住滚动位置：页面和 root 外层可滚动的容器都记下来，画完还原（不然选船、改装配会跳回网页顶部）
@@ -405,23 +505,26 @@ function renderSetupNow() {
           <div class="pl-ship">${shipChip(ship)}<button type="button" class="btn btn-ghost btn-sm" data-pl-view="me">查看装配</button><div class="pl-search"><input type="search" class="pi-input" placeholder="搜索船名换一艘" data-pl-q="me" autocomplete="off"><div class="pl-results" data-pl-res="me" hidden></div></div></div>
           <select class="plain-select" data-pl-fit>${fits.map(([k, l]) => `<option value="${esc(k)}"${k === S.set.fit ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>
         </div>`;
-  const fitSel = (sh, cur, attr) => `<select class="plain-select" ${attr}>${fitChoices(sh).map(([k, l]) => `<option value="${esc(k)}"${k === cur ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
+  const fitSel = (choices, cur, attr) => `<select class="plain-select" ${attr}>${choices.map(([k, l]) => `<option value="${esc(k)}"${k === cur ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
   // 我方：自己驾驶的那艘 + 队友（AI，各自选装配来源）；点「驾驶」换成开那一艘
   const sideField = `<div class="pl-field">
           <label>我方</label>
           <div class="pl-foes">
-            <div class="pl-ally on"><div class="pl-foe">${shipChip(ship)}<span class="pl-drive">驾驶中</span><button type="button" class="btn btn-ghost btn-sm" data-pl-view="me">查看装配</button>${S.set.allies.length ? '<button type="button" class="btn btn-ghost btn-sm" data-pl-mdel>移除</button>' : ''}</div>${fitSel(ship, S.set.fit, 'data-pl-fit')}${impField()}</div>
-            ${S.set.allies.map((a, i) => `<div class="pl-ally"><div class="pl-foe">${shipChip(a.ship)}<input type="number" class="pi-input" min="1" max="20" value="${a.count}" data-pl-acount="${i}" aria-label="数量"><button type="button" class="btn btn-ghost btn-sm" data-pl-drive="${i}">改为驾驶</button><button type="button" class="btn btn-ghost btn-sm" data-pl-view="a:${i}">查看装配</button><button type="button" class="btn btn-ghost btn-sm" data-pl-adel="${i}">移除</button></div>${fitSel(a.ship, a.fit, `data-pl-afit="${i}"`)}</div>`).join('')}
+            <div class="pl-ally on"><div class="pl-foe">${shipChip(ship)}<span class="pl-drive">驾驶中</span><button type="button" class="btn btn-ghost btn-sm" data-pl-view="me">查看装配</button>${S.set.allies.length ? '<button type="button" class="btn btn-ghost btn-sm" data-pl-mdel>移除</button>' : ''}</div>${fitSel(fits, S.set.fit, 'data-pl-fit')}${impField()}</div>
+            ${S.set.allies.map((a, i) => `<div class="pl-ally"><div class="pl-foe">${shipChip(a.ship)}<input type="number" class="pi-input" min="1" max="20" value="${a.count}" data-pl-acount="${i}" aria-label="数量"><button type="button" class="btn btn-ghost btn-sm" data-pl-drive="${i}">改为驾驶</button><button type="button" class="btn btn-ghost btn-sm" data-pl-view="a:${i}">查看装配</button><button type="button" class="btn btn-ghost btn-sm" data-pl-adel="${i}">移除</button></div>${fitSel(fitChoices(a.ship), a.fit, `data-pl-afit="${i}"`)}</div>`).join('')}
           </div>
           <div class="pl-search"><input type="search" class="pi-input" placeholder="搜索船名加队友" data-pl-q="ally" autocomplete="off"><div class="pl-results" data-pl-res="ally" hidden></div></div>
         </div>`;
   const mode = S.set.mode;
   // 画面：网页渲染（three.js）或原生引擎（桌面版 1.0.18 起的可选组件，CCP 开源引擎 trinity，见 nativeStart）
-  const renderField = NE.supported() ? `<div class="pl-field">
+  const renderField = NE.supported() && !ownNativeWindow() ? `<div class="pl-field">
           <label>画面</label>
           <div class="segmented" role="group" aria-label="画面">${[['web', '网页渲染'], ['native', '原生引擎']].map(([k, l]) => `<button type="button" data-pl-render="${k}" class="${S.set.render === k ? 'active' : ''}">${l}</button>`).join('')}</div>
           ${S.set.render === 'native' ? `<div class="segmented" role="group" aria-label="原生引擎画质">${GFX_LEVELS.map((k, i) => `<button type="button" data-pl-gfx="${k}" class="${S.set.gfx === k ? 'active' : ''}"${i ? '' : ' title="和客户端一样按显卡型号选高 / 中 / 低档"'}>${GFX_LABELS[i]}</button>`).join('')}</div>
-          <span class="text-muted" id="plNativeNote">${esc(S.nativeNote || '用 CCP 开源的游戏引擎另开一个窗口画这一局，镜头和这里同步（实验功能，第一次使用要下载约 120 MB；没装 EVE 客户端时，画面资源还要边用边下载，约 250 MB）')}</span>` : ''}
+          <div role="group" aria-label="${esc(tr('鼠标设置'))}"><span class="text-muted">${esc(tr('鼠标设置'))}</span>
+            <div class="pi-checks">${NATIVE_MOUSE_OPTIONS.map(([key, label]) => `<label class="pi-check"><input type="checkbox" data-pl-mouse="${key}"${S.mouse[key] ? ' checked' : ''}><span>${esc(tr(label))}</span></label>`).join('')}</div>
+          </div>
+          <span class="text-muted" id="plNativeNote">${esc(S.nativeNote || (inCockpit ? '使用 Trinity 渲染驾驶画面。' : '起飞时另开原生驾驶窗口。') + '首次使用需下载约 120 MB 的组件，画面资源按需下载。')}</span>` : ''}
         </div>` : '';
   // 作弊：进去后多一个「GM 工具」窗口；深渊还能在上面自选每层刷什么
   const cheatBox = `<label class="pi-check pl-cheat"><input type="checkbox" data-pl-cheat${S.set.cheat ? ' checked' : ''}><span>开启作弊</span></label>${S.set.cheat ? `<span class="text-muted">${mode === 'abyss' ? '进去后有 GM 工具（无敌、刷怪、跳层…）；上面可以自选每层刷什么' : '进去后有 GM 工具（无敌、刷怪、瞬移…）'}</span>` : ''}`;
@@ -440,7 +543,7 @@ function renderSetupNow() {
         ${sideField}
         <div class="pl-field">
           <label>敌人</label>
-          <div class="pl-foes">${S.set.foes.map((f, i) => `<div class="pl-foe">${shipChip(f.ship)}<input type="number" class="pi-input" min="1" max="20" value="${f.count}" data-pl-count="${i}" aria-label="数量"><button type="button" class="btn btn-ghost btn-sm" data-pl-view="f:${i}">查看装配</button><button type="button" class="btn btn-ghost btn-sm" data-pl-del="${i}">移除</button></div>`).join('') || '<p class="text-muted">还没有敌人</p>'}</div>
+          <div class="pl-foes">${S.set.foes.map((f, i) => `<div class="pl-ally"><div class="pl-foe">${shipChip(f.ship)}<input type="number" class="pi-input" min="1" max="20" value="${f.count}" data-pl-count="${i}" aria-label="数量"><button type="button" class="btn btn-ghost btn-sm" data-pl-view="f:${i}">查看装配</button><button type="button" class="btn btn-ghost btn-sm" data-pl-del="${i}">移除</button></div>${fitSel(foeFitChoices(f), f.fit, `data-pl-ffit="${i}" aria-label="${esc(typeName(f.ship))}装配 ${i + 1}"`)}</div>`).join('') || '<p class="text-muted">还没有敌人</p>'}</div>
           <div class="pl-search"><input type="search" class="pi-input" placeholder="搜索船名加敌人" data-pl-q="foe" autocomplete="off"><div class="pl-results" data-pl-res="foe" hidden></div></div>
         </div>
         <div class="pl-field">
@@ -469,13 +572,14 @@ function renderSetupNow() {
         </section>
         <aside class="pl-lobby-side">
           ${meField}
+          ${renderField}
           <div class="pl-field" id="plMatch">${matchInner()}</div>
         </aside>
       </div>`;
   root.innerHTML = `<div class="pl-page"><section class="pl-setup" id="plSetup">
     <div class="pl-win pl-w pl-big">
       <div class="pl-win-head"><h3>驾驶模拟</h3><div class="segmented pl-tabs" role="tablist">${[['solo', '单人'], ['tut', '练习'], ['match', '匹配对战']].map(([k, l]) => `<button type="button" role="tab" data-pl-tab="${k}" class="${tab === k ? 'active' : ''}">${l}</button>`).join('')}</div></div>
-      ${tab === 'match' ? match : tab === 'tut' ? tutListHtml(S.set.tutSel, S.loading) : solo}
+      ${tab === 'match' ? match : tab === 'tut' ? `${renderField}${tutListHtml(S.set.tutSel, S.loading)}` : solo}
     </div>
   </section></div>`;
   if (tab === 'match') matchTab();
@@ -505,14 +609,14 @@ const bySlot = (a, b) => impSlot(ctx.data.types.get(a))[1] - impSlot(ctx.data.ty
 // 所选装配里的植入体（不用等装配读完：这几种来源都在本地）
 function fitImps(ship = S.set.ship, key = S.set.fit) {
   let f = null;
-  if (key === 'current') f = ctx.getFit?.();
+  if (key === 'current') f = currentFit();
   else if (key === 'pub') f = S.set.pfit?.fit;
   else if (key.startsWith('saved:')) f = ctx.savedFits().find((x) => String(x.id) === key.slice(6));
-  else if (key.startsWith('esi:')) f = (S.esiFits || []).find((x) => String(x.esiId) === key.slice(4));
+  else if (key.startsWith('esi:')) f = esiFlightFits().find((x) => String(x.esiId) === key.slice(4));
   return f?.ship === ship ? (f.implants || []).filter(isImp).sort(bySlot) : [];
 }
 function myBoosts() {
-  if (!Array.isArray(S.set.boost)) S.set.boost = (ctx.getFit?.()?.implants || []).filter(isBoost);
+  if (!Array.isArray(S.set.boost)) S.set.boost = (currentFit()?.implants || []).filter(isBoost);
   S.set.boost = S.set.boost.filter(isBoost);
   return S.set.boost;
 }
@@ -573,8 +677,21 @@ function onInput(e) {
 function onChange(e) {
   const t = e.target;
   if (FL.fleetChange(e) || SC.scanChange(e) || OS.change2(e)) return;
+  if (t.matches('[data-pl-mouse]')) {
+    const key = t.dataset.plMouse;
+    if (Object.hasOwn(S.mouse, key)) {
+      S.mouse[key] = t.checked;
+      ctx.store.setJSON(MOUSE_KEY, S.mouse);
+    }
+    return;
+  }
   if (t.matches('[data-pl-fit]')) { S.set.fit = t.value; save(); renderSetup(); }   // 植入体跟着装配变
   if (t.matches('[data-pl-afit]')) { const a = S.set.allies[Number(t.dataset.plAfit)]; if (a) { a.fit = t.value; save(); } }
+  if (t.matches('[data-pl-ffit]')) {
+    const f = S.set.foes[Number(t.dataset.plFfit)];
+    if (f && f.fit !== t.value) { f.fit = t.value; delete f.fitData; save(); renderPresets(); }
+    return;
+  }
   if (t.matches('[data-pl-acount]')) { const a = S.set.allies[Number(t.dataset.plAcount)]; if (a) { a.count = Math.max(1, Math.min(20, Math.round(Number(t.value)) || 1)); save(); } }
   if (t.matches('[data-pl-count]')) { const f = S.set.foes[Number(t.dataset.plCount)]; if (f) { f.count = Math.max(1, Math.min(20, Math.round(Number(t.value)) || 1)); save(); } }
   if (t.matches('[data-pl-cheat]')) { S.set.cheat = t.checked; save(); renderSetup(); return; }
@@ -604,16 +721,151 @@ function gmPickChange(t) {
 }
 
 // ---------- 起飞 ----------
+const NATIVE_LAUNCH_STAGES = {
+  controller: '正在准备驾驶环境', component: '正在检查原生组件', download: '正在下载原生组件',
+  verify: '正在校验原生组件', extract: '正在解压原生组件', engine: '正在启动原生引擎',
+  ui: '正在加载原生界面', ships: '正在加载舰船模型', resources: '正在加载场景资源', preflight: '正在准备选定场景资源',
+  frame: '正在准备首帧', ready: '正在进入原生驾驶窗口',
+};
+let nativeLaunchDialog = null, nativeLaunchTicket = null;
+
+function dismissNativeLaunch() {
+  if (!nativeLaunchDialog) return;
+  nativeLaunchDialog.close();
+  nativeLaunchDialog.remove();
+  nativeLaunchDialog = null;
+}
+
+async function cancelNativeLaunch() {
+  const dialog = nativeLaunchDialog;
+  const button = dialog?.querySelector('button');
+  if (!button || button.disabled) return;
+  button.disabled = true;
+  const ticket = nativeLaunchTicket;
+  if (ticket) ticket.cancelled = true;
+  try {
+    if (!ticket || ticket.invoked) await NE.cancelPilot();
+    if (dialog === nativeLaunchDialog) dismissNativeLaunch();
+  } catch (error) {
+    button.disabled = false;
+    ctx.showToast(`取消起飞失败：${error?.message || error}`, 'error', 5000);
+  }
+}
+
+function showNativeLaunch(state) {
+  if (nativeLaunchTicket?.cancelled) return;
+  if (!nativeLaunchDialog) {
+    const dialog = document.createElement('dialog');
+    dialog.className = 'pl-native-launch';
+    dialog.setAttribute('aria-labelledby', 'plNativeLaunchTitle');
+    dialog.innerHTML = `<div class="pl-native-launch-spin" aria-hidden="true"></div>
+      <h3 id="plNativeLaunchTitle">${esc(tr('正在起飞'))}</h3>
+      <p role="status"></p>
+      <progress aria-label="${esc(tr('加载进度'))}" hidden></progress>
+      <button type="button" class="btn btn-ghost">${esc(tr('取消'))}</button>`;
+    dialog.querySelector('button').addEventListener('click', cancelNativeLaunch);
+    dialog.addEventListener('cancel', (e) => { e.preventDefault(); cancelNativeLaunch(); });
+    document.body.appendChild(dialog);
+    dialog.showModal();
+    nativeLaunchDialog = dialog;
+  }
+  const stage = state.stage || 'controller';
+  const detail = tr(state.message || NATIVE_LAUNCH_STAGES[stage] || NATIVE_LAUNCH_STAGES.controller);
+  const progress = nativeLaunchDialog.querySelector('progress');
+  const determinate = Number.isFinite(state.done) && Number.isFinite(state.total) && state.total > 0;
+  nativeLaunchDialog.dataset.stage = stage;
+  nativeLaunchDialog.querySelector('p').textContent = stage === 'ships' && determinate
+    ? `${detail} ${state.done}/${state.total}`
+    : (stage === 'resources' || stage === 'preflight') && state.pendingLoads > 0 ? `${detail} · ${tr('剩余')} ${state.pendingLoads}` : detail;
+  progress.hidden = !determinate;
+  if (determinate) { progress.max = state.total; progress.value = state.done; }
+}
+
+async function openCockpit(kind, id = null) {
+  if (inCockpit || S.set.render !== 'native' || !NE.supported()) return false;
+  if (openingCockpit || nativeLaunchDialog) return true;
+  openingCockpit = true;
+  const ticket = { cancelled: false, invoked: false };
+  nativeLaunchTicket = ticket;
+  showNativeLaunch({ stage: 'controller' });
+  try {
+    const st = await NE.status();
+    if (ticket.cancelled) return true;
+    if (!st.pilot || !st.pilotDeferred) throw new Error('请更新桌面版后使用原生驾驶');
+    if (st.pilotVisible) dismissNativeLaunch();
+    if (kind === 'match') {
+      matchInCockpit = true;
+      clearInterval(roomsTimer);
+      matchClose();
+    }
+    const keys = new Set([S.set.fit, ...S.set.allies.map((a) => a.fit)]);
+    const settings = { ...S.set, mouse: S.mouse, boost: myBoosts(), windowFit: keys.has('current') ? currentFit() : null,
+      windowEsiFits: esiFlightFits().filter((f) => keys.has('esi:' + f.esiId)) };
+    if (kind === 'solo' && S.set.mode === 'free') {
+      settings.foes = await Promise.all(S.set.foes.map(async (f) => {
+        const fitData = await foeFitSnapshot(f);
+        return fitData ? { ...f, fitData } : f;
+      }));
+    }
+    if (ticket.cancelled) return true;
+    ticket.invoked = true;
+    if (!(await NE.openPilot({ kind, id, settings }))) throw new Error('独立驾驶窗口未能打开');
+    if (ticket.cancelled) await NE.cancelPilot();
+    return true;
+  } catch (error) {
+    dismissNativeLaunch();
+    if (kind === 'match') { matchInCockpit = false; if (root?.querySelector('#plRooms')) matchTab(); }
+    if (!ticket.cancelled) ctx.showToast(`打开驾驶窗口失败：${error?.message || error}`, 'error', 5000);
+    return true;
+  } finally {
+    nativeLaunchTicket = null;
+    openingCockpit = false;
+  }
+}
 async function fitFor(ship, key) {
-  if (key === 'current') return ctx.getFit();
+  if (key === 'current') return currentFit();
   if (key === 'pub') return S.set.pfit?.fit?.ship === ship ? S.set.pfit.fit : null;
   if (key === 'hull') return { id: null, name: '', ship, slots: { high: [], mid: [], low: [], rig: [], sub: [] }, drones: [], implants: [] };
   if (key.startsWith('saved:')) return ctx.savedFits().find((x) => String(x.id) === key.slice(6)) || null;
-  if (key.startsWith('esi:')) return (S.esiFits || []).find((x) => String(x.esiId) === key.slice(4)) || null;
+  if (key.startsWith('esi:')) return esiFlightFits().find((x) => String(x.esiId) === key.slice(4)) || null;
   return null;   // 常见装配
+}
+async function foeFitFor(foe) {
+  if (foe.fit === 'shared' || (inCockpit && foe.fitData)) return foe.fitData || null;
+  const fit = await fitFor(foe.ship, foe.fit);
+  return Number(fit?.ship) === foe.ship ? fit : foe.fitData || null;
+}
+async function foeFitSnapshot(foe) {
+  if (foe.fit === 'kb' || foe.fit === 'hull') return null;
+  const fit = await foeFitFor(foe);
+  return fit ? { ...ctx.normalize(fit), name: fit.name || '' } : null;
+}
+function prepareEnemyAmmo(fit) {
+  const { data, FE } = ctx;
+  let stock = null, supplied = false;
+  const ammoByWeapon = new Map();
+  for (const slot of fit.slots.high || []) {
+    if (!slot || slot.state === 'offline') continue;
+    const weapon = data.types.get(slot.type);
+    if (!weapon?.activatable || (!weapon.turret && !weapon.launcher)) continue;
+    const loaded = data.types.get(slot.charge);
+    if (loaded && FE.chargeFits(weapon, loaded)) continue;
+    stock ||= [...data.types.values()].filter((item) => item.category === FE.CAT.charge && item.market && item.meta === 1
+      && FE.DAMAGE.some((attribute) => (item.attrs.get(attribute) || 0) > 0)).sort((a, b) => a.id - b.id);
+    if (!ammoByWeapon.has(weapon.id)) ammoByWeapon.set(weapon.id, stock.find((ammo) => FE.chargeFits(weapon, ammo)));
+    const fallback = ammoByWeapon.get(weapon.id);
+    slot.charge = fallback?.id ?? null;
+    supplied ||= Boolean(fallback);
+  }
+  return supplied;
+}
+async function foePilotRow(foe) {
+  const fit = await foeFitFor(foe);
+  return ctx.pilotRow(foe.ship, fit ? ctx.normalize(fit) : null, fit?.name || (foe.fit === 'hull' ? '空船' : ''), { prepareEnemyAmmo });
 }
 async function launch() {
   if (S.loading) return;
+  if (await openCockpit('solo') || S.loading) return;
   if (S.set.mode !== 'free') { launchSite(); return; }
   S.tut = null;
   tutStop();
@@ -625,13 +877,14 @@ async function launch() {
     const mine = await ctx.pilotRow(S.set.ship, fit ? ctx.normalize(fit) : null, fit?.name || '', { self: true, boosters: myBoosts() });
     S.fitLabel = mine.row.label || fit?.name || '';
     if (!mine.row.unit) throw new Error('这个装配算不出属性');
-    // 同型敌人只算一次装配
+    // 同型且同装配的敌人只计算一次。
     const foes = [];
     const cache = new Map();
     const bare = new Set();   // 击杀记录里没有装配、只能空船出场的敌人（不会开火）：起飞后提示
     for (const f of S.set.foes) {
-      if (!cache.has(f.ship)) cache.set(f.ship, ctx.pilotRow(f.ship));
-      const r = await cache.get(f.ship);
+      const k = JSON.stringify([f.ship, f.fit, f.fitData || null]);
+      if (!cache.has(k)) cache.set(k, foePilotRow(f));
+      const r = await cache.get(k);
       if (r.row.unit) foes.push({ ...r.row, id: 'f' + foes.length, count: f.count });
       if (!ctx.FE.SLOTS.some((s) => r.row.fit?.slots?.[s]?.length)) bare.add(typeName(f.ship));
     }
@@ -652,7 +905,7 @@ async function launch() {
   } catch (error) {
     S.loading = false;
     renderSetup();
-    ctx.showToast('起飞失败：' + error.message, 'error', 4000);
+    launchFailure(error);
   }
 }
 // 场景（pilot-site.js）：死亡空间复合体 / 深渊。没有开局敌人，进房间按刷怪表刷 NPC；深渊没有天体
@@ -675,13 +928,22 @@ async function launchSite() {
     if (def.allow && !def.allow.includes(grp)) throw new Error('深渊（巡洋舰）只允许巡洋舰进入，不含战略巡洋舰');
     if (def.deny?.includes(grp)) throw new Error('这个复合体不允许旗舰进入');
     if (def.solo && S.set.allies.length) throw new Error('深渊（巡洋舰）只能 1 艘船进入，先移除队友');
-    // 天气：深渊天气对玩家的加成走装配计算的环境效果（和装配页的天象同一套），飞完还原
+    // 出发时使用普通空间属性，并在进入口袋前准备同装配的天气属性。
     S.envSave = ctx.FE.getEnv().slice();
-    ctx.FE.setEnv(def.kind === 'abyss' && def.weather ? [def.weather] : []);
+    ctx.FE.setEnv([]);
     const fit = await fitFor(S.set.ship, S.set.fit);
     const mine = await ctx.pilotRow(S.set.ship, fit ? ctx.normalize(fit) : null, fit?.name || '', { self: true, boosters: myBoosts() });
     S.fitLabel = mine.row.label || fit?.name || '';
     if (!mine.row.unit) throw new Error('这个装配算不出属性');
+    const abyss = def.kind === 'abyss';
+    let changeWeather;
+    if (abyss && def.weather) {
+      ctx.FE.setEnv([def.weather]);
+      const weatherFit = await ctx.pilotRow(S.set.ship, mine.row.fit, S.fitLabel, { self: true });
+      ctx.FE.setEnv([]);
+      if (!weatherFit.row.unit) throw new Error('这个装配算不出深渊天气下的属性');
+      changeWeather = (inside) => applySiteWeather(inside ? weatherFit : mine, inside ? [def.weather] : []);
+    }
     const allies = [], cache = new Map();
     for (const a of S.set.allies) {
       const k = a.ship + '|' + a.fit;
@@ -691,17 +953,34 @@ async function launchSite() {
     }
     await loadSys();
     S.loading = false;
-    start(mine, [], allies, { dist: 0, cel: def.kind === 'abyss' ? [] : null, sky: def.sky, msg: def.kind === 'abyss' ? '已进入深渊空间' : '已到达复合体入口', site: true });
+    const originSky = SKIES.includes(S.set.sky) ? S.set.sky : SKIES[0];
+    start(mine, [], allies, { dist: 0, cel: abyss ? [] : null, sky: abyss ? originSky : def.sky,
+      msg: abyss ? '已到达训练入口' : '已到达复合体入口', site: true, max: abyss ? Infinity : 3600,
+      siteAssets: ST.siteFlightAssets(def) });
     S.b.hold = true;   // 敌人打光了也不结束，由场景判定（清完最后一个房间 / 起源导管）
     sideMsg(mine.side);
-    ST.siteStart(def);
+    ST.siteStart(def, originSky, changeWeather);
     for (let i = S.names.length; i < S.b.units.length; i++) S.names.push(typeName(S.b.units[i].r.row.ship));
   } catch (error) {
     S.loading = false;
     if (S.envSave) { ctx.FE.setEnv(S.envSave); S.envSave = null; }
     renderSetup();
-    ctx.showToast('起飞失败：' + error.message, 'error', 4000);
+    launchFailure(error);
   }
+}
+function applySiteWeather(fit, effects) {
+  const u = S.me, previous = u.t;
+  ctx.FE.setEnv(effects);
+  S.on = fit.row.unit;
+  S.off = fit.off || fit.row.unit;
+  S.variant = fit.variant || (() => S.on);
+  S.calc = fit.row.calc;
+  S.ovCalc = fit.ovCalc || null;
+  S.ovCache.clear();
+  u.t = S.variant(S.auto, S.charges, S.mode);
+  R.beforeStep();
+  u.hp = u.hp.map((hp, i) => previous.max[i] ? hp / previous.max[i] * u.t.max[i] : u.t.max[i]);
+  u.cap = previous.cap.max ? u.cap / previous.cap.max * u.t.cap.max : u.t.cap.max;
 }
 // 深渊导管：画面闪一下白（客户端过导管是一段跃迁隧道动画，这里简化成淡入淡出）
 function siteFade() {
@@ -717,6 +996,7 @@ const hullFit = (ship) => ({ id: null, name: '', ship, slots: { high: [], mid: [
 async function launchTut(id) {
   const sp = tutSpec(id);
   if (!sp || S.loading) return;
+  if (await openCockpit('tutorial', id) || S.loading) return;
   S.tut = id;
   tutStop();
   S.loading = true;
@@ -747,7 +1027,7 @@ async function launchTut(id) {
     S.loading = false;
     S.tut = null;
     renderSetup();
-    ctx.showToast('起飞失败：' + error.message, 'error', 4000);
+    launchFailure(error);
   }
 }
 function start(mine, foes, allies = [], o = {}) {
@@ -763,7 +1043,7 @@ function start(mine, foes, allies = [], o = {}) {
   me.unit = R.prep(mine);
   // 星空先定下来：天体（星系）跟着星空走
   S.sky = o.sky || (SKIES.includes(S.set.sky) ? S.set.sky : SKIES[Math.floor(Math.random() * SKIES.length)]);
-  const b = createBattle({ A: [me, ...allies], B: foes }, { cel: o.cel || celOf(SYS?.systems?.[S.sky], SYS?.types, window.I18N?.lang === 'en' ? SYS?.typesEn : null), dist: o.dist ?? S.set.dist, moveA: 'orbit', moveB: 'orbit', focus: 'weak', logi: true, ewar: true, cap: true, max: 3600, record: true, droneUnits: true, seed: (Math.random() * 2 ** 31) | 0, onHit: logHit, onDrain: logDrain });
+  const b = createBattle({ A: [me, ...allies], B: foes }, { cel: o.cel || celOf(SYS?.systems?.[S.sky], SYS?.types, window.I18N?.lang === 'en' ? SYS?.typesEn : null), dist: o.dist ?? S.set.dist, moveA: 'orbit', moveB: 'orbit', noAutoRetreatSide: !o.site && !S.tut ? 'B' : undefined, focus: 'weak', logi: true, ewar: true, cap: true, max: o.max ?? 3600, record: true, droneUnits: true, seed: (Math.random() * 2 ** 31) | 0, onHit: logHit, onDrain: logDrain });
   S.b = b;
   const calc = mine.row.calc;
   const maxLocks = Math.max(1, Math.min(calc?.ship?.attr(192) || 5, calc?.char?.attr(192) || 5));
@@ -776,11 +1056,19 @@ function start(mine, foes, allies = [], o = {}) {
   S.gm = S.set.cheat && !S.tut ? { ...Object.fromEntries(GM_TOGGLES.map((k) => [k, Boolean(S.set.gmo?.[k])])), speed: 1 } : null;
   S.gmFoes = true;
   if (S.gm && !o.site) b.hold = true;
-  enter(o.msg || `${typeName(S.set.ship)} 已就位，敌人在 ${S.set.dist} km 外`);
+  enter(o.msg || `${typeName(S.set.ship)} 已就位，敌人在 ${S.set.dist} km 外`, o.siteAssets);
 }
 // 进入飞行画面（单机、匹配共用）
-function enter(msg) {
-  Object.assign(S, { t: S.b.t, paused: false, sel: -1, log: [], killN: S.b.kills.length, lastAct: S.me?.pilot?.active || null, logAt: 0, ended: false, ovAt: 0 });
+function enter(msg, siteAssets = null) {
+  S.flightAssets = flightAssetPlan(S.b, S.me, S.sky, siteAssets);
+  Object.assign(S, { t: S.b.t, paused: false, sel: -1, selC: -1, log: [], killN: S.b.kills.length, lastAct: S.me?.pilot?.active || null, logAt: 0, ended: false, ovAt: 0,
+    ewar: new Map(), nativeBuffs: [],
+    nativeOutcome: null, nativeNotice: null, nativeHover: null, nativeTip: null, nativePopup: null,
+    nativeReadyAt: 0, nativeLoadFrameAt: -Infinity, nativeLeaveUntil: 0 });
+  clearTimeout(IND.sTimer);
+  clearTimeout(IND.tTimer);
+  Object.assign(IND, { short: null, temp: null, warp: null, cur: null });
+  resetFlightInput();
   const pref = Math.round((S.on.pref || 5000) / 500) * 500;
   S.orbit = S.orbit || Math.min(pref, 20000);
   S.keep = S.keep || pref;
@@ -812,6 +1100,7 @@ function brkPath(type) {
   return p && p !== 'none' ? p : null;
 }
 const typeIcon = (type, fb) => { const p = brkPath(type); return p ? `${UI}${p}?v=1` : brkSrc(fb); };
+const shipBrkPath = (type) => brkPath(type) || 'shared/brackets/frigate_16.png';
 
 // ---------- 窗口（像游戏里一样：拖标题栏移动、拖右下角缩放、最小化、关闭，左侧 Neocom 重新打开；位置记在本机）----------
 // 默认位置按画面大小算：r = 离右边，b = 离下边
@@ -952,6 +1241,7 @@ function neocomHtml() {
 // 按保存的位置（没有就用默认）摆放，并限制在画面里
 // 全屏：只把驾驶画面（#plStage）铺满屏幕，去掉网站导航和页边。贴着右边 / 下边的窗口切换后仍贴着
 function toggleFull() {
+  if (ownNativeWindow()) { NE.toggleFullscreen(); return; }
   const stage = root.querySelector('#plStage');
   if (!stage) return;
   stage.dataset.fw = stage.clientWidth; stage.dataset.fh = stage.clientHeight;
@@ -1227,20 +1517,25 @@ function renderStage() {
   FL.renderFleet(true);
   SC.bindScanWin(stg);
   requestAnimationFrame(ovLine);
-  import('./sim-3d.js?v=v97').then((m) => {
-    const host = root.querySelector('#pl3d');
-    if (!host || !S.b) return;
+  const battle = S.b;
+  const isCurrentStage = () => stg.isConnected && S.b === battle && root?.querySelector('#plStage') === stg;
+  import('./sim-3d.js?v=v109').then((m) => {
+    if (!isCurrentStage()) return;
+    const host = stg.querySelector('#pl3d');
     S.view = m.createView(host, {
       onPick: (i, e) => { if (S.mv && (i < 0 || S.mv.state === 'y')) { mvAddPoint(); return; } if (S.mv) mvAbort(); pickUnit(i, e); },
       onDblEmpty: (d) => { if (!S.mv) cmd({ cmd: 'dir', dir: d, tgt: null }); },
       // 天体：图标按总览页签过滤；点击选中（S / Q 加点击 = 跃迁 / 接近），双击同总览；选中 / 悬停时写名字和距离
       // 跃迁隧道：自己的船在跃迁中时给出方向、速度比（÷ 3 AU × 跃迁速度倍率）、淡入淡出、镜头抖动强度
-      warpFx: () => warpFx(),
+      warpFx,
+      abyssIngress: () => S.site?.abyss && S.site.t0 === null,
+      abyssCollapseAt: () => S.site?.collapseAt,
       self: () => S.me?.i ?? -1,
       onPickCel: (c, e) => { if (S.mv) mvAbort(); pickCel(c, e); },
       onDblCel: (c) => celDbl(c),
-      celShown: (c) => { const x = S.b?.cel[c]; return Boolean(x) && !ovPvp() && ovShowsGroup(x.group) && !ST.celHidden(x); },
+      celShown: (c) => flightCelShown(S.b?.cel[c]),
       unitShown: (i) => { const v = S.b?.units[i]; return !v || (onGrid(v) && !(v.lootBox && !v.alive)); },
+      nativeUnitOnGrid: (i) => !S.site || !S.b?.units[i] || onGrid(S.b.units[i]),
       celName: (c) => { const x = S.b?.cel[c]; return x && S.me ? `${x.name}  ${fmtDist(celDist(S.me, x))}` : ''; },
       onFollowDbl: false,
       nameOf: (i) => (i === S.sel ? S.names[i] : ''),
@@ -1255,8 +1550,9 @@ function renderStage() {
         e.preventDefault(); hideHint(); closeMenus(); S.cm = items; cmenuAt(e);
       }
     }, { brackets: brkPath, ui: UI, quality: 'auto', skybox: `${UI}sky/${S.sky}/`, fx: `${UI}fx/`, post: true, fov: 1.0,
+      nativeController: ownNativeWindow(),
       starfield: SYS?.systems?.[S.sky] ? { seed: SYS.systems[S.sky].con, sec: SYS.systems[S.sky].sec } : null });   // 近处闪烁星精灵：星座 ID 做种子（深渊等非已知空间没有）   // 客户端环绕镜头 default_fov = 1.0 弧度（「镜头动态移动」关着时）
-    if (!S.view) { S.noView = tr('这个浏览器不支持 3D（WebGL）'); return; }
+    if (!S.view) { S.noView = tr('这个浏览器不支持 3D（WebGL）'); if (ownNativeWindow()) cockpitFailure(S.noView); return; }
     // 指定空间点航行（客户端 navigation.py + positionalControl）：按住 Q、鼠标在太空里且没按键时开始；左键拖动（转镜头）取消；
     // 鼠标离开太空且第一点还没定时取消；右键取消
     host.addEventListener('pointermove', (e) => {
@@ -1274,26 +1570,37 @@ function renderStage() {
     S.view.setOwnSide?.(S.me?.side);
     S.view.follow(S.me?.i ?? 0);
     if (S.envFx) S.view.setEnvFx?.(S.envFx);   // 场景房间的边界 / 气云 / 天气云层（视图是异步建的，进房间时可能还没好）
+    if (!ownNativeWindow()) S.view.preloadFlight?.(S.flightAssets);
     applyTac();
-    nativeStart();
-  }).catch(() => { S.noView = tr('3D 画面加载失败'); });
+    nativeStart(stg, isCurrentStage);
+  }).catch((error) => {
+    if (!isCurrentStage()) return;
+    console.error('驾驶模拟视图初始化失败', error);
+    S.noView = tr('3D 画面加载失败');
+    if (ownNativeWindow()) cockpitFailure(S.noView);
+  });
   startLoop();
 }
-// 原生引擎（桌面版可选组件，native-engine.js）：选了「原生引擎」时另开一个 CCP 开源引擎（trinity）的窗口画这一局，
-// 镜头、船位等每帧从这里的 3D 视图同步过去（sim-3d nativeOut）；飞行界面不加任何东西。
+// 独立窗口使用 Trinity 原生控件，隐藏页运行同一套驾驶模拟。旧桌面壳仍可另开同步预览。
 // 组件在设置页选中时就开始下载 / 检查新版本（进度写在选项下面），起飞时还没好就等它好了再接上
 function nativePrepare() {
   if (S.nativeJob) return S.nativeJob;
   const note = (txt) => { S.nativeNote = txt; const el = root?.querySelector('#plNativeNote'); if (el) el.textContent = txt; };
+  reportNativeLaunch({ stage: 'component' });
   S.nativeJob = (async () => {
     const st = await NE.status();
     note(st.installed ? '检查组件版本' : '准备下载');
     let ver = st.installed;
     try {
       ver = await NE.install((d) => {
-        if (d.stage === 'download' && d.total) note(`下载 ${Math.floor((d.done / d.total) * 100)}%`);
+        if (d.stage === 'download' && d.total) {
+          note(`下载 ${Math.floor((d.done / d.total) * 100)}%`);
+          // Native progress events carry a bounded percentage rather than large byte counts.
+          reportNativeLaunch({ stage: 'download', done: Math.floor(d.done / d.total * 100), total: 100 });
+        }
         else if (d.stage === 'verify') note('校验中');
         else if (d.stage === 'extract') note('解压中');
+        if (d.stage === 'verify' || d.stage === 'extract') reportNativeLaunch({ stage: d.stage });
       });
     } catch (e) {
       if (!st.installed) { note(`原生引擎：${e?.message || e}`); throw e; }   // 查不到新版本（离线等）就用已装的
@@ -1305,29 +1612,144 @@ function nativePrepare() {
   return S.nativeJob;
 }
 const nativeUiFlag = () => { try { return localStorage.getItem('eve-native-ui') === '1'; } catch { return false; } };
-async function nativeStart() {
-  if (S.set.render !== 'native' || !NE.supported() || NE.running()) return;
-  const view = S.view;
+const ownNativeWindow = () => inCockpit && S.set.render === 'native';
+let nativeLaunchProgress = '';
+function reportNativeLaunch(progress) {
+  if (!ownNativeWindow() || NE.pilotWindowVisible()) return;
+  const signature = JSON.stringify(progress);
+  if (signature === nativeLaunchProgress) return;
+  nativeLaunchProgress = signature;
+  NE.pilotProgress(progress).catch(() => {});
+}
+function cockpitFailure(message) { return NE.failPilot(String(message || '原生驾驶窗口启动失败')).catch(() => {}); }
+function launchFailure(error) {
+  const message = `起飞失败：${error?.message || error}`;
+  if (ownNativeWindow()) cockpitFailure(message); else ctx.showToast(message, 'error', 4000);
+}
+function closeCockpit() {
+  if (S.nativeClosing) return;
+  S.nativeClosing = true;
+  save();
+  NE.closePilot().catch((error) => {
+    S.nativeClosing = false;
+    cockpitFailure(error?.message || '原生驾驶窗口无法关闭');
+  });
+}
+function cockpitSourceSize(stage, size) {
+  const [w, h] = size || [];
+  if (!w || !h) return;
+  const scale = Math.min(1, window.innerWidth / w, window.innerHeight / h);
+  Object.assign(stage.style, { inset: '0 auto auto 0', width: `${Math.floor(w * scale)}px`, height: `${Math.floor(h * scale)}px` });
+}
+let controllerSink = null;
+const controllerView = {
+  nativeScene: () => S.view?.nativeScene?.() || null,
+  setNative(sink) {
+    controllerSink = sink;
+    S.view?.setNative(sink);
+  },
+};
+async function nativeStart(stage, isCurrentStage) {
+  if (S.set.render !== 'native' || !NE.supported()) return;
+  const playable = ownNativeWindow();
+  const view = playable ? controllerView : S.view;
+  const isCurrent = playable ? () => Boolean(root?.isConnected && ownNativeWindow())
+    : () => Boolean(view && S.view === view && isCurrentStage());
+  if (playable && controllerSink && S.view) {
+    S.view.setNative(controllerSink);
+    NE.prepareFlightPreflight(S.flightAssets, nativeFlightManifest);
+    const scene = S.view.nativeScene?.();
+    if (scene) controllerSink.scene(scene);
+    if (S.nativeStatus?.viewport) cockpitSourceSize(stage, S.nativeStatus.viewport);
+    S.nativeReadyAt = performance.now();
+  }
+  if (NE.running() || !view) return;
   try {
     if (!S.nativeVer) await nativePrepare();
-    if (!view || S.view !== view) return;   // 等下载时已经退出这一局
-    S.nObjSig = S.nTgtKey = null;   // 新连上的原生窗口要收到整份括号清单
+    if (!isCurrent() || NE.running()) return;
+    if (playable) {
+      S.nativeStatus = null;
+      reportNativeLaunch({ stage: 'engine' });
+    }
     await NE.connect(view, {
       gfx: S.set.gfx,
-      // 界面模式（整局在原生窗口里，开发中）：先只给本机开了 localStorage eve-native-ui = 1 的用，界面做齐了再放到设置里
-      ui: nativeUiFlag(),
+      mouse: playable ? S.mouse : null,
+      ui: playable || nativeUiFlag(),
+      playable,
+      flightPlan: S.flightAssets,
+      buildFlightManifest: nativeFlightManifest,
+      isCurrent,
+      onUiChange: (enabled) => {
+        if (!isCurrent()) return;
+        nativeServiceSignature = '';
+        nativeServiceAt = -Infinity;
+        if (enabled) {
+          S.nObjSig = S.nTgtKey = S.nWndKey = null;
+          if (playable) {
+            S.nativeReadyAt = performance.now();
+            S.nativeLoadFrameAt = -Infinity;
+            NE.pilotMouseSettings(S.mouse);
+          }
+        }
+        rescheduleLoop();
+      },
+      onStatus: (status) => {
+        if (!playable || !isCurrent()) return;
+        S.nativeStatus = status;
+        const surface = root.querySelector('#plStage');
+        if (surface) cockpitSourceSize(surface, status.viewport);
+        const launch = status.launch;
+        if (launch && !launch.visible) {
+          if (launch.stage === 'ships' && status.ships === 0) S.view?.retryNativeShips?.();
+          const progress = { stage: launch.stage };
+          if (launch.stage === 'ships' && status.ships > 0) {
+            progress.done = status.built;
+            progress.total = status.ships;
+          }
+          const preflight = NE.flightPreflightStatus();
+          if (preflight?.state === 'working') {
+            progress.stage = 'preflight';
+            progress.pendingLoads = preflight.pending;
+          } else if (launch.stage === 'resources' && launch.pendingLoads > 0) progress.pendingLoads = launch.pendingLoads;
+          reportNativeLaunch(progress);
+        }
+      },
+      onRevealed: () => {
+        if (!playable || !isCurrent() || S.nativeClosing) return;
+        // The native host rechecks readiness before showing. Accept input with the reveal ACK.
+        const preflight = NE.flightPreflightStatus();
+        if (!S.ready && (!preflight || preflight.state === 'ready') && S.b && root.querySelector('#plStage')) finishPilotLoad(performance.now());
+        NE.pilotRevealed().catch((error) => cockpitFailure(error?.message || error));
+      },
       onAct: nativeAct,
-      // 原生窗口关了 / 崩了：画面本来就还在网页里画，提示一句（出错时「提交工单」附上原生引擎日志）
-      onExit: (m) => { if (m) { const [t, k, d] = NE.exitNotice(m); ctx.showToast(t, k, k === 'error' ? 10000 : 4000, d); } },
-      onWarn: (t) => ctx.showToast(t, 'info', 6000),
+      onPilotServiceAction: nativePilotServiceAction,
+      onKey: (e) => onKey(e, true),
+      onInputReset: () => { if (isCurrent()) resetFlightInput(); },
+      onFailure: cockpitFailure,
+      onExit: (m) => {
+        if (!m || !isCurrent()) return;
+        const [t, k, d] = NE.exitNotice(m);
+        if (playable) {
+          if (m.killed) cockpitFailure(`原生驾驶窗口未能接收飞行状态，通信已中断（退出码 ${m.codeText ?? '?'}）`);
+          else if (m.code === 0) closeCockpit();
+          else cockpitFailure(`原生驾驶窗口退出（退出码 ${m.codeText ?? '?'}）`);
+        } else ctx.showToast(t, k, k === 'error' ? 10000 : 4000, d);
+      },
+      onWarn: (t) => { if (!playable && isCurrent()) ctx.showToast(t, 'info', 6000); },
     });
   } catch (e) {
+    if (!isCurrent()) return;
     const [t, k, d] = NE.errorNotice(e);
-    ctx.showToast(t, k, 10000, d);
+    if (playable) cockpitFailure(t); else ctx.showToast(t, k, 10000, d);
   }
 }
 function disposeView() {
-  NE.disconnect();
+  if (nativeServiceBattle && NE.pilotServicesReady()) NE.pilotServices({ flight: null, scan: null, fleet: null });
+  nativeServiceBattle = null;
+  nativeServiceSignature = '';
+  nativeInventoryViews.clear();
+  if (ownNativeWindow()) { S.view?.setNative(null); S.nativeStatus = null; }
+  else NE.disconnect();
   S.jumpFx?.cancel();
   S.jumpFx = null;
   S.view?.dispose();
@@ -1337,11 +1759,29 @@ function disposeView() {
   S.load0 = performance.now();
 }
 
-// ---------- 开局加载：模型、星空、特效贴图、界面贴图都好了才开始（最多等 40 秒）----------
+// ---------- 开局加载：支持预载的渲染链路等选定场景资源通过检查才启动 ----------
 function checkLoad(now) {
+  const playable = ownNativeWindow();
+  if (playable) {
+    const missing = S.view?.nativeCatalogIssue?.();
+    if (missing?.length) {
+      S.nativeClosing = true;
+      const names = missing.map((id) => typeName(id) || `#${id}`);
+      cockpitFailure(`原生舰船目录缺少模型：${names.join('、')}`);
+      return false;
+    }
+  }
   const bar = root.querySelector('#plLoadBar'), txt = root.querySelector('#plLoadTxt');
   const ui = PRELOAD.filter((p) => { const im = tex(p); return im.complete; }).length;
   const v = S.view?.loadState?.();
+  const preflight = playable ? NE.flightPreflightStatus() : v?.preflight;
+  const assetsReady = !preflight || preflight.state === 'ready';
+  if (preflight?.state === 'failed') {
+    const error = new Error(`场景资源准备失败${preflight.error ? `：${preflight.error}` : ''}`);
+    if (playable) { S.nativeClosing = true; cockpitFailure(error.message); }
+    else { S.b = S.me = S.match = null; renderSetup(); launchFailure(error); }
+    return false;
+  }
   const parts = [ui / PRELOAD.length];
   let msg = '加载界面贴图';
   if (v) {
@@ -1350,11 +1790,30 @@ function checkLoad(now) {
     else if (!v.sky) msg = tr('加载星空');
     else if (!v.fx) msg = tr('加载特效');
   } else parts.push(0, 0, 0);
+  if (!assetsReady) {
+    msg = '正在准备选定场景资源';
+    if (preflight.total > 0) msg += ` ${preflight.done} / ${preflight.total}`;
+  }
   const f = parts.reduce((a, b) => a + b, 0) / 4;
   if (bar) bar.style.width = (f * 100).toFixed(1) + '%';
   if (txt) txt.textContent = S.noView || tr(msg);
-  const done = (v && f >= 0.999) || S.noView || now - S.load0 > 40000;
+  if (playable && assetsReady && S.nativeStatus?.launch?.ready && !NE.pilotWindowVisible()) {
+    reportNativeLaunch({ stage: 'ready' });
+    NE.revealPilotWindow();
+  }
+  const nativeReady = assetsReady && NE.uiMode() && NE.pilotWindowVisible() && S.nativeStatus?.ships > 0
+    && S.nativeStatus.built >= S.nativeStatus.ships && !S.nativeStatus.busy;
+  if (playable && !preflight && !nativeReady && S.nativeReadyAt && now - S.nativeReadyAt > 90000) {
+    S.nativeClosing = true;
+    cockpitFailure('原生战场加载超时，请检查本机舰船资源后重新起飞');
+    return false;
+  }
+  const done = playable ? nativeReady : assetsReady && (Boolean(v && f >= 0.999) || S.noView || now - S.load0 > 40000);
   if (!done) return false;
+  return finishPilotLoad(now);
+}
+
+function finishPilotLoad(now) {
   S.ready = true;
   S.last = now;
   const box = root.querySelector('#plLoading');
@@ -1436,8 +1895,30 @@ function indUpdate(blink) {
 }
 // 正文各行（客户端跃迁提示 = 「目的地：…<br>距离：…」）
 const indLines = (d) => [d.text ? tr(d.text) : '', d.dist != null ? tr(`距离：${fmtDist(d.dist)}`) : ''].filter(Boolean);
+function finishedNativeTutorial() {
+  return S.tut && root?.querySelector('#plTut .pl-ip-obj.ok, #plTut .pl-ip-obj.fail');
+}
 // 原生窗口里的同一个提示（hud.py ActionIndication）：b 是闪光计数，变了原生那边闪一下
 function nativeInd() {
+  if (ownNativeWindow()) {
+    if (S.nativeOutcome) return { cap: S.nativeOutcome.title, text: S.nativeOutcome.lines };
+    if (!S.ready) {
+      if (!NE.pilotWindowVisible()) return null;
+      const st = S.nativeStatus;
+      const detail = st?.busy || (st?.ships > 0 ? `${tr('舰船资源')} ${st.built}/${st.ships}` : tr('正在准备舰船资源'));
+      return { cap: tr('正在准备战场…'), text: [detail], prog: st?.ships > 0 ? st.built / st.ships : null };
+    }
+    const lessonResult = finishedNativeTutorial();
+    if (lessonResult) {
+      const title = lessonResult.querySelector('.pl-ip-ot')?.textContent.trim() || tr('驾驶练习结束');
+      const detail = root.querySelector('#plTut .pl-ip-p')?.textContent.trim();
+      return { cap: title, text: [detail, tr('R 再练一次 · Esc 退出练习')].filter(Boolean) };
+    }
+    if (!IND.cur && S.tut) {
+      const step = root.querySelector('#plTut .pl-ip-obj')?.textContent.trim();
+      if (step) return { cap: tr('驾驶练习'), text: [step] };
+    }
+  }
   const d = IND.cur;
   return d ? { cap: tr(d.cap), text: indLines(d), icon: d.icon || null, prog: d.prog ?? null, b: IND.blinks } : null;
 }
@@ -1446,12 +1927,17 @@ function nativeInd() {
 function startLoop() {
   if (S.raf || S.rafTo) return;
   S.last = performance.now();
-  S.raf = requestAnimationFrame(tick);
+  nextFrame();
 }
 function stopLoop() { cancelAnimationFrame(S.raf); clearTimeout(S.rafTo); S.raf = S.rafTo = 0; }
-// 下一帧：平时跟着画面刷新；原生界面模式下网页被游戏窗口挡住 / 最小化时 requestAnimationFrame 会停，模拟改用定时器接着跑
+function rescheduleLoop() {
+  if (!S.raf && !S.rafTo) return;
+  stopLoop();
+  nextFrame();
+}
+// 原生界面模式的模拟靠定时器推进：WebView 被挡住时也可能暂停画面刷新。
 function nextFrame() {
-  if (NE.uiMode() && document.hidden) S.rafTo = setTimeout(() => tick(performance.now()), 16);
+  if (NE.uiMode() || ownNativeWindow()) S.rafTo = setTimeout(() => tick(performance.now()), 16);
   else S.raf = requestAnimationFrame(tick);
 }
 // 瞄准十字线（客户端 InflightLayer.sr.tcursor）：有装备在等你点目标时（targetMgr.OrderTarget → ShowTargetingCursor）显示，
@@ -1470,15 +1956,21 @@ function tcursor() {
 function tick(now) {
   S.raf = S.rafTo = 0;
   const b = S.b;
-  if (!b || !root.querySelector('#plStage')) return;
-  tcursor();
+  if (!b || S.nativeClosing || !root.querySelector('#plStage')) return;
+  const cockpit = ownNativeWindow();
+  if (!cockpit) tcursor();
   const dt = Math.min(0.25, (now - S.last) / 1000);   // 掉帧时也按真实时间走（最多补 0.25 秒）
   S.last = now;
-  if (active()) {
+  const nativeUi = NE.uiMode();
+  if (nativeUi || cockpit || active()) {
     if (!S.ready && !checkLoad(now)) {
-      // 加载中：时钟不走，画面照常画（触发模型加载、预热着色器）
-      if (S.view) { S.view.draw(0, { sel: -1, kills: [] }); S.view.render(); }
-      nextFrame();
+      // 加载中不推进模拟。原生引擎冷启动转换模型时可能暂停接收，降低重复帧和 HUD 状态的发送频率。
+      if (!cockpit || now - S.nativeLoadFrameAt >= 225) {
+        if (cockpit) S.nativeLoadFrameAt = now;
+        if (S.view) { S.view.draw(0, { sel: -1, kills: [] }); S.view.render(); }
+        if (nativeUi && cockpit) { NE.hud(nativeHudState()); nativeSpace(now); }
+      }
+      if (!S.nativeClosing) nextFrame();
       return;
     }
     if (S.match && !S.ended) matchFrame(dt);
@@ -1496,14 +1988,16 @@ function tick(now) {
     }
     const t = S.ended ? Math.min(S.t, S.endAt + 6) : Math.min(S.t, b.t);
     if (S.view) { S.view.draw(t, { sel: S.sel, selC: S.selC, kills: b.kills }); S.view.render(); }
-    if (NE.uiMode()) { NE.hud(nativeHudState()); nativeSpace(now); }
-    drawMarks();
     warpInd();
-    drawHud();
-    updHudTip();
-    drawTargets();
-    updateRack();
-    updStance();
+    if (!cockpit) {
+      drawMarks();
+      drawHud();
+      updHudTip();
+    }
+    drawTargets(!cockpit);
+    if (!cockpit) updateRack();
+    if (nativeUi) { NE.hud(nativeHudState()); nativeSpace(now); publishNativePilotServices(now); }
+    if (!cockpit) updStance();
     if (now - S.ovAt > 500) {
       S.ovAt = now;
       const sb = S.site && root.querySelector('#plSite');
@@ -1511,8 +2005,10 @@ function tick(now) {
       if (S.gm) renderGm();
       if (S.set.tac) applyTac(true);   // 射程 / 锁定距离随干扰、塔、换弹药变
       if (!root.querySelector('[data-win="ship"]')?.hidden) renderShip();
-      if (S.fleet && !S.match) FL.fleetTick(); renderOverview(); renderSel(true); renderDrones(); FL.renderFleet(); SC.renderDscan(); SC.renderProbe(); refreshTip(); ovLine(); }
-    drawMsgs(now);
+      if (S.fleet && !S.match) FL.fleetTick();
+      if (!cockpit) renderOverview();
+      renderSel(true); renderDrones(); FL.renderFleet(); SC.renderDscan(); SC.renderProbe(); refreshTip(); ovLine(); }
+    drawMsgs(now, !cockpit);
     const nc = root.querySelector('#plNeoClock');
     if (nc) { const v = new Date().toISOString().slice(11, 16); if (nc.textContent !== v) nc.textContent = v; }
     const c = root.querySelector('#plClock');
@@ -1590,7 +2086,7 @@ function ewarOnMe(u) {
   for (const v of S.b.units) {
     if (!v.alive || v === u) continue;
     if (v.target === u) {
-      for (const x of v.t.points) if (on(v, x)) add(x.str >= 2 && !x.focus ? 'scram' : 'point', v);
+      for (const x of v.t.points) if (on(v, x) && v.ratio > 0.5) add(x.str >= 2 && !x.focus && !x.noScram ? 'scram' : 'point', v);
       for (const [k, l] of [['web', v.t.webs], ['damp', v.t.damps], ['paint', v.t.paints], ['nos', v.t.noses], ['neut', v.t.neuts], ['td', v.t.tds || []], ['gd', v.t.gds || []]]) for (const x of l) if (on(v, x)) add(k, v);
     }
     if (v.rrep) v.t.remote.forEach((rep, j) => { if (v.rrep[j]?.tgt === u) add(['rs', 'ra', 'rh'][rep.layer], v); });
@@ -1641,14 +2137,25 @@ function tintIcon(src, rgb) {
   tintedIcons.set(key, c);
   return c;
 }
-function renderBuffs() {
-  const box = root.querySelector('#plBuffs'), u = S.me;
-  if (!box || !u) return;
+function updateBuffs(u) {
   const ew = u.alive ? ewarOnMe(u) : new Map();
-  S.ewar = ew;
   // 脉冲波加成和遥修一样是友方格子，倒计时圈显示加成还剩多久
   if (u.alive) for (const [k, b] of burstsOnMe()) ew.set(k, { from: new Map(), fail: new Map(), jam: { t0: b.end - b.dur, end: b.end }, burst: b });
   if (S.site) for (const [k, rows] of ST.siteBuffs(u)) ew.set(k, { from: new Map(), fail: new Map(), rows });
+  S.ewar = ew;
+  S.nativeBuffs = [...ew].map(([id, e]) => ({
+    id, icon: buffRes(id), support: BUFF_DEF.has(id), timer: e.jam ? [e.jam.t0, e.jam.end] : null,
+  })).filter((row) => row.icon);
+  if (!ownNativeWindow()) renderBuffs(ew);
+}
+function buffTooltipLines(e) {
+  const sources = (m) => [...m].sort((a, b) => b[1] - a[1]).map(([v, c]) => `${c}x  ${S.names[v.i] || typeName(v.r.row.ship)}`);
+  const boost = e.burst ? [...e.burst.buffs].map(([id, v]) => `${ctx.FE.buffText(ctx.data, [[id, v]])[0] || ''}  ${tr(fmtLeft(e.burst.end - S.b.t))}`) : [];
+  return [...sources(e.from), ...(e.fail.size ? [tr('失败的尝试'), ...sources(e.fail)] : []), ...boost, ...(e.rows || [])];
+}
+function renderBuffs(ew) {
+  const box = root.querySelector('#plBuffs');
+  if (!box) return;
   const have = new Map([...box.children].map((x) => [x.dataset.k, x]));
   for (const [k, el] of have) if (!ew.has(k)) el.remove();
   for (const [k, e] of ew) {
@@ -1665,10 +2172,7 @@ function renderBuffs() {
       else box.insertBefore(el, box.children[Math.max(0, e.from.size - 1)] || null);
     }
     // 提示：标题 + 每个来源「N x 船名」（EwarAttackerNPC2：只显示船名），ECM 另列「失败的尝试」
-    const rows = (m) => [...m].sort((a, b) => b[1] - a[1]).map(([v, c]) => `${c}x  ${S.names[v.i]}`);
-    // 脉冲波：每种加成一行「数值 名称 剩余时间」（BuffHintProvider.GetDbuffHintItemList）
-    const bRows = e.burst ? [...e.burst.buffs].map(([id, v]) => `${ctx.FE.buffText(ctx.data, [[id, v]])[0] || ''}  ${tr(fmtLeft(e.burst.end - S.b.t))}`) : [];
-    const tip = [buffHint(k), ...rows(e.from), ...(e.fail.size ? [tr('失败的尝试'), ...rows(e.fail)] : []), ...bRows, ...(e.rows || [])].join('\n');
+    const tip = [buffHint(k), ...buffTooltipLines(e)].join('\n');
     if (el.title !== tip) el.title = tip;
     // 倒计时圈（ModuleEffectTimer，倒数模式，白 0.65；电子战按钮用橙 1,0.3,0、遥修用青 0,0.8,0.8）：只有干扰（OnJamStart）有
     const tm = el.querySelector('.tm');
@@ -1690,7 +2194,7 @@ function afterStep() {
   // 装备被引擎停掉、超载过热、脉冲波加成、扰频停微曲、目标被打掉停武器：pilot-rules
   const prev = S.lastAct;
   R.afterStep();
-  renderBuffs();
+  updateBuffs(u);
   if (prev !== u.pilot.active && S.set.tac) applyTac();
   for (const k of S.b.kills.slice(S.killN || 0)) pushLog(k.unit === u.i ? '你的船被摧毁了' : `${S.names[k.unit]} 被摧毁`, k.side === u.side ? 'bad' : 'good');
   S.killN = S.b.kills.length;
@@ -1885,9 +2389,19 @@ function roomsInner() {
 }
 // 打开「匹配对战」页签：连上服务器，每 5 秒刷新一次公开房间
 let roomsTimer = 0;
+function resumeMatchLobby() {
+  if (!matchInCockpit || openingCockpit) return;
+  NE.status().then((st) => {
+    if (!st.pilotOpen && matchInCockpit && !openingCockpit) {
+      matchInCockpit = false;
+      if (root?.querySelector('#plRooms')) matchTab();
+    }
+  }).catch(() => {});
+}
 function matchTab() {
   clearInterval(roomsTimer);
-  if (!canMatch()) return;
+  if (!canMatch() || pendingCockpitLaunch?.kind === 'match') return;
+  if (matchInCockpit) { resumeMatchLobby(); return; }
   const poll = () => {
     if (!root?.querySelector('#plRooms') || S.b) { clearInterval(roomsTimer); return; }
     if (['idle', 'room', 'queued'].includes(MT.state)) matchSend({ op: 'rooms' });
@@ -1896,6 +2410,7 @@ function matchTab() {
   roomsTimer = setInterval(() => { if (!document.hidden) poll(); }, 5000);
 }
 async function matchGo(kind, code = '') {
+  if (await openCockpit('match', kind === 'join' ? `join:${code}` : kind)) return;
   if (MT.state === 'connecting') return;
   MT.err = '';
   try {
@@ -1966,8 +2481,12 @@ function matchEndBox(box) {
   const won = r.winner === my, draw = !r.winner;
   const why = { kill: won ? '对方全部被击毁' : draw ? '双方同归于尽' : '我方全部被击毁', time: '时间到，按剩余血量比例判定', away: won ? '对方掉线超过 60 秒' : '我方掉线超过 60 秒', error: '服务器出错，本局作废', lost: '与服务器断开，对局已结束' }[r.reason] || '';
   const st = (r.stats || []).find((x) => x.p === X.you);
-  box.innerHTML = `<div class="pl-win pl-w pl-end-win"><h3>${won ? '胜利' : draw ? '平局' : '失败'}</h3>
-    <p>${esc(why)} · 用时 ${Math.floor((r.t || 0) / 60)} 分 ${Math.round((r.t || 0) % 60)} 秒${st ? ` · 造成伤害 ${ctx.formatNumber(st.dealt)} · 受到伤害 ${ctx.formatNumber(st.taken)}` : ''}</p>
+  const title = won ? '胜利' : draw ? '平局' : '失败';
+  const details = `${why ? `${why} · ` : ''}用时 ${Math.floor((r.t || 0) / 60)} 分 ${Math.round((r.t || 0) % 60)} 秒${st ? ` · 造成伤害 ${ctx.formatNumber(st.dealt)} · 受到伤害 ${ctx.formatNumber(st.taken)}` : ''}`;
+  S.nativeOutcome = { title: tr(title), lines: [tr(details), tr('Esc 返回设置')] };
+  if (!box) return;
+  box.innerHTML = `<div class="pl-win pl-w pl-end-win"><h3>${esc(title)}</h3>
+    <p>${esc(details)}</p>
     <div><button type="button" class="btn btn-primary" data-pl-exit>返回设置</button></div></div>`;
 }
 function end() {
@@ -1977,13 +2496,21 @@ function end() {
   if (S.tut && tutEnd()) return;
   const won = S.me.alive;
   const box = root.querySelector('#plEnd');
-  if (!box) return;
   if (S.match) { matchEndBox(box); return; }
   const kills = S.b.kills.filter((k) => k.side === 'B' && !k.drone).length;
-  const title = S.site ? (won && S.siteEnd?.won ? S.siteEnd.text : won ? '时间到' : '你的船被摧毁了') : won ? '敌人全部被消灭' : '你的船被摧毁了';
-  box.innerHTML = `<div class="pl-win pl-w pl-end-win"><h3>${title}</h3>
+  const opponents = S.b.units.filter((u) => u.side !== S.me.side && !u.isDrone);
+  const title = !won ? '你的船被摧毁了' : S.site ? (S.siteEnd?.won ? S.siteEnd.text : '时间到')
+    : opponents.some((u) => u.alive) ? '战斗结束' : opponents.some((u) => u.escaped) ? '敌人已撤离' : '敌人全部被消灭';
+  const elapsed = S.site?.abyss && S.site.t0 != null ? Math.max(0, S.b.t - S.site.t0) : S.b.t;
+  const details = `用时 ${Math.floor(elapsed / 60)} 分 ${Math.round(elapsed % 60)} 秒 · 击毁 ${kills} 艘 · 造成伤害 ${ctx.formatNumber(Math.round(S.me.r.dealt))} · 受到伤害 ${ctx.formatNumber(Math.round(S.me.r.taken))}`;
+  S.nativeOutcome = { title: tr(title), lines: [
+    ...(S.site?.collapseAt != null ? [tr('深渊跃迁力场崩塌')] : []),
+    tr(details), tr('R 再来一次 · Esc 返回设置'),
+  ], siteResult: ST.nativeSiteSummary() };
+  if (!box) return;
+  box.innerHTML = `<div class="pl-win pl-w pl-end-win"><h3>${esc(title)}</h3>
     ${S.site?.def ? `<p>${esc(window.I18N?.lang === 'en' ? S.site.def.en : S.site.def.name)} · ${ST.siteSummary()}</p>` : ''}
-    <p>用时 ${Math.floor(S.b.t / 60)} 分 ${Math.round(S.b.t % 60)} 秒 · 击毁 ${kills} 艘 · 造成伤害 ${ctx.formatNumber(Math.round(S.me.r.dealt))} · 受到伤害 ${ctx.formatNumber(Math.round(S.me.r.taken))}</p>
+    <p>${esc(details)}</p>
     <div><button type="button" class="btn btn-primary" data-pl-restart>再来一次</button> <button type="button" class="btn btn-ghost" data-pl-exit>返回设置</button></div></div>`;
 }
 
@@ -1993,7 +2520,13 @@ const WARP_DISTS = [0, 10000, 20000, 30000, 50000, 70000, 100000];
 const WARPD_KEY = 'eve-pilot-warpd';
 const warpD = () => { const v = Number(ctx.store.getJSON(WARPD_KEY, 0)); return WARP_DISTS.includes(v) ? v : 0; };
 function warpTo(tgt, dist = warpD()) {
-  if (!R.warpTo(tgt, dist)) return;
+  const dest = ST.dedWarpTarget(tgt);
+  if (tgt && !dest) {
+    const message = '死亡空间内请使用加速轨道前往其他房间。';
+    pushLog(message, 'bad');
+    return;
+  }
+  if (!R.warpTo(dest, dist)) return;
   // 客户端 UI/Drones/WarpWarningMessage
   if (S.me.drones.some((d) => d.pos)) pushLog('你将要跃迁远离你的无人机。', 'bad');
   S.view?.follow?.(S.me.i);
@@ -2001,7 +2534,9 @@ function warpTo(tgt, dist = warpD()) {
 }
 // 天体：总览图标（客户端 brackets 按组）、到表面的距离
 const CEL_BRK = { 6: 'sun', 7: 'planet', 8: 'moon', 9: 'asteroidbelt', 10: 'stargate', 15: 'station', 366: 'warpgate' };
-const celIcon = (c) => (c.brk ? `${UI}${c.brk}?v=1` : `${UI}shared/brackets/${CEL_BRK[c.group] || 'planet'}.png?v=1`);
+const flightCelShown = (c, pvp = ovPvp()) => Boolean(c) && !ST.celHidden(c) && (c.site?.kind === 'entry' || (!pvp && ovShowsGroup(c.group)));
+const celBrkPath = (c) => c.brk || `shared/brackets/${CEL_BRK[c.group] || 'planet'}.png`;
+const celIcon = (c) => `${UI}${celBrkPath(c)}?v=1`;
 const celDist = (u, c) => Math.max(0, Math.hypot(c.pos[0] - u.pos[0], c.pos[1] - u.pos[1], c.pos[2] - u.pos[2]) - (c.radius || 0) - u.t.radius);
 function pickCel(i, e) {
   const c = S.b?.cel[i];
@@ -2010,7 +2545,7 @@ function pickCel(i, e) {
   S.selC = i;
   if (S.keys.has('v')) SC.scanToward(c.pos);   // V + 点击：只朝那个方向扫，镜头不动
   else if (S.keys.has('s')) warpTo({ cel: i });
-  else if (S.keys.has('d') && ['gate', 'conduit'].includes(ST.gateOf(i)?.kind)) ST.activate(i);   // D + 点击：激活加速轨道（CmdDockOrJumpOrActivateGate）
+  else if (S.keys.has('d') && ['gate', 'conduit', 'entry'].includes(ST.gateOf(i)?.kind)) ST.activate(i);   // D + 点击：激活引导目标
   else if (S.keys.has('q')) celApproach(i);
   else if ((S.keys.has('w') || S.keys.has('e')) && celDist(S.me, c) < 150000) cmd(S.keys.has('w') ? { cmd: 'orbit', cel: i, dist: S.orbit } : { cmd: 'keep', cel: i, dist: S.keep });
   renderSel();
@@ -2022,15 +2557,25 @@ function celApproach(i) {
   const pt = c.pos.map((x, k) => x + off[k] / d * (c.land || c.radius || 0));
   if (R.cmd({ cmd: 'point', pt, tgt: null })) pushLog(`靠近 ${c.name}`, 'sys');
 }
-function warpFx() {
-  const u = S.me, w = u?.warp;
-  if (!u?.alive || !w?.go || !S.b) return null;
-  const t = Math.max(0, S.b.t - w.t0), x = w.c.at(Math.min(t, w.c.tE));
-  const decel = w.c.tA + w.c.tC;
+function warpFx(time) {
+  const u = S.me, rec = S.b?.rec;
+  if (!u || !rec) return null;
+  // The simulation runs ahead of the displayed pose. Read the effect phase from
+  // the same recorded frame so the tunnel stays attached through touchdown.
+  const i = Math.max(0, Math.min(rec.frames.length - 1, Math.floor(time / rec.dt)));
+  const frame = rec.frames[i];
+  if (frame?.wp?.[u.i] !== 2) return null;
+  const start = rec.events.findLast((event) => event.kind === 'warp' && event.unit === u.i && event.t <= frame.t);
+  if (!start) return null;
+  const next = rec.frames[i + 1];
+  const speed = frame.spd[u.i];
+  const fraction = next ? Math.max(0, Math.min(1, (time - frame.t) / rec.dt)) : 0;
+  const velocity = next?.wp?.[u.i] === 2 ? speed + (next.spd[u.i] - speed) * fraction : speed;
+  const elapsed = Math.max(0, time - start.t);
   return {
-    dir: w.dir, sf: x.v / (3 * AU * (u.t.warpMul || 1)),
-    fi: Math.min(1, t / 1.5), fo: Math.max(0, Math.min(1, (t - decel) / 1.5)),
-    shake: warpShake(x.v, u.t.vel, u.t.warp),
+    dir: start.dir, sf: velocity / (3 * AU * (u.t.warpMul || 1)),
+    fi: Math.min(1, elapsed / 1.5), fo: Math.max(0, Math.min(1, (elapsed - (start.decel ?? Infinity)) / 1.5)),
+    shake: warpShake(velocity, u.t.vel, u.t.warp),
   };
 }
 // HUD 上方的跃迁提示（客户端 spaceMgr 的 HudActionIndication）：对准时「正在建立跃迁航向」+ 进度条，跃迁中「跃迁引擎启动」；副标题「目的地：…」
@@ -2041,7 +2586,7 @@ function warpInd() {
     const w = u.warp, x = w.c.at(Math.max(0, S.b.t - w.t0));
     d = { cap: '跃迁引擎启动', text: `目的地：${w.name || ''}`, dist: Math.max(0, w.D - x.s), warp: true };
   } else if (u?.alive && P.cmd === 'warp' && P.wp) {
-    const name = P.wp.cel != null ? S.b.cel[P.wp.cel]?.name : S.names[P.wp.u?.i];
+    const name = P.wp.name || (P.wp.cel != null ? S.b.cel[P.wp.cel]?.name : S.names[P.wp.u?.i]);
     d = { cap: '正在建立跃迁航向', text: `目的地：${name || ''}`, prog: S.b.alignProgress(u) };
   }
   const was = IND.warp;
@@ -2111,7 +2656,7 @@ function onClick(e) {
   if (t.closest?.('[data-pl-ovmore]')) { ovTabsMenu(e); return; }
   if ((x = t.closest('[data-pl-pick]'))) {
     const [who, id] = x.dataset.plPick.split(':');
-    if (who === 'boost') addBoost(Number(id)); else if (who === 'me') { S.set.ship = Number(id); S.set.fit = 'kb'; } else if (who === 'ally') { if (S.set.allies.length < 8) S.set.allies.push({ ship: Number(id), fit: 'kb', count: 1 }); } else S.set.foes.push({ ship: Number(id), count: 1 });
+    if (who === 'boost') addBoost(Number(id)); else if (who === 'me') { S.set.ship = Number(id); S.set.fit = 'kb'; } else if (who === 'ally') { if (S.set.allies.length < 8) S.set.allies.push({ ship: Number(id), fit: 'kb', count: 1 }); } else S.set.foes.push({ ship: Number(id), count: 1, fit: 'kb' });
     save();
     renderSetup();
     return;
@@ -2140,7 +2685,13 @@ function onClick(e) {
   if (t.closest('[data-pl-fvopen]')) { const d = fitViews.get(S.fitView?.k); if (d?.row?.fit) { S.fitView = null; ctx.openInFitting(ctx.normalize(JSON.parse(JSON.stringify(d.row.fit)))); } return; }
   if ((x = t.closest('[data-pl-sky]'))) { S.set.sky = x.dataset.plSky; save(); renderSetup(); return; }
   if ((x = t.closest('[data-pl-gfx]'))) { S.set.gfx = x.dataset.plGfx; save(); renderSetup(); return; }
-  if ((x = t.closest('[data-pl-render]'))) { S.set.render = x.dataset.plRender; save(); renderSetup(); if (S.set.render === 'native') nativePrepare().catch(() => {}); return; }
+  if ((x = t.closest('[data-pl-render]'))) {
+    S.set.render = x.dataset.plRender;
+    save();
+    renderSetup();
+    if (S.set.render === 'native' && inCockpit) nativePrepare().catch(() => {});
+    return;
+  }
   if ((x = t.closest('[data-win-open]'))) { toggleWin(x.dataset.winOpen); return; }
   if (t.closest('[data-pl-tac]')) { toggleTac(); return; }
   if (t.closest('[data-win-reset]')) { ctx.store.setJSON(WIN_KEY, {}); placeWins(true); return; }
@@ -2170,9 +2721,10 @@ function onClick(e) {
     // 匹配对战还没结束：认输（船算被击毁），等服务器发结果
     if (S.match && !S.ended) { if (confirm(tr('认输并结束这一局？'))) matchSend({ op: 'leave' }); return; }
     if (S.tut) { S.set.tab = 'tut'; S.tut = null; tutStop(); }
+    if (ownNativeWindow()) { closeCockpit(); return; }
     S.b = null; S.me = null; S.match = null; R = RL; renderSetup(); return;
   }
-  if (t.closest('[data-pl-restart]')) { if (S.match) return; S.b = null; if (S.tut) launchTut(S.tut); else launch(); return; }
+  if (t.closest('[data-pl-restart]')) { restartFlight(); return; }
   if (t.closest('[data-pl-full]')) { toggleFull(); return; }
   if ((x = t.closest('[data-pl-gm]'))) { gmAct(x.dataset.plGm); return; }
   if ((x = t.closest('[data-pl-gm-spd]'))) { if (S.gm) { S.gm.speed = Number(x.dataset.plGmSpd) || 1; renderGm(); } return; }
@@ -2181,7 +2733,7 @@ function onClick(e) {
   if ((x = t.closest('[data-pl-pause]'))) { S.paused = !S.paused; x.textContent = tr(S.paused ? '继续' : '暂停'); x.classList.toggle('on', S.paused); return; }
   if ((x = t.closest('[data-pl-hudopt]'))) { toggleHudMenu(x); return; }
   if ((x = t.closest('[data-pl-hudset]'))) { setHud(x.dataset.plHudset); return; }
-  if ((x = t.closest('[data-pl-cm]'))) { runMenu(Number(x.dataset.plCm)); return; }
+  if ((x = t.closest('[data-pl-cm]'))) { runMenu(x.dataset.plCm); return; }
   if ((x = t.closest('[data-pl-qty]'))) { qtyDone(x.dataset.plQty); return; }
   if ((x = t.closest('[data-pl-drbtn]'))) { const k = x.dataset.plDrbtn; if (k !== 'engage') setDrones(k === 'launch'); return; }
   if ((x = t.closest('[data-pl-drhead]'))) { droneFold(x.dataset.plDrhead); return; }
@@ -2233,12 +2785,51 @@ function act(a, v = S.selC >= 0 ? null : S.b?.units[S.sel]) {
   if (a === 'track') S.view?.track?.(S.view.tracking?.() === v.i ? -1 : v.i);
   renderSel();
 }
-function onKey(e) {
-  if (!S.b || !active() || !root.querySelector('#plStage')) return;
-  if (e.type === 'keydown' && FL.fleetInputKey(e)) return;
-  if (e.type === 'keydown' && OS.keydown(e)) return;
-  if (e.target.closest?.('input, textarea, select')) return;
+function resetFlightInput() {
+  S.keys.clear();
+  S.ctrl = false;
+  if (S.nativePopup || S.nativeTip) closeMenus();
+  S.nativeHover = null;
+  if (S.scan) S.scan.vHold = null;
+  mvAbort();
+  cursorMode();
+}
+function restartFlight() {
+  if (S.match || S.loading || S.nativeClosing) return;
+  S.b = null;
+  if (S.tut) launchTut(S.tut); else launch();
+}
+function onKey(e, fromNative = false) {
+  if (!S.b || !(fromNative ? NE.uiMode() : active()) || !root.querySelector('#plStage')) return;
+  if (!fromNative) {
+    if (e.type === 'keydown' && (FL.fleetInputKey(e) || OS.keydown(e))) return;
+    if (e.target?.closest?.('input, textarea, select')) return;
+  }
   const k = e.key.toLowerCase();
+  if (fromNative && ownNativeWindow()) {
+    if (S.nativeClosing) return;
+    if (e.type === 'keydown' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+      if (k === 'escape') {
+        if (S.match && !S.ended) {
+          if (performance.now() < S.nativeLeaveUntil) { S.nativeLeaveUntil = 0; matchSend({ op: 'leave' }); }
+          else { S.nativeLeaveUntil = performance.now() + 2000; indTemp('退出匹配', '再按一次 Esc 确认认输'); }
+        } else closeCockpit();
+        return;
+      }
+      if (k === 'r' && (S.ended || finishedNativeTutorial())) { restartFlight(); return; }
+      if (k === 'pause' && S.ready && !S.ended && !S.match) {
+        S.paused = !S.paused;
+        indTemp(S.paused ? '已暂停' : '继续驾驶', 'Pause 切换暂停');
+        return;
+      }
+    }
+    if (e.type === 'keydown' && e.altKey && !e.repeat && !e.ctrlKey && !e.shiftKey && k === 'enter') { NE.toggleFullscreen(); return; }
+    if (!S.ready || S.ended) return;
+    if (e.type === 'keydown' && e.altKey && !e.repeat && !e.ctrlKey && !e.shiftKey && (k === 'd' || k === 'p')) {
+      openFlightScan(k === 'd' ? 'directional' : 'probe', { x: 42, y: 68 });
+      return;
+    }
+  }
   if (k === 'control') { S.ctrl = e.type === 'keydown'; cursorMode(); return; }
   if (e.type === 'keyup') { S.keys.delete(k); if (k === 'q' && S.mv?.state === 'xz') mvAbort(); SC.scanKeyUp(k); cursorMode(); return; }
   if (!e.repeat && SC.scanKey(e, k)) return;
@@ -2246,7 +2837,7 @@ function onKey(e) {
   // 舰队快捷键（客户端默认）：Z 广播发现敌舰；按住 X 点目标 = 广播锁定
   if (S.fleet && !e.ctrlKey && !e.metaKey && !e.altKey && !e.repeat && FL.fleetKey(k)) return;
   if (S.fleet && k === 'x' && !e.ctrlKey && !e.metaKey && !e.altKey) { S.keys.add(k); return; }
-  if (['q', 'w', 'e'].includes(k) && !e.ctrlKey && !e.metaKey) { S.keys.add(k); if (k === 'q' && S.mxy && !S.mv) mvStart(); cursorMode(); return; }
+  if (['q', 'w', 'e'].includes(k) && !e.ctrlKey && !e.metaKey) { S.keys.add(k); if (!fromNative && k === 'q' && S.mxy && !S.mv) mvStart(); cursorMode(); return; }
   if (k === 'd' && (e.ctrlKey || e.metaKey) && !e.altKey) { e.preventDefault(); toggleTac(); return; }
   if (e.shiftKey && k === 'f') { e.preventDefault(); setDrones(true); return; }
   if (e.shiftKey && k === 'r') { e.preventDefault(); setDrones(false); return; }
@@ -2258,6 +2849,7 @@ function onKey(e) {
   const f = /^f([1-8])$/.exec(k);
   if (f) {
     e.preventDefault();
+    if (fromNative && e.repeat) return;
     const slot = e.altKey ? 'mid' : e.ctrlKey ? 'low' : 'high';
     const hit = S.rk?.order[slot]?.[Number(f[1]) - 1];
     if (hit != null && hit >= 0) toggleModule(hit, { shiftKey: e.shiftKey });
@@ -2545,6 +3137,10 @@ function closeMenus() {
   root?.querySelector('.pl-umenu')?.remove();
   for (const m of root?.querySelectorAll('.pl-cmenu') || []) m.remove();
   S.cm = null;
+  if (S.nativePopup) NE.popup('close', null, S.nativePopup.token);
+  S.nativePopup = null;
+  if (S.nativeTip) NE.popup('tip', null);
+  S.nativeTip = null;
 }
 const hudMenuHtml = () => HUD_OPTS.map((o) => (!o ? '<hr>' : `<button type="button" class="pl-um-e${o[2] && !S.hud[o[2]] ? ' off' : ''}" data-pl-hudset="${o[0]}"><img src="${UI}classes/utilmenu/checkbox${S.hud[o[0]] ? 'active' : 'inactive'}.png?v=1" alt=""><span>${o[1]}</span></button>`)).join('');
 function toggleHudMenu(btn) {
@@ -2598,23 +3194,35 @@ function ammoLeft(i) {
   }
   return null;
 }
-function modTipHtml(i) {
+function modTooltip(i, plain = false) {
   const u = S.me, rk = S.on.rack[i], t = ctx.data.types.get(rk.type);
   const cm = calcMod(i), A = (id) => cm?.attr(id) ?? t?.attrs.get(id) ?? 0;
   const n = members(i).filter((x) => !S.rk.burnt.has(x)).length || 1;
-  const rows = [];
-  const row = (icon, text, extra = '', cls = '') => rows.push(`<div class="r${cls}">${icon ? `<img src="${icon}" alt="">` : '<i></i>'}<span>${text}</span>${extra}</div>`);
+  const rows = [], iconLines = [];
+  const tipTexture = (path) => nativeTexture(path, NATIVE_TIP_ICONS);
+  const addLine = (text, icon = null) => { rows.push(text); iconLines.push({ text, icon }); };
+  const row = (icon, text, extra = '', cls = '', plainText = text, typeId = null) => {
+    if (plain) {
+      const texture = Number.isInteger(typeId) && typeId > 0 ? typeId : tipTexture(icon);
+      plainText.split('<br>').filter(Boolean).forEach((line, index) => addLine(tr(line), index === 0 ? texture : null));
+    } else rows.push(`<div class="r${cls}">${icon ? `<img src="${icon}" alt="">` : '<i></i>'}<span>${text}</span>${extra}</div>`);
+  };
   const perTime = (icon, label, amount) => row(icon, label.replace('{d}', fmtSec(A(73) / 1000)).replace('{a}', fmtN(amount)));
   const pct = (icon, v, name) => row(ICO(icon), `${fmtN(v)}% ${name}`);
   const active = toggleable().has(i);
   // 名字（编组的写「N x 名字」）+ 快捷键
   const sc = active ? shortcutOf(i) : '';
-  row(IMG(rk.type, 'icon', 32), `<b>${n > 1 ? `${n}x ` : ''}${esc(typeName(rk.type))}</b>`, sc ? `<kbd>${sc}</kbd>` : '', ' big');
+  const title = (n > 1 ? `${n}x ` : '') + typeName(rk.type);
+  if (!plain) row(IMG(rk.type, 'icon', 32), `<b>${esc(title)}</b>`, sc ? `<kbd>${sc}</kbd>` : '', ' big');
   // 弹药：数量 + 名字（晶体只写名字）
   const chargeable = ctx.FE.AT.chargeGroups.some((a) => t?.attrs.get(a));
   const ch = chargeOf(i), ct = ch ? ctx.data.types.get(ch) : null;
   const qty = ch ? (ammoLeft(i) ?? ctx.FE.chargeCount(t, ct)) : 0;
-  if (ct && qty) row(IMG(ch, 'icon', 32), (ct.attrs.get(783) || 0) > 0 ? `<b>${esc(typeName(ch))}</b>` : `${fmtN(qty)} ${esc(typeName(ch))}`, '', ' big');
+  if (ct && qty) {
+    const count = (ct.attrs.get(783) || 0) > 0 ? '' : fmtN(qty) + ' ';
+    row(IMG(ch, 'icon', 32), count ? count + esc(typeName(ch)) : `<b>${esc(typeName(ch))}</b>`,
+      '', ' big', count + typeName(ch), ch);
+  }
   // 射程
   const gk = u.t.guns.findIndex((g) => g.m === i), g = gk >= 0 ? u.t.guns[gk] : null;
   const launcher = g && !g.turret, turret = Boolean(t?.turret) || (g && g.turret);
@@ -2636,7 +3244,13 @@ function modTipHtml(i) {
     row(ICO(launcher ? '81_64_16' : '26_64_1'), max ? `每秒伤害为${fmtN(dps, 1)}-${fmtN(max, 1)}` : `DPS ${fmtN(dps, 1)}`);
     const dm = g.dmg.map((x, k) => [k, x * n * dk]).filter(([, x]) => x > 0);
     if (dm.length === 1) row(ICO(DMG_ATTR[dm[0][0]][0]), `${fmtN(dm[0][1])} HP ${DMG_ATTR[dm[0][0]][1]}`);
-    else if (dm.length) { row('', '伤害输出', '', ' head'); rows.push(`<div class="r vals"><i></i><span>${dm.map(([k, x]) => `<em><img src="${ICO(DMG_ATTR[k][0])}" alt="">${fmtN(x)} HP</em>`).join('')}</span></div>`); }
+    else if (dm.length) {
+      if (plain) for (const [k, x] of dm) addLine(`${tr(DMG_ATTR[k][1])} ${fmtN(x)} HP`, tipTexture(ICO(DMG_ATTR[k][0])));
+      else {
+        row('', '伤害输出', '', ' head');
+        rows.push(`<div class="r vals"><i></i><span>${dm.map(([k, x]) => `<em><img src="${ICO(DMG_ATTR[k][0])}" alt="">${fmtN(x)} HP</em>`).join('')}</span></div>`);
+      }
+    }
   }
   // 按装备组的附加信息
   const grp = t?.group;
@@ -2664,7 +3278,13 @@ function modTipHtml(i) {
   else if ([77, 328, 98, 295, 326].includes(grp)) {
     const v = RES_ATTR.map(([a, ic, nm]) => [A(a), ic, nm]).filter(([x]) => x);
     if (v.length === 1) pct(v[0][1], v[0][0], v[0][2]);
-    else if (v.length) { row('', '抗性加成：', '', ' head'); rows.push(`<div class="r vals"><i></i><span>${v.map(([x, ic]) => `<em><img src="${ICO(ic)}" alt="">${fmtN(x, 1)}%</em>`).join('')}</span></div>`); }
+    else if (v.length) {
+      if (plain) for (const [x, ic, name] of v) addLine(`${tr(name)} ${fmtN(x, 1)}%`, tipTexture(ICO(ic)));
+      else {
+        row('', '抗性加成：', '', ' head');
+        rows.push(`<div class="r vals"><i></i><span>${v.map(([x, ic]) => `<em><img src="${ICO(ic)}" alt="">${fmtN(x, 1)}%</em>`).join('')}</span></div>`);
+      }
+    }
   } else if (grp === 201) {
     const L = [[238, '引力ECM干扰强度'], [239, '光雷达ECM干扰强度'], [240, '磁力ECM干扰强度'], [241, '雷达ECM干扰强度']].filter(([a]) => A(a)).map(([a, nm]) => `${fmtN(A(a), 1)} ${nm}`);
     row(ICO('4_64_12'), L.join('<br>'));
@@ -2677,6 +3297,10 @@ function modTipHtml(i) {
   // 状态（客户端 GetTextForCurrentStateForDogmaItem：颜色 主动 (0.55,0.87,0.13)、过载 (1,0.17,0.15)、在线 0.6 灰）
   const on = S.me.pilot.on.has(i), ovl = S.rk.ovl.has(i);
   const [txt, col] = !active ? ['启用被动装备', '#999'] : on ? (ovl ? ['过载的装备', '#ff2b26'] : ['主动装备', '#8cde21']) : ['启用装备', '#999'];
+  if (plain) {
+    addLine(tr(txt));
+    return { i, typeId: rk.type, title, subtitle: sc, lines: rows, iconLines };
+  }
   rows.push(`<div class="r st"><i></i><b style="color:${col}">${txt}</b></div>`);
   return rows.join('');
 }
@@ -2688,7 +3312,7 @@ function showTip(i) {
   const stage = root.querySelector('#plStage');
   let el = root.querySelector('.pl-mtip');
   if (!el) { el = document.createElement('div'); el.className = 'pl-mtip'; el.innerHTML = '<div class="b"></div><i class="ptr"></i>'; stage.appendChild(el); }
-  el.querySelector('.b').innerHTML = modTipHtml(i);
+  el.querySelector('.b').innerHTML = modTooltip(i);
   S.tip = { i };
   // 在装备上方居中，指针朝下
   const st = stage.getBoundingClientRect(), r = b.getBoundingClientRect();
@@ -2727,16 +3351,28 @@ function ammoChoices(i) {
   if (!t || !ctx.FE.AT.chargeGroups.some((a) => t.attrs.get(a))) return [];
   return [...ctx.data.types.values()].filter((c) => c.category === ctx.FE.CAT.charge && c.market && ctx.FE.chargeFits(t, c)).sort((a, b) => (a.name || '').localeCompare(b.name || '', 'zh'));
 }
+function ammoDamageIcons(charge) {
+  return ctx.FE.DAMAGE.map((attr, index) => ({ amount: charge.attrs.get(attr), icon: `icons/${DMG_ATTR[index][0]}.png` }))
+    .filter(({ amount }) => Number.isFinite(amount) && amount > 0)
+    .sort((a, b) => b.amount - a.amount)
+    .slice(0, 2)
+    .map(({ icon }) => icon);
+}
 function openModMenu(i, e) {
   hideTip();
   closeMenus();
+  S.cm = modMenuItems(i);
+  if (S.cm.length) cmenuAt(e);
+}
+function modMenuItems(i) {
   // 客户端 ShipModuleButton.GetMenu 的顺序，再经 clientMenu 按组排：
   //   自动装填 / 自动循环 / 超载三项不在组表里（排最前）→ 弹药与装填（ACTIONSGROUP）→ 清空装备组（DESTRUCTIVEGROUP，橙色感叹号）
   //   超载开关带图标（开 circle_plus、关 pause）；装上线 / 下线、修理、显示信息模拟里没有
   const items = [];
   const m = masterOf(i), cur = chargeOf(m);
+  if (!S.on?.rack[m]) return [];
   const ammo = ammoChoices(m);
-  for (const c of ammo) if (c.id !== cur) items.push([typeName(c.id), () => setAmmo(m, c.id), { g: 1 }]);
+  for (const c of ammo) if (c.id !== cur) items.push([typeName(c.id), () => setAmmo(m, c.id), { g: 1, damageIcons: ammoDamageIcons(c) }]);
   if (cur) items.push([`重新加载 (${typeName(cur)})`, () => reloadMods(members(m)), { g: 1 }]);
   if (ammo.length) items.push(['装填所有', () => reloadMods(S.on.guns.map((g) => g.m).filter((x) => x != null)), { g: 1 }]);
   if (cur || R.ammoState?.(m)) items.push(S.noReload?.has(m) ? ['启用自动装载', () => R.setAutoReload(m, true)] : ['停止自动装填', () => R.setAutoReload(m, false)]);
@@ -2748,9 +3384,7 @@ function openModMenu(i, e) {
     items.push(['关闭超载整级槽位', () => setRackOverload(r, false)]);
   }
   if (S.rk.grp.get(m)?.length) items.push(['清空装备组', () => ungroup(m), { g: 17, warn: true }]);
-  if (!items.length) return;
-  S.cm = clientMenu(items);
-  cmenuAt(e);
+  return clientMenu(items);
 }
 // 菜单项：[文字, 函数] / [文字, [子菜单项…]]（▸，悬停展开）/ [文字, 函数, { on: 勾选状态, off: 灰掉 }]；null = 分隔线
 // k：路径「2」「2.1」…
@@ -2946,25 +3580,29 @@ function onRackDrop(e) {
   if (!d || !t) return;
   const [r, nStr] = t.dataset.plSlot.split(':'), n = Number(nStr);
   e.preventDefault();
-  const o = S.rk.order[r], from = posOf(masterOf(d.i));
-  const j = t.classList.contains('pl-mod') ? Number(t.dataset.plMod) : -1;
-  if (j >= 0 && j !== masterOf(d.i) && isGun(d.i) && isGun(j) && sameKind(d.i, j) && !e.shiftKey) {
+  dropRackModule(d.i, r, n, e.shiftKey);
+  onRackDragEnd();
+}
+function dropRackModule(i, r, n, shift) {
+  const order = S.rk?.order[r];
+  if (S.hud.lockMods || !S.on?.rack[i] || !order || !Number.isInteger(n) || n < 0 || n >= order.length) return;
+  const m = masterOf(i), from = posOf(m), j = order[n];
+  if (j >= 0 && j !== m && isGun(m) && isGun(j) && sameKind(m, j) && !shift) {
     // 编组：拖过去的那组并到目标那组，目标是主武器
-    const add = members(d.i);
+    const add = members(m);
     for (const x of add) S.rk.grp.delete(x);
     S.rk.grp.set(j, [...(S.rk.grp.get(j) || []), ...add]);
     for (const x of add) { const p = posOf(x); if (p) S.rk.order[p[0]][p[1]] = -1; }
     syncGroupState();
-  } else if (j < 0 && e.shiftKey && (S.rk.grp.get(masterOf(d.i)) || []).length) {
+  } else if (j < 0 && shift && S.rk.grp.get(m)?.length) {
     // 拆组：组里最后一件放到这个空格
-    const m = masterOf(d.i), sl = S.rk.grp.get(m), x = sl.pop();
+    const sl = S.rk.grp.get(m), x = sl.pop();
     if (!sl.length) S.rk.grp.delete(m);
-    o[n] = x;
+    order[n] = x;
   } else if (from && (from[0] !== r || from[1] !== n)) {
     const fo = S.rk.order[from[0]];
-    [fo[from[1]], o[n]] = [o[n], fo[from[1]]];
+    [fo[from[1]], order[n]] = [order[n], fo[from[1]]];
   }
-  onRackDragEnd();
   rackSave();
   renderRack();
 }
@@ -2983,7 +3621,7 @@ function modCycle(i, t) {
     // 打出最后一发的这一轮走完（rldFrom）才开始装填，这一轮照常转圈
     const last = st.rldFrom > t;
     rld = st.reloadUntil > t && !last;
-    if (rld) { rp = 1 - (st.reloadUntil - t) / g.reload; c0 = st.reloadUntil - g.reload; cd = g.reload; }
+    if (rld) { cd = g.reload || 10; c0 = st.reloadUntil - cd; rp = Math.max(0, (t - c0) / cd); }
     else if (P.on.has(i) && t - st.last < g.cycle * 1.3 + DT) {
       // 引擎已经算到下一发（画面还没到）：画面上还是上一轮在走
       const cyc = Math.max(0.1, (st.rldFrom > st.last ? st.rldFrom : st.next) - st.last);
@@ -3001,7 +3639,7 @@ function modCycle(i, t) {
     const last = Boolean(x && st.rldFrom > t);   // 最后一轮还没走完
     if (x) {
       rld = st.reloadUntil > t && !last;
-      if (rld) { rp = 1 - (st.reloadUntil - t) / x.reload; c0 = st.reloadUntil - x.reload; cd = x.reload; }
+      if (rld) { cd = x.reload || 10; c0 = st.reloadUntil - cd; rp = Math.max(0, (t - c0) / cd); }
       qty = rld ? '' : last ? 0 : st.ammo;
     }
     if (!rld && P.on.has(i)) {
@@ -3059,6 +3697,19 @@ function updateRack() {
 function nativeHudState() {
   const u = S.me, rk = S.rk;
   if (!u || !rk || !S.on) return null;
+  const now = performance.now();
+  const site = ST.nativeSiteStatus();
+  const inAbyss = site?.subtype === 'abyss' && site.inside;
+  const abyssRender = inAbyss && ownNativeWindow() ? S.nativeStatus?.abyss : null;
+  if (abyssRender && !abyssRender.jump && abyssRender.env == null) {
+    site.environmentNotice = abyssRender.sceneError ? tr('深渊天空资源加载失败') : tr('正在加载深渊环境');
+    site.lines.push(site.environmentNotice);
+  }
+  const system = SYS?.systems?.[S.sky];
+  const location = inAbyss ? { name: tr('深渊空间'), security: null, abyss: true }
+    : system ? { name: system.name, security: system.sec ?? null, abyss: false }
+      : site ? { name: tr('普通空间'), security: null, abyss: false } : null;
+  if (ownNativeWindow()) publishNativeTip(now);
   const t = Math.min(S.t, S.b.t), rack = S.on.rack || [], tog = toggleable();
   const mods = [];
   RACKS.forEach((r, ri) => rk.order[r].forEach((i, n) => {
@@ -3081,27 +3732,49 @@ function nativeHudState() {
     hp: [0, 1, 2].map((l) => (u.t.max[l] ? Math.max(0, Math.min(1, u.hp[l] / u.t.max[l])) : 0)),
     cap: [Math.max(0, u.cap), u.t.cap.max || 0], v, vmax: u.t.vel * u.velMult, warp: u.warp?.go ? 1 : 0,
     heat: (rk.h || [0, 0, 0]).slice(0, 3), mods, rkov,
+    buffs: u.alive ? S.nativeBuffs : [],
     grpall: groupableSets().some((x) => x.length > 1) ? (canGroupAll() ? 'group' : 'ungroup') : null,
     btn: { orbit: 1, tactical: S.set.tac ? 1 : 0, cargo: 0 }, readout: S.hud.readout ? 1 : 0, pct: S.hud.pct ? 1 : 0,
-    ind: nativeInd(),
+    lockMods: Boolean(S.hud.lockMods),
+    emptySlots: S.hud.empty ? RACKS.flatMap((r, ri) => rk.order[r].flatMap((i, n) => i < 0 && n < slotCount(r) ? [{ r: ri, n }] : [])) : [],
+    modTip: ownNativeWindow() ? nativeModuleTip(now) : null,
+    ind: nativeInd(), outcome: ownNativeWindow() && Boolean(S.nativeOutcome),
+    site, location,
+    siteResult: ownNativeWindow() ? S.nativeOutcome?.siteResult : null,
+    siteNotice: S.nativeNotice?.until > now ? S.nativeNotice.text : null,
   };
 }
 // 原生窗口里的太空括号 / 目标栏（space.py）：物体清单变了才发；选中 / 锁定 / 威胁 / 距离每秒 4 次，选中、锁定、威胁变了马上发
-function nativeObjs() {
+function nativeObjs(cels) {
   const u = S.me;
-  return S.b.units.map((v, i) => {
+  const objs = S.b.units.map((v, i) => {
     const type = v.r.row.ship;
     if (!v.alive) return v.isDrone ? null : { id: 'w' + i, brk: 'shared/brackets/wreck.png', name: `${typeName(type)}残骸`, cat: 'wreck' };
     const own = v === u;
-    return { id: String(i), brk: brkPath(type) || 'shared/brackets/frigate_16.png', name: S.names[i] || typeName(type), ship: typeName(type), type,
+    return { id: String(i), brk: shipBrkPath(type), name: S.names[i] || typeName(type), ship: typeName(type), type,
       flag: own ? 0 : v.side === u.side ? 1 : 2, cat: v.isDrone ? 'drone' : 'ship', ...(own ? { own: 1 } : {}) };
   }).filter(Boolean);
+  const origin = S.view.nativeOrigin();
+  for (const [i, c] of cels) {
+    const [x, y, z] = c.pos;
+    objs.push({ id: 'c' + i, brk: celBrkPath(c), name: c.name, type: c.type, cat: 'cel', p: [x - origin[0], y - origin[1], z - origin[2]] });
+  }
+  return objs;
 }
-function nativeTgtState() {
+function targetLockTiming(pilot, target, left) {
+  // A partial remaining lock step still takes a full simulation tick.
+  const total = Math.ceil(Math.max(left, pilot.lockAll.get(target) || 0) / DT) * DT;
+  const remaining = Math.ceil(left / DT) * DT;
+  // The local loop advances to tick t when the render clock crosses t - 2 * DT.
+  const renderLead = S.match ? 0 : 2 * DT;
+  return [S.b.t - (total - remaining) - renderLead, total];
+}
+
+function nativeTgtState(cels) {
   const u = S.me, P = u.pilot, id = (v) => String(v.i);
-  // 锁定中：[id, 开始的模拟时间, 总时长]（P.locks 是相对 S.b.t 的剩余秒数；原生按帧里的模拟时间倒数）
+  // 锁定中：[id, 开始的模拟时间, 按整步计算的总时长秒]。
   const locking = [];
-  for (const [v, left] of P.locks) if (left > 0) { const all = P.lockAll.get(v) || left; locking.push([id(v), S.b.t - all + left, all]); }
+  for (const [v, left] of P.locks) if (left > 0) locking.push([id(v), ...targetLockTiming(P, v, left)]);
   const range = (u.t.lockRange || 0) * (u.rangeMult ?? 1), dist = {}, threat = {}, inr = [];
   for (const v of S.b.units) {
     if (!v.alive || v === u) continue;
@@ -3113,6 +3786,7 @@ function nativeTgtState() {
     const on = v.pilot ? (pl == null ? 0 : pl > 0 ? 1 : 2) : v.target === u ? (v.lock > 0 ? 1 : 2) : 0;
     if (on) threat[id(v)] = on;
   }
+  for (const [i, c] of cels) dist['c' + i] = Math.round(celDist(u, c));
   // 作用在当前目标上的装备（同 drawTargets）：类型 ID，无人机 = −1
   const w = {}, a = P.active;
   if (a && u.alive) {
@@ -3121,7 +3795,7 @@ function nativeTgtState() {
     if (u.drones?.some((x) => x.pos && x.target === a)) t.push(-1);
     if (t.length) w[id(a)] = t;
   }
-  return { sel: S.sel >= 0 && S.selC < 0 ? String(S.sel) : null, active: a ? id(a) : null, locking, locked: (S.lockOrder || []).map(id),
+  return { sel: S.selC >= 0 ? 'c' + S.selC : S.sel >= 0 ? String(S.sel) : null, active: a ? id(a) : null, locking, locked: (S.lockOrder || []).map(id),
     dead: [...(S.tgtDead?.keys() || [])].map(id), threat, inr, dist, w };
 }
 // 原生总览（wnd.py OverviewWnd）：页签、预设名、行（同网页 ovList）；行的锁定 / 威胁原生从 tgt 状态拿
@@ -3133,10 +3807,10 @@ function nativeOvState() {
     if (v) {
       const own = v.side === u.side;
       const ew = [...(S.ewar || new Map())].filter(([, e]) => e.from.has(v)).map(([k]) => buffRes(k)).filter(Boolean);
-      rows.push({ id: String(v.i), brk: brkPath(v.r.row.ship) || 'shared/brackets/frigate_16.png', flag: own ? 1 : 2, bg: own ? [0.6, 0.15, 0.9] : null,
+      rows.push({ id: String(v.i), brk: shipBrkPath(v.r.row.ship), flag: own ? 1 : 2, bg: own ? [0.6, 0.15, 0.9] : null,
         name: S.names[v.i], type: typeName(v.r.row.ship), d: x.d, v: Math.hypot(...v.vel), ew });
     } else if (x.c) {
-      rows.push({ id: 'c' + x.ci, brk: x.c.brk || `shared/brackets/${CEL_BRK[x.c.group] || 'planet'}.png`, name: x.c.name, type: x.c.typeName || '', d: x.d, v: 0 });
+      rows.push({ id: 'c' + x.ci, brk: celBrkPath(x.c), name: x.c.name, type: x.c.typeName || '', d: x.d, v: 0 });
     } else {
       const mine = x.o === u;
       rows.push({ id: x.k, brk: brkPath(x.dr.g.type) || 'shared/brackets/dronelightscout.png', ic: mine ? [0.7, 0.7, 0.7] : null,
@@ -3151,25 +3825,308 @@ function nativeSelState() {
   const u = S.me, c = S.selC >= 0 ? S.b.cel?.[S.selC] : null, v = S.b.units[S.sel];
   // rev：只有舰船那边算出来的 true 才叠复位图（天体那边 rev 还是 SEL_ACTS 里的反向动作定义）
   const btn = (a) => ({ k: a.k, ic: a.ic, n: a.n, key: a.key || '', off: a.off || '', rev: a.rev === true });
-  if (c) return { id: 'c' + S.selC, name: c.name, d: celDist(u, c), type: c.type, brk: c.brk || `shared/brackets/${CEL_BRK[c.group] || 'planet'}.png`, acts: selActs({ cel: S.selC }).map(btn) };
+  if (c) return { id: 'c' + S.selC, name: c.name, d: celDist(u, c), type: c.type, brk: celBrkPath(c), acts: selActs({ cel: S.selC }).map(btn) };
   if (!v || v === u || !v.alive) return { id: null };
-  return { id: String(v.i), name: S.names[v.i], d: surf(u, v), type: v.r.row.ship, acts: selActs(v).map(btn) };
+  return { id: String(v.i), name: S.names[v.i], d: surf(u, v), type: v.r.row.ship,
+    brk: shipBrkPath(v.r.row.ship), acts: selActs(v).map(btn) };
 }
 function nativeSpace(now) {
-  if (!S.b || !S.me?.pilot) return;
-  const objs = nativeObjs(), sig = JSON.stringify(objs);
+  if (!S.b || !S.me?.pilot || !S.view) return;
+  const cels = (S.b.cel || []).map((c, i) => [i, c]).filter(([, c]) => flightCelShown(c));
+  const objs = nativeObjs(cels), sig = JSON.stringify(objs);
   const o = sig !== S.nObjSig ? objs : null;
   S.nObjSig = sig;
-  const st = nativeTgtState(), k = JSON.stringify([st.sel, st.active, st.locking.map((x) => x[0]), st.locked, st.dead, st.threat]);
+  const st = nativeTgtState(cels), k = JSON.stringify([st.sel, st.active, st.locking, st.locked, st.dead, st.threat]);
   if (o || k !== S.nTgtKey || now - (S.nTgtAt || 0) > 250) { S.nTgtKey = k; S.nTgtAt = now; NE.space(o, st); }
   // 总览、选中物体：选中 / 页签变了马上发，否则 4 次每秒（客户端选中物体 500 毫秒刷新、总览数值 0.5 秒脉冲）
   const wk = JSON.stringify([S.sel, S.selC, S.ovTab, P_lockKey()]);
   if (wk !== S.nWndKey || now - (S.nWndAt || 0) > 250) { S.nWndKey = wk; S.nWndAt = now; NE.windows(nativeSelState(), nativeOvState()); }
 }
 const P_lockKey = () => [...S.me.pilot.locks.keys()].map((v) => v.i).join(',');
+
+let nativeServiceBattle = null, nativeServiceFlight = 0, nativeServiceSignature = '', nativeServiceAt = -Infinity;
+let nativeInventoryToken = 0;
+const nativeInventoryViews = new Map();
+function publishNativePilotServices(now) {
+  if (!NE.pilotServicesReady() || !S.b || !S.me) return;
+  if (nativeServiceBattle !== S.b) {
+    nativeInventoryViews.clear();
+    nativeServiceBattle = S.b;
+    nativeServiceFlight += 1;
+    nativeServiceAt = -Infinity;
+  }
+  if (now - nativeServiceAt < 250) return;
+  nativeServiceAt = now;
+  const state = { flight: nativeServiceFlight, scan: SC.nativeScanSnapshot(), fleet: FL.nativeFleetSnapshot() };
+  const signature = JSON.stringify(state);
+  if (signature !== nativeServiceSignature) {
+    nativeServiceSignature = signature;
+    NE.pilotServices(state);
+  }
+  if (S.ended) nativeInventoryViews.clear();
+  for (const [id, view] of nativeInventoryViews) {
+    const state = CG.nativeInventoryState(id);
+    const signature = JSON.stringify(state);
+    if (signature === view.signature) continue;
+    view.signature = signature;
+    NE.pilotPanel({ panel: 'inventory', mode: state ? 'update' : 'close', flight: nativeServiceFlight,
+      id, token: view.token, state });
+    if (!state) nativeInventoryViews.delete(id);
+  }
+}
+
+function nativePilotServiceAction(message) {
+  if (S.b !== nativeServiceBattle || !S.me || message.flight !== nativeServiceFlight) return false;
+  if (message.service === 'scan') return SC.nativeScanAction(message.action);
+  if (message.service === 'fleet') return FL.nativeFleetAction(message.action);
+  return false;
+}
+
 // 原生窗口里的界面操作（hud.py / space.py 的 send）：交给和网页界面同一套处理
+let nativePopupToken = 0;
+function nativeRows(items, prefix = '') {
+  return items.map((it, i) => {
+    if (!it) return null;
+    const path = prefix ? prefix + '.' + i : String(i);
+    const submenu = Array.isArray(it[1]), opts = it[2] || {};
+    const checkbox = opts.on != null;
+    return {
+      label: tr(it[0]), key: typeof (submenu ? opts.fn : it[1]) === 'function' ? path : null,
+      children: submenu ? nativeRows(it[1], path) : null, disabled: Boolean(opts.off),
+      heading: Boolean(opts.lbl), checkbox, radio: !checkbox && opts.radio != null, checked: Boolean(opts.on ?? opts.radio),
+      icon: nativeTexture(opts.ic, NATIVE_MENU_ICONS), damageIcons: menuDamageIcons(opts.damageIcons),
+      warning: Boolean(opts.warn), highlight: Boolean(opts.hi),
+    };
+  });
+}
+function flightMenu(items, anchor = S.nativeMenuAnchor, presentation = 'context') {
+  closeMenus();
+  if (!items.some(Boolean)) return;
+  S.nativeHover = null;
+  S.nativeMenuAnchor = anchor || { x: 30, y: 70 };
+  S.cm = items;
+  const token = ++nativePopupToken;
+  S.nativePopup = { token };
+  NE.popup('menu', { token, ...S.nativeMenuAnchor, presentation, rows: nativeRows(items) });
+}
+function flightEdit({ title, label, body = '', value = '', limit = 30, number = false, commit }) {
+  closeMenus();
+  const token = ++nativePopupToken;
+  S.nativePopup = { token, commit };
+  NE.popup('edit', { token, title: tr(title), label: tr(label), body: body ? tr(body) : '', value: String(value), limit, number,
+    ok: tr('确定'), cancel: tr('取消') });
+}
+function nativeModuleTip(now) {
+  const hover = S.nativeHover;
+  if (!S.hud.tips || !hover || S.nativePopup || !S.on?.rack[hover.i]) return null;
+  if (now >= hover.at) {
+    hover.data = modTooltip(hover.i, true);
+    hover.at = now + 350;
+  }
+  return hover.data;
+}
+const HUD_TIPS = {
+  options: '船体面板选项', stop: '停止舰船', max: '全速', orbit: '环绕视角', tactical_cam: '战术视角',
+  pov: '舰首视角', cargo: '货柜舱', tactical: '战术视图', scanner: '扫描器', autopilot: '自动驾驶',
+};
+function publishNativeTip(now) {
+  const tip = S.nativeTip;
+  if (!tip || S.nativePopup || now < tip.at) return;
+  tip.at = now + 350;
+  const { what, id } = tip, u = S.me;
+  let title, lines = [], cap;
+  if (what === 'hud_cap') {
+    title = tr('电容');
+    const max = u.t.cap.max;
+    cap = [Math.max(0, u.cap), Math.max(0, max)];
+    lines = [`${fmtN(u.cap)} / ${fmtN(max)} GJ · ${max ? Math.round(u.cap / max * 100) : 0}%`];
+  } else if (what === 'hud_health' || what === 'target_hp') {
+    const target = what === 'hud_health' ? u : S.b.units[Number(id)];
+    if (!target?.alive) { S.nativeTip = null; NE.popup('tip', null); return; }
+    title = tr('舰体状态');
+    lines = ['护盾', '装甲', '结构'].flatMap((n, i) => target.t.max[i]
+      ? [`${tr(n)} ${fmtN(target.hp[i])} / ${fmtN(target.t.max[i])} · ${Math.round(target.hp[i] / target.t.max[i] * 100)}%`]
+      : []);
+  } else if (what === 'hud_effect') {
+    const effect = S.ewar?.get(id);
+    if (!u.alive || !effect || !BUFF_INFO[id]) { S.nativeTip = null; NE.popup('tip', null); return; }
+    title = buffHint(id);
+    lines = buffTooltipLines(effect);
+  } else if (what === 'hud_speed') {
+    title = tr('速度');
+    lines = [`${fmtN(Math.hypot(...u.vel), 1)} / ${fmtN(u.t.vel * u.velMult, 1)} m/s`];
+  } else if (what === 'hud_button') title = tr(HUD_TIPS[id] || '');
+  else if (what === 'target_weapon') title = tip.type === -1 ? tr('无人机') : typeName(tip.type);
+  else if (what === 'selected_action') title = tr(tip.title || '');
+  if (!title) return;
+  const signature = JSON.stringify([title, lines, cap]);
+  if (signature !== tip.signature) {
+    tip.signature = signature;
+    NE.popup('tip', { ...flightAnchor(tip), what, title, lines, cap });
+  }
+}
+function nativeTipAction(m) {
+  if (m.what === 'close') {
+    if (S.nativeTip?.what === m.source && S.nativeTip.id === m.id) {
+      S.nativeTip = null;
+      NE.popup('tip', null);
+    }
+  } else if (!S.nativePopup) {
+    S.nativeTip = { ...m, at: 0 };
+    publishNativeTip(performance.now());
+  }
+}
+function flightAnchor(m) {
+  const anchor = { x: Number.isFinite(m.x) ? Math.max(0, m.x) : 30, y: Number.isFinite(m.y) ? Math.max(0, m.y) : 70 };
+  for (const key of ['anchorX', 'anchorY', 'anchorW', 'anchorH']) {
+    if (Number.isFinite(m[key])) anchor[key] = Math.max(0, m[key]);
+  }
+  return anchor;
+}
+function openFlightInventory(i, anchor = S.nativeMenuAnchor, usePanel = true) {
+  if (usePanel && NE.pilotPanelsReady()) {
+    const state = CG.nativeInventoryState(i);
+    if (!state) return;
+    closeMenus();
+    publishNativePilotServices(performance.now());
+    const token = ++nativeInventoryToken;
+    nativeInventoryViews.set(i, { token, signature: JSON.stringify(state) });
+    NE.pilotPanel({ panel: 'inventory', mode: 'show', flight: nativeServiceFlight, id: i, token, state });
+    return;
+  }
+  flightMenu(CG.nativeInventory(i, (cel) => openFlightInventory(cel, anchor, false)), anchor);
+}
+function openFlightScan(kind, anchor, usePanel = true) {
+  if (usePanel && NE.pilotPanelsReady()) {
+    closeMenus();
+    publishNativePilotServices(performance.now());
+    NE.pilotPanel({ panel: kind === 'directional' ? 'dscan' : 'probe', mode: 'show', flight: nativeServiceFlight });
+    return;
+  }
+  const scan = SC.nativeScanSnapshot(), st = scan?.[kind];
+  if (!st) return;
+  const reopen = (action) => () => { SC.nativeScanAction(action); openFlightScan(kind, anchor, false); };
+  if (kind === 'directional') {
+    const d = st, select = (r) => () => SC.nativeScanAction({ op: 'dscan.select', id: r.id });
+    flightMenu([['定向扫描器', null, { lbl: true }], ['扫描', reopen({ op: 'dscan.scan' })],
+      [`角度 · ${d.angleDeg}°`, d.angleOptionsDeg.map((deg) => [deg + '°', reopen({ op: 'dscan.angle', deg }), { on: deg === d.angleDeg }])],
+      [`距离 · ${fmtDist(d.rangeKm * 1000)}`, d.rangeOptionsAu.map((au) => [au + ' AU', reopen({ op: 'dscan.range', km: au * AU_M / 1000 })])],
+      ['筛选条件', d.filters.map((f) => [f.name, reopen({ op: 'dscan.filter', id: f.id }), { on: d.filterId === f.id }])],
+      ['刷新结果', () => openFlightScan(kind, anchor, false)], null,
+      ...(d.results.length ? d.results.map((r) => [`${r.name} · ${fmtDist(r.distanceM)}`, select(r), { off: !r.canSelect }])
+        : [[d.scanning ? '正在扫描' : '没有扫描结果', null, { lbl: true }]])], anchor);
+    return;
+  }
+  const p = st;
+  flightMenu([['探针扫描器', null, { lbl: true }],
+    ['精确阵型', reopen({ op: 'probe.formation', formation: 'pin' }), { off: !p.canSetFormation }],
+    ['扩散阵型', reopen({ op: 'probe.formation', formation: 'spread' }), { off: !p.canSetFormation }],
+    ['分析', reopen({ op: 'probe.analyze' }), { off: !p.canAnalyze }],
+    ['回收探针', reopen({ op: 'probe.recover' }), { off: !p.canRecover }],
+    ['刷新结果', () => openFlightScan(kind, anchor, false)], null,
+    ...(p.results.length ? p.results.map((r) => [`${r.id} · ${r.name || r.groupName} · ${Math.round(r.strength * 100)}%`,
+      reopen({ op: 'probe.warp', id: r.id }), { off: !r.canWarp }])
+      : [[p.scanning ? '正在分析' : '没有扫描结果', null, { lbl: true }]])], anchor);
+}
+function nativeContext(m) {
+  const { what } = m, id = String(m.id ?? ''), i = Number(m.i);
+  const anchor = flightAnchor(m);
+  let items = [];
+  if (what === 'mod' && S.on?.rack[i]) {
+    items = modMenuItems(i);
+    if (items.length) items.push(null);
+    items.push(['查看装备信息', () => {
+      const tip = modTooltip(i, true);
+      flightMenu([[tip.title, null, { lbl: true }], ...tip.lines.map((line) => [line, null, { lbl: true }])], anchor);
+    }]);
+  } else if (what === 'hud') {
+    items = HUD_OPTS.map((option) => {
+      if (!option) return null;
+      const [key, label, requires] = option;
+      return [label, () => { setHud(key); nativeContext(m); }, { on: Boolean(S.hud[key]), off: Boolean(requires && !S.hud[requires]) }];
+    });
+  } else if (what === 'ovtab') items = OS.tabMenu(i, true);
+  else if (what === 'overview') items = OS.moreMenu(true);
+  else if (what === 'cel' && /^c\d+$/.test(id)) items = celMenu(Number(id.slice(1)));
+  else if (what === 'space' || (what === 'unit' && id === String(S.me.i))) {
+    items = clientMenu([['停止舰船', () => cmd({ cmd: 'stop', tgt: null })],
+      ['重置视角', () => S.view?.follow(S.me.i)], ['战术视图', toggleTac, { on: S.set.tac }]]);
+  } else if (what === 'unit' && /^w?\d+$/.test(id)) {
+    const target = S.b.units[Number(id.replace(/^w/, ''))];
+    if (target && id.startsWith('w')) {
+      items = clientMenu([['接近残骸', () => cmd({ cmd: 'point', pt: target.pos.slice() })],
+        ['朝向该处', () => alignTo(target)], ['观察', () => act('look', target)]]);
+    } else if (target?.alive) {
+      items = unitMenu(target);
+      if (m.isTarget && S.me.pilot.locks.has(target) && S.me.pilot.active !== target) {
+        items.unshift(['设为当前目标', () => { S.me.pilot.active = target; renderSel(); }]);
+      }
+    }
+  } else if (what === 'distance' && (m.kind === 'orbit' || m.kind === 'keep')) {
+    items = [[m.kind === 'orbit' ? '设置默认环绕距离' : '设置默认保持距离', () => qtyPopup(m.kind)]];
+  }
+  flightMenu(items, anchor, what === 'hud' ? 'utility' : 'context');
+}
+
 function nativeAct(m) {
   if (!S.b || !S.me) return;
+  if (ownNativeWindow() && ['popupDismiss', 'menuChoose', 'editCommit'].includes(m.a)) {
+    if (S.nativePopup?.token !== m.token) return;
+    if (m.a === 'menuChoose' && typeof m.key === 'string' && /^\d+(?:\.\d+)*$/.test(m.key) && !S.ended) {
+      runMenu(m.key);
+    } else {
+      const commit = S.nativePopup.commit;
+      closeMenus();
+      if (m.a === 'editCommit' && typeof m.value === 'string' && !S.ended) commit?.(m.value.trim());
+    }
+    return;
+  }
+  if (ownNativeWindow() && (!S.ready || S.ended || S.nativeClosing)) return;
+  if (['pilotPanelClose', 'pilotInventory', 'pilotPanelError'].includes(m.a)) {
+    if (!ownNativeWindow() || S.b !== nativeServiceBattle || m.flight !== nativeServiceFlight) return;
+    if (m.a === 'pilotPanelError' && (m.panel === 'dscan' || m.panel === 'probe')) {
+      openFlightScan(m.panel === 'dscan' ? 'directional' : 'probe', flightAnchor(m), false);
+      return;
+    }
+    const id = m.a === 'pilotInventory' ? m.action?.id : m.id;
+    if (!nativeInventoryViews.has(id) || nativeInventoryViews.get(id).token !== m.token) return;
+    if (m.a === 'pilotInventory') {
+      CG.nativeInventoryAction(m.action);
+    } else {
+      nativeInventoryViews.delete(id);
+      if (m.a === 'pilotPanelError') openFlightInventory(id, flightAnchor(m), false);
+    }
+    return;
+  }
+  if (m.a === 'flynative') {
+    if (!Array.isArray(m.dir) || m.dir.length !== 3 || !m.dir.every(Number.isFinite)) return;
+    const length = Math.hypot(...m.dir);
+    if (length > 0 && Number.isFinite(length)) cmd({ cmd: 'dir', dir: m.dir.map((v) => v / length), tgt: null });
+    return;
+  }
+  if (ownNativeWindow() && m.a === 'menu') {
+    nativeContext(m);
+    return;
+  }
+  if (ownNativeWindow() && m.a === 'tip') { nativeTipAction(m); return; }
+  if (ownNativeWindow() && m.a === 'modHover') {
+    S.nativeHover = Number.isInteger(m.i) && S.on?.rack[m.i] ? { i: m.i, at: 0 } : null;
+    return;
+  }
+  if (ownNativeWindow() && m.a === 'modDrop') {
+    dropRackModule(Number(m.i), RACKS[m.r], Number(m.n), Boolean(m.shift));
+    return;
+  }
+  if (ownNativeWindow() && m.a === 'btn') {
+    const anchor = flightAnchor(m);
+    if (m.b === 'cargo') { openFlightInventory(null, anchor); return; }
+    if (m.b === 'scanner') {
+      flightMenu([['定向扫描器', () => openFlightScan('directional', anchor)],
+        ['探针扫描器', () => openFlightScan('probe', anchor)]], anchor);
+      return;
+    }
+    if (m.b === 'orbit') { S.view?.follow(S.me.i); return; }
+  }
   // 太空括号 / 目标栏：单击 = 选中（按着战斗命令键 = 对应命令，同 pickUnit），已锁定的同时设为当前目标；
   // 括号双击（客户端 1 秒内第二下）= 选中 + 接近（按着修饰键或战斗命令键时不接近，客户端 IsSomeCombatCommandLoaded）
   if (m.a === 'ovtab') { setOvTab(Number(m.i) || 0); return; }
@@ -3190,20 +4147,21 @@ function nativeAct(m) {
   }
   if (m.a === 'pick' || m.a === 'dbl' || m.a === 'tgt') {
     const sid = String(m.id ?? '');
-    if (sid.startsWith('d')) return;    // 太空中的无人机：只看不点（同网页总览）
+    if (!/^w?\d+$/.test(sid)) return;    // 总览里的无人机行：只看不点
     const i = Number(sid.startsWith('w') ? sid.slice(1) : sid), v = S.b.units[i];
     if (!v) return;
     const e = { shiftKey: Boolean(m.shift), ctrlKey: Boolean(m.ctrl), altKey: Boolean(m.alt) };
     pickUnit(i, e);
     const P = S.me.pilot;
-    if (m.a !== 'dbl' && P.locks.has(v)) { P.active = v; renderSel(); }
+    const lockLeft = P.locks.get(v);
+    if (m.a !== 'dbl' && lockLeft != null && lockLeft <= 0) { P.active = v; renderSel(); }
     if (m.a === 'dbl' && v.alive && v !== S.me && !e.shiftKey && !e.ctrlKey && !e.altKey && !S.keys.size) cmd({ cmd: 'approach', tgt: v });
     return;
   }
   const i = Number(m.i);
   if (m.a === 'mod') toggleModule(i, { shiftKey: Boolean(m.shift) });
-  else if (m.a === 'ovl') toggleOverload(i);
-  else if (m.a === 'rkov') toggleRackOverload(RACKS[Number(m.r)]);
+  else if (m.a === 'ovl' && !S.hud.lockOvl) toggleOverload(i);
+  else if (m.a === 'rkov' && !S.hud.lockOvl) toggleRackOverload(RACKS[Number(m.r)]);
   else if (m.a === 'grpall') groupAll();
   else if (m.a === 'speed') setSpeed(Math.max(0, Math.min(1, Number(m.f) || 0)));
   else if (m.a === 'stop') setSpeed(0);
@@ -3215,9 +4173,9 @@ function nativeAct(m) {
 // 每步模拟之后：等目标的装备在有了当前目标时启动；超载的装备产生热量、按周期受热损，耐久打完就烧毁
 
 // ---------- 锁定的目标：客户端 targetMgr —— 锚在「选中物体」窗口左边 15 像素、顶上 16，新锁上的从右往左排，一个 110 宽 ----------
-function drawTargets() {
-  const box = root.querySelector('#plTargets'), u = S.me;
-  if (!box || !u) return;
+function drawTargets(drawUi) {
+  const u = S.me;
+  if (!u) return;
   const P = u.pilot;
   // 锁定进度只在太空里的框上转，锁好了才进目标栏
   const list = [...P.locks.keys()].filter((v) => !(P.locks.get(v) > 0));
@@ -3231,6 +4189,9 @@ function drawTargets() {
   for (const v of list) if (!S.lockOrder.includes(v)) S.lockOrder.push(v);
   const shown = S.lockOrder.slice();
   S.tgtShown = shown;
+  if (!drawUi) return;
+  const box = root.querySelector('#plTargets');
+  if (!box) return;
   const sel = root.querySelector('[data-win="sel"]'), stage = root.querySelector('#plStage');
   if (sel && stage && !sel.hidden && sel.offsetWidth) {
     const sr = stage.getBoundingClientRect(), wr = sel.getBoundingClientRect();
@@ -3454,8 +4415,8 @@ function drawMarks() {
     if (!s) continue;
     if (left > 0) {
       // 锁定中（客户端 bracket）：倒计时弧（timerLeft/Right 76 像素，0.4）+ 四角转着收紧
-      const lag = Math.max(0, S.b.t - Math.min(S.t, S.b.t));
-      const prog = Math.max(0, Math.min(0.999, 1 - (left + lag) / (P.lockAll.get(v) || 1)));
+      const [start, duration] = targetLockTiming(P, v, left);
+      const prog = Math.max(0, Math.min(0.995, (Math.min(S.t, S.b.t) - start) / duration));
       const tl = tex('classes/target/timerleft.png'), trr = tex('classes/target/timerright.png');
       if (ready(tl) && ready(trr)) {
         x.save(); x.globalAlpha = 0.4; x.beginPath(); x.moveTo(s[0], s[1]); x.arc(s[0], s[1], 50, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * prog); x.closePath(); x.clip();
@@ -3464,7 +4425,7 @@ function drawMarks() {
       const sp = tex('classes/target/spincorners.png'), g = 1.6 - 0.9 * prog;
       if (ready(sp)) { x.save(); x.translate(s[0], s[1]); x.rotate(performance.now() / 600); x.drawImage(sp, -30 * g, -30 * g, 60 * g, 60 * g); x.restore(); }
     } else if (frame) x.drawImage(frame, s[0] - 17, s[1] - 17, 34, 34);
-    if (v === P.active && arrow) x.drawImage(arrow, s[0] - 22, s[1] - 9, 44, 18);
+    if (left === 0 && v === P.active && arrow) x.drawImage(arrow, s[0] - 22, s[1] - 9, 44, 18);
   }
   if (S.sel >= 0 && S.sel !== 0 && ready(selc)) { const s = S.view.screenOf(S.sel); if (s) x.drawImage(selc, s[0] - 15, s[1] - 15, 30, 30); }
 }
@@ -3591,7 +4552,7 @@ function ovList() {
   // PVP 页签：只列敌方舰船——天体、空间站、友军、无人机都不列（按用户的游戏内 PVP 页签）
   const pvp = ovPvp();
   const list = S.b.units.filter((v) => v !== u && v.alive && !v.warp && onGrid(v) && (!pvp || v.side !== u.side) && ovShows(v.r.row.ship)).map((v) => ({ k: 'u' + v.i, v, d: surf(u, v) }));
-  if (!pvp) (S.b.cel || []).forEach((c, i) => { if (ovShowsGroup(c.group) && !ST.celHidden(c) && (!c.site || celDist(u, c) <= GRID)) list.push({ k: 'c' + i, c, ci: i, d: celDist(u, c) }); });
+  (S.b.cel || []).forEach((c, i) => { if (flightCelShown(c, pvp) && (!c.site || c.site.kind === 'gate' || celDist(u, c) <= GRID)) list.push({ k: 'c' + i, c, ci: i, d: celDist(u, c) }); });
   // 太空中的无人机（敌我都有）也列出来，只看不点
   for (const o of S.b.units) {
     if (!o.alive || pvp) continue;
@@ -3683,6 +4644,7 @@ function selActs(v) {
     // 加速轨道 / 深渊导管（客户端 selectedItemConst：groupWarpGate → UI/Inflight/ActivateGate，图标 jump_to，排在接近、跃迁至之后）
     const gk = ST.gateOf(v.cel)?.kind;
     if (gk === 'gate' || gk === 'conduit') acts.splice(2, 0, { k: 'gate', n: '激活加速轨道', ic: 'jump_to', key: 'D' });
+    if (gk === 'entry') acts.splice(2, 0, { k: 'gate', n: '进入深渊', ic: 'jump_to', key: 'D' });
     // 残骸（selectedItemConst：groupWreck → UI/Commands/OpenCargo，图标 open_cargo）
     if (ST.wreckOf(v.cel)) acts.splice(2, 0, { k: 'loot', n: '打开货柜', ic: 'open_cargo', key: '' });
     return acts;
@@ -3884,7 +4846,8 @@ function cmenuBuild(list, path, x, y, depth, anchorW = 0) {
     const chk = o.on != null ? `<img class="ck" src="${UI}classes/utilmenu/checkbox${o.on ? 'active' : 'inactive'}.png?v=1" alt="">` : o.radio != null ? `<img class="ck" src="${UI}classes/utilmenu/radiobutton${o.radio ? 'active' : 'inactive'}.png?v=1" alt="">` : '';
     // 组图标（MenuEntryView.ConstructGroupIcon）：底圆按组色，上面叠白色符号
     const mi = !icons ? '' : o.warn ? `<em class="mi gi warn"><img src="${UI}classes/menu/exclamationmark.png?v=1" alt=""></em>` : o.ic ? `<img class="mi" src="${o.ic}" alt="">` : '<em class="mi"></em>';
-    return `<button type="button" class="${sub ? 'sub' : ''}${o.off ? ' off' : ''}${o.hi ? ' hi' : ''}" data-pl-cm="${k}">${mi}${chk}<span>${esc(tr(it[0]))}</span>${sub ? `<img class="ar" src="${UI}icons/1_16_14.png?v=1" alt="">` : ''}</button>`;
+    const damage = menuDamageIcons(o.damageIcons).map((icon) => `<img src="${UI}${icon}?v=1" width="16" height="16" alt="">`).join('');
+    return `<button type="button" class="${sub ? 'sub' : ''}${o.off ? ' off' : ''}${o.hi ? ' hi' : ''}" data-pl-cm="${k}">${mi}${chk}<span>${esc(tr(it[0]))}</span>${damage}${sub ? `<img class="ar" src="${UI}icons/1_16_14.png?v=1" alt="">` : ''}</button>`;
   }).join('');
   stage.appendChild(el);
   if (x + el.offsetWidth > st.width) x -= el.offsetWidth + 2 + anchorW;
@@ -3905,11 +4868,16 @@ function cmenuBuild(list, path, x, y, depth, anchorW = 0) {
 function qtyPopup(which) {
   const [lo, hi] = which === 'orbit' ? [500, 1000000] : [50, 1000000];
   const cur = Math.round(which === 'orbit' ? S.orbit : S.keep);
+  const hint = which === 'orbit' ? `将“环绕”的默认距离设为${lo.toLocaleString('en-US')}米与${hi.toLocaleString('en-US')}米之间。` : `将“保持距离”的默认距离设为${lo.toLocaleString('en-US')}米与${hi.toLocaleString('en-US')}米之间。`;
+  if (ownNativeWindow()) {
+    flightEdit({ title: which === 'orbit' ? '环绕' : '保持距离', body: hint, label: '默认距离（米）', value: cur, limit: 7, number: true,
+      commit: (value) => { if (/^\d+$/.test(value)) S[which] = Math.max(lo, Math.min(hi, Number(value))); } });
+    return;
+  }
   const stage = root.querySelector('#plStage');
   root.querySelector('.pl-qty')?.remove();
   const el = document.createElement('div');
   el.className = 'pl-qty';
-  const hint = which === 'orbit' ? `将“环绕”的默认距离设为${lo.toLocaleString('en-US')}米与${hi.toLocaleString('en-US')}米之间。` : `将“保持距离”的默认距离设为${lo.toLocaleString('en-US')}米与${hi.toLocaleString('en-US')}米之间。`;
   el.innerHTML = `<div class="pl-qty-h">${esc(tr(which === 'orbit' ? '环绕' : '保持距离'))}</div><p>${esc(tr(hint))}</p><input type="number" min="${lo}" max="${hi}" step="1" value="${cur}" data-pl-qtyv><div class="pl-qty-b"><button type="button" class="pl-btn" data-pl-qty="${which}">${esc(tr('确定'))}</button><button type="button" class="pl-btn" data-pl-qty="">${esc(tr('取消'))}</button></div>`;
   stage.appendChild(el);
   const inp = el.querySelector('input');
@@ -4011,9 +4979,9 @@ const lineAlpha = (l, now) => {
   const x = (now - l.born) / MSG.life;
   return x >= 1 ? 0 : x < l.peak ? x / l.peak : 1 - (x - l.peak) / (1 - l.peak);
 };
-function drawMsgs(now) {
-  const box = root?.querySelector('#plDmsg');
-  if (!box) return;
+function drawMsgs(now, drawUi) {
+  const box = drawUi ? root?.querySelector('#plDmsg') : null;
+  if (drawUi && !box) return;
   while (M.queue.length && M.queue[0].at < now - MSG.life) M.queue.shift();
   if (now - M.lastOut >= MSG.gap) {
     M.lastOut = now;
@@ -4021,9 +4989,10 @@ function drawMsgs(now) {
     if (M.recent.length > 48) M.recent.shift();
   }
   if (M.queue.length && M.lastOut === now) {
-    const busy = M.recent.reduce((a, b) => a + b, 0) > 8;
     const { e } = M.queue.shift();
     if (NE.uiMode()) NE.dmsg(msgRuns(e));   // 原生窗口里显示（动画在 msgs.py 里照客户端做）
+    if (!box) return;
+    const busy = M.recent.reduce((a, b) => a + b, 0) > 8;
     while (M.lines.length < MSG.max) { const el = document.createElement('div'); el.className = 'pl-dmsg-l'; box.append(el); M.lines.push({ el, shown: false }); }
     for (const l of M.lines) if (l.shown && now > l.born && lineAlpha(l, now) <= 0) l.shown = false;
     const slot = M.lines.find((l) => !l.shown) || M.lines.reduce((a, b) => (b.to > a.to ? b : a));
@@ -4048,6 +5017,10 @@ function drawMsgs(now) {
 // 屏幕中上方的通知框（客户端 carbonui QuickMessage）：宽 300、水平居中，底边在 max(画面高 × 0.2, 175) 处；
 // 底子是 MenuUnderlay（#0b0a12 模糊底 + 0.1 白边），出现时淡入 0.3 秒、高度 0.15 秒展开，每条新消息闪一下（0.3 秒），5 秒后关掉
 function quickMsg(text) {
+  if (ownNativeWindow()) {
+    S.nativeNotice = { text: tr(text), until: performance.now() + 5000 };
+    return;
+  }
   const stage = root?.querySelector('#plStage');
   if (!stage) return;
   let el = stage.querySelector('.pl-qmsg');
@@ -4068,7 +5041,7 @@ function pushLog(text, kind = '') {
   if (S.log.length > 200) S.log.shift();
   const w = root?.querySelector('[data-win="log"]');
   if (kind === 'bad' && w?.hidden) root.querySelector('[data-win-open="log"]')?.classList.add('imp');
-  renderLog();
+  if (w && !w.hidden) renderLog();
 }
 function renderLog() {
   const box = root?.querySelector('#plLog');

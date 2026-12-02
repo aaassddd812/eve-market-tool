@@ -45,13 +45,13 @@ const DMG_COLOR = [0x88b8ff, 0xff7a3a, 0xdfe4ec, 0xffcf4a];   // EM、热能、�
 function gunFx(m, c, raw, turret) {
   const name = m.type.en || '', ammo = c.type.en || '';
   const size = Math.max(1, Math.min(4, m.attr(128) || c.attr(128) || 1));
+  const g = m.type.group;
+  if (g === 4060) return { w: 'vorton', c: 0xa8d8ff, s: size };
   const main = raw.indexOf(Math.max(...raw));
   if (!turret) return { w: 'missile', c: DMG_COLOR[main] ?? 0xffcf4a, er: c.attr(654) || 50, v: c.attr(ctx.FE.AT.maxVelocity) || 3000 };
-  const g = m.type.group;
   if (g === 53) return { w: /beam|tachyon/i.test(name) ? 'beam' : 'pulse', c: (LASER_COLOR.find(([re]) => re.test(ammo)) || [0, 0xffaa44])[1], s: size };
   if (g === 74) return { w: /rail/i.test(name) ? 'rail' : 'blaster', c: /rail/i.test(name) ? 0x88c4ff : 0x9fe8ff, s: size };
   if (g === 55) return { w: /artillery|howitzer/i.test(name) ? 'arty' : 'auto', c: 0xffb04a, s: size };
-  if (g === 4060) return { w: 'vorton', c: 0xa8d8ff, s: size };
   return { w: 'disint', c: 0xff5a3a, s: size };
 }
 // 舰载机：普通攻击按爆炸半径 / 速度与最佳射程 + 失准范围，导弹技能按爆炸半径 / 速度与射程；衰减系数 = ln 衰减因子 / ln 衰减灵敏度
@@ -211,7 +211,7 @@ function unitTemplate(row) {
     g.ovD = (m.attr(1210) || 0) / 100;
     g.ovR = (m.attr(1205) || 0) / 100;
     if (m.type.group === 4060) {
-      // 电涌投射器：按爆炸半径 / 速度算伤害，打中后跳到附近敌船
+      // 电涌投射器：按爆炸半径 / 速度算伤害。3037 是含主目标的命中总数。
       const er = m.attr(654) || c.attr(654), ev = m.attr(653) || c.attr(653);
       Object.assign(g, { turret: true, vorton: true, reach: m.attr(FE.AT.maxRange), er, ev, drf: m.attr(1353) || c.attr(1353) || 1, arcRange: m.attr(3036) || 5000, arcs: m.attr(3037) || 1 });
     } else if (turret) Object.assign(g, { opt: m.attr(FE.AT.maxRange), fall: m.attr(FE.AT.falloff), track: m.attr(FE.AT.trackingSpeed), sigRes: m.attr(620) || 40000, reach: m.attr(FE.AT.maxRange) + m.attr(FE.AT.falloff) });

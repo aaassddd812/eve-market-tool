@@ -10,6 +10,10 @@ import { SHIP_LIGHTS, PL_MAX, IES_TEX } from './sim-lights.js?v=7';
 const BASE = 'ship-models/';
 let indexP = null;
 export const loadShipIndex = () => (indexP ||= fetch(BASE + 'index.json').then((r) => (r.ok ? r.json() : null)).catch(() => null));
+let nativeIndexP = null;
+// Trinity needs only the DNA/catalogue metadata. It can load models even when the web mesh index is partial.
+export const loadNativeShipIndex = () => (nativeIndexP ||= fetch(new URL('../native-ship-catalog.json?v=1', import.meta.url))
+  .then((r) => (r.ok ? r.json() : null)).then((ix) => (ix?.types && typeof ix.types === 'object' ? ix : null)).catch(() => null));
 
 const loader = new THREE.TextureLoader();
 const texCache = new Map();

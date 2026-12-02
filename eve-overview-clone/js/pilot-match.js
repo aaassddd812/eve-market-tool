@@ -5,6 +5,7 @@
 import { SERVER } from './server.js?v=s4';
 
 export const MT = { ws: null, state: 'off', me: null, err: '', queued: null, room: null, rooms: null, H: null, getToken: null, mid: null, retry: 0, timer: 0 };
+let generation = 0;
 const ls = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
 const url = () => ls('eve-match-url') || `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host === 'eve.navexor.top' || location.protocol === 'http:' ? location.host : 'eve.navexor.top'}/api/match/ws`;   // CDN 域名不转 WebSocket，直连源站
 // 公开预设（HTTP，不用登录）：本地测试时跟着「eve-match-url」走
@@ -29,6 +30,7 @@ export function matchConnect(H, getToken) {
   return open();
 }
 async function open() {
+  const attempt = ++generation;
   set('connecting', { err: '' });
   let hello;
   try {
@@ -39,13 +41,15 @@ async function open() {
       if (!t?.access_token) throw new Error('要先绑定 EVE 角色（ESI）');
       hello = { op: 'hello', server: SERVER.id, id: t.character_id, token: t.access_token };
     }
-  } catch (e) { set('off', { err: e.message }); return false; }
+  } catch (e) { if (attempt === generation) set('off', { err: e.message }); return false; }
+  if (attempt !== generation) return false;
   return new Promise((done) => {
     let ws;
     try { ws = new WebSocket(url()); } catch (e) { set('off', { err: '连不上匹配服务：' + e.message }); done(false); return; }
     MT.ws = ws;
     ws.onopen = () => ws.send(JSON.stringify(hello));
     ws.onmessage = (e) => {
+      if (attempt !== generation) return;
       let m;
       try { m = JSON.parse(e.data); } catch { return; }
       if (m.op === 'tick') { MT.H?.onTick?.(m); return; }
@@ -61,6 +65,7 @@ async function open() {
       if (m.op === 'end') { set('idle', { mid: null }); MT.H?.onEnd?.(m); }
     };
     ws.onclose = () => {
+      if (attempt !== generation) { done(false); return; }
       const was = MT.state;
       MT.ws = null;
       done(false);
@@ -81,7 +86,9 @@ async function open() {
   });
 }
 export function matchClose() {
+  generation++;
   clearTimeout(MT.timer);
-  MT.retry = 99;
-  MT.ws?.close();
+  const ws = MT.ws;
+  set('off', { ws: null, queued: null, room: null, mid: null, retry: 0 });
+  ws?.close();
 }

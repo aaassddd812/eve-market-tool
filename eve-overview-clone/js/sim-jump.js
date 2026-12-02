@@ -10,7 +10,7 @@
 // 坐标：场景坐标 = 客户端坐标（右手系，见 sim-ships.js），单位千米。
 // 网格和贴图版权归 CCP。
 import * as THREE from './vendor/three/three.module.min.js';
-import { curveValue, applyBinding } from './sim-env.js?v=5';
+import { curveValue, applyBinding } from './sim-env.js?v=6';
 
 const KM = 1 / 1000;
 const LOG_V = '#include <common>\n#include <logdepthbuf_pars_vertex>\n';
@@ -96,6 +96,8 @@ export function createJumpSequence(o) {
   const jAt = new V(...o.gate), jEye = jAt.clone().addScaledVector(gz, -3 * o.gateR);
   const zoom = eye0.distanceTo(at0);   // ShipOrbitCamera.GetInitialZoomDist：环绕镜头缓存的缩放距离
   const at = new V(), eye = new V(), noise = new V(), shipW = new V();
+  const arrivalOffset = (o.kind === 'entry' || o.kind === 'origin') ? eye0.clone().sub(at0) : null;
+  const arrivalEye = new V();
   let hasShip = false, rel = null, orbit = null, fov = o.fov0, fovStart = null, released = false, dead = false;
   // Jump.py _CreateCameraShakeCurves
   const damp = { _type: 'TriPerlinCurve', offset: 0.07, scale: 1, alpha: 0.75, speed: 4, N: 4 };
@@ -125,7 +127,15 @@ export function createJumpSequence(o) {
       if (!released) {
         if (t < JUMP_T.END) {
           // CAM_JUMP：0–1 秒从环绕镜头过渡到看导管，之后固定（onMid 之后跟船）
-          if (rel && hasShip) { at.copy(shipW).add(rel.at); eye.copy(shipW).add(rel.eye); } else if (!rel) {
+          if (rel && hasShip) {
+            at.copy(shipW).add(rel.at); eye.copy(shipW).add(rel.eye);
+            // 跨场景出入时，船重新出现后逐渐恢复原来的环绕取景。
+            if (arrivalOffset && t >= JUMP_T.SHOW) {
+              const s = smooth((t - JUMP_T.SHOW) / (JUMP_T.END - JUMP_T.SHOW));
+              at.lerp(shipW, s);
+              eye.lerp(arrivalEye.copy(shipW).add(arrivalOffset), s);
+            }
+          } else if (!rel) {
             const s = smooth(t / JUMP_T.LOOK);
             at.lerpVectors(at0, jAt, s); eye.lerpVectors(eye0, jEye, s);
           }

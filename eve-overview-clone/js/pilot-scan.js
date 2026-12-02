@@ -10,14 +10,24 @@ const IMG = (p) => `${H.UI}${p}?v=1`;
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const len = (a) => Math.hypot(a[0], a[1], a[2]);
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-import { createSysMap } from './pilot-sysmap.js?v=3';
+import { createSysMap } from './pilot-sysmap.js?v=4';
 
 // ---------- 定向扫描器 ----------
-// 距离上限 14.3 AU（int(14.3 × AU / 1000) km），下限 10 km；滑条档位 0.1、1、5、10（每 5 AU 一档）再加上限
+// 使用舰船的定向扫描上限；没有属性数据时沿用普通上限。
 // 角度 5° ~ 360°，默认 90°；档位按客户端的 7 档（反编译出来的常量表是乱的，取通行的 5/15/30/60/90/180/360）
 const AU_KM = () => H.AU / 1000;
-const DS_MAX = () => Math.floor(14.3 * AU_KM());
-const DS_STEPS = [0.1, 1, 5, 10, 14.3];
+const DS_MAX = () => {
+  const ship = H.S.me?.r?.row.ship;
+  const cap = H.S.calc?.ship?.attr(5796) || H.data?.()?.types.get(ship)?.attrs.get(5796);
+  return Number.isFinite(cap) && cap > 0 ? Math.max(10, Math.floor(cap / 1000)) : Math.floor(14.3 * AU_KM());
+};
+const dsRangeSteps = () => {
+  const cap = DS_MAX() / AU_KM();
+  return [...[0.1, 1, 5, 10].filter((au) => au < cap), cap];
+};
+const dsBlockReason = (S) => S.site?.abyss && S.site.room >= 0 && !S.site.end ? H.tr('深渊内无法进行定向扫描') : '';
+const dsImmune = (type) => (H.data?.()?.types.get(type)?.attrs.get(1958) || 0) > 0;
+const dsUnitPresent = (u) => u.alive && !u.escaped && !u.cloak && !u.warp?.go;
 const ANGLES = [5, 15, 30, 60, 90, 180, 360];
 const DS_COOL = 1500;   // THROTTLE_TIME：扫完 1.5 秒后才能再扫
 const DS_SWEEP = 1700;  // 列表上的绿色扫光 1.7 秒
@@ -26,7 +36,14 @@ const DS_SWEEP = 1700;  // 列表上的绿色扫光 1.7 秒
 const DS_PRESET_KEY = 'eve-pilot-dsflt';
 const dsPresetSaved = () => { const p = H.store?.getJSON?.(DS_PRESET_KEY, null); return typeof p === 'string' ? p : null; };
 // 结果按筛选条件过滤（客户端 UpdateScroll：扫描结果留着，换筛选条件只重新过滤）
-const dsShown = (d) => d.res.filter((r) => r.all || (r.t ? H.ovShows(r.t, d.preset) : H.ovShowsGroup(r.g, d.preset)));
+const dsShowRow = (d, r) => r.all || (r.t ? H.ovShows(r.t, d.preset) : H.ovShowsGroup(r.g, d.preset));
+const dsShown = (d) => d.res.filter((r) => dsShowRow(d, r));
+const dsFilterOptions = () => [['当前的总览过滤器', null], ...H.presetOpts()];
+function setDscanFilter(id) {
+  H.S.scan.d.preset = id;
+  H.store?.setJSON?.(DS_PRESET_KEY, id);
+  renderDscan(true);
+}
 export function scanReset() {
   const S = H.S;
   S.scan = {
@@ -44,10 +61,17 @@ function lookDir() {
 export function dscan(dirIn) {
   const S = H.S, d = S.scan?.d, me = S.me;
   if (!d || !me) return false;
+  if (dsBlockReason(S)) {
+    d.pend = false;
+    d.pendDir = null;
+    renderDscan();
+    return false;
+  }
   const now = performance.now();
-  if (now < d.cool) { d.pend = true; return false; }
+  if (now < d.cool) { d.pend = true; d.pendDir = dirIn; return false; }
   d.cool = now + DS_COOL;
   d.pend = false;
+  d.pendDir = null;
   const dir = dirIn || lookDir(), cosA = Math.cos((d.angle / 2) * Math.PI / 180), maxM = d.km * 1000;
   const rows = [];
   const seen = (pos, r = 0) => {
@@ -59,16 +83,16 @@ export function dscan(dirIn) {
   };
   // 舰船（不管在不在同一网格，定向扫描就是用来找网格外的船的）
   for (const u of S.b.units) {
-    if (u === me || !u.alive) continue;
+    if (u === me || !dsUnitPresent(u) || dsImmune(u.r.row.ship)) continue;
     const dist = seen(u.pos, u.t.radius);
     if (dist < 0) continue;
     rows.push({ k: 'u' + u.i, t: u.r.row.ship, icon: H.icon(u), name: S.names[u.i], type: H.typeName(u.r.row.ship), dist });
   }
   // 太空中的无人机、自己的探针
   for (const o of S.b.units) {
-    if (!o.alive) continue;
+    if (!dsUnitPresent(o)) continue;
     for (const dr of o.drones) {
-      if (!dr.pos || dr.e) continue;
+      if (!dr.pos || dr.e || dsImmune(dr.g.type)) continue;
       const dist = seen(dr.pos);
       if (dist < 0) continue;
       rows.push({ k: '', t: dr.g.type, icon: H.iconOf(dr.g.type), name: H.typeName(dr.g.type), type: H.typeName(dr.g.type), dist });
@@ -81,7 +105,7 @@ export function dscan(dirIn) {
   }
   // 天体
   (S.b.cel || []).forEach((c, i) => {
-    if (!c.group) return;   // 扫描出来的信号地点不在定向扫描里
+    if (!c.group || dsImmune(c.type)) return;   // 扫描出来的信号地点不在定向扫描里
     const dist = seen(c.pos, c.radius || 0);
     if (dist < 0) return;
     rows.push({ k: 'c' + i, g: c.group, icon: H.celIcon(c), name: c.name, type: c.typeName || '', dist });
@@ -107,15 +131,19 @@ const esc0 = (t) => H.esc(H.tr(t));
 const kmText = (d) => (d.unit === 'AU' ? +(d.km / AU_KM()).toFixed(2) : Math.round(d.km)).toLocaleString('en-US');
 export function renderDscan(force = false) {
   const root = H.root(), d = H.S.scan?.d;
-  const w = root?.querySelector('[data-win="dscan"]');
-  if (!w || !d) return;
+  if (!d) return;
   const now = performance.now();
+  const blocked = dsBlockReason(H.S);
+  if (blocked) { d.pend = false; d.pendDir = null; }
+  // 排队的扫描随模拟推进，原生面板和网页都读取同一份结果。
+  if (d.pend && now >= d.cool) { dscan(d.pendDir); return; }
+  const w = root?.querySelector('[data-win="dscan"]');
+  if (!w) return;
   // 冷却：按钮变灰；有排队的扫描冷却完自动扫
   // 扫描按钮：扫描中（发出到冷却结束）流动箭头、不能点（客户端 ScanButton 的 is_arrow_animated / is_enabled）
   const go = w.querySelector('[data-ds-scan]');
-  go.disabled = now < d.cool;
-  go.classList.toggle('busy', now < d.cool);
-  if (d.pend && now >= d.cool) dscan();
+  go.disabled = Boolean(blocked) || now < d.cool;
+  go.classList.toggle('busy', !blocked && now < d.cool);
   const inp = w.querySelector('[data-ds-range]');
   if (document.activeElement !== inp && inp.value !== kmText(d)) inp.value = kmText(d);
   w.querySelector('[data-ds-unit]').textContent = d.unit === 'AU' ? 'AU' : 'km';
@@ -125,35 +153,44 @@ export function renderDscan(force = false) {
   // 结果列表：扫描次数、筛选条件、总览配置变了才重画（OnOverviewPresetSaved 也会重新过滤）
   const list = w.querySelector('[data-ds-list]');
   list.classList.toggle('sweep', now - d.at < DS_SWEEP);
-  const key = `${d.n}|${d.preset}|${H.presetName(d.preset)}`;
+  const key = `${d.n}|${d.preset}|${H.presetName(d.preset)}|${blocked}`;
   if (!force && list.dataset.n === key) return;
   list.dataset.n = key;
-  const shown = d.res ? dsShown(d) : null;
-  d.filtered = d.res ? d.res.length - shown.length : 0;
+  const shown = !blocked && d.res ? dsShown(d) : null;
+  d.filtered = shown ? d.res.length - shown.length : 0;
   const flt = w.querySelector('[data-ds-flt]');
-  const ft = d.res ? `${H.tr(`已过滤${d.filtered}个`)} (${H.presetName(d.preset)})` : '-';
+  const ft = shown ? `${H.tr(`已过滤${d.filtered}个`)} (${H.presetName(d.preset)})` : '-';
   if (flt.firstChild.textContent !== ft) { flt.firstChild.textContent = ft; flt.title = ft; }
   const { esc, fmtDist } = H;
-  list.innerHTML = !shown ? '' : shown.length
+  list.innerHTML = blocked ? `<div class="pl-ds-none">${esc(blocked)}</div>` : !shown ? '' : shown.length
     ? `<table><colgroup><col style="width:22px"><col><col><col style="width:84px"></colgroup><thead><tr><th></th><th>${esc0('名字')}</th><th>${esc0('类型')}</th><th>${esc0('距离')}</th></tr></thead><tbody>${shown.map((r) => `<tr${r.k ? ` data-ds-k="${r.k}"` : ''}><td><img src="${r.icon}" alt=""></td><td>${esc(r.name)}</td><td>${esc(r.type)}</td><td>${esc(fmtDist(r.dist))}</td></tr>`).join('')}</tbody></table>`
     : `<div class="pl-ds-none">${esc0('无扫描结果')}</div>`;
 }
-function setRange(km, scan = true) { const d = H.S.scan.d; d.km = Math.max(10, Math.min(DS_MAX(), km)); renderDscan(); if (scan) dscan(); }
+function setRange(km, scan = true, direction = null) {
+  H.S.scan.d.km = Math.max(10, Math.min(DS_MAX(), km));
+  if (!scan || !dscan(direction)) renderDscan();
+}
+function setAngle(deg, direction = null) {
+  const d = H.S.scan.d;
+  d.angle = deg;
+  d.dragAngle = null;
+  if (!dscan(direction)) renderDscan();
+}
 
 // ---------- 滑条（客户端 carbonui Slider）----------
 // 档位位置：范围滑条按数值（0.1、1、5、10、14.3 AU 在 0–14.3 上的位置），角度、探针尺寸滑条等距
 const even = (n) => Array.from({ length: n }, (_, i) => i / (n - 1));
 const SL = {
   'ds-r': {
-    norms: () => DS_STEPS.map((v) => v / DS_STEPS[DS_STEPS.length - 1]),
-    get: () => Math.min(1, H.S.scan.d.km / AU_KM() / DS_STEPS[DS_STEPS.length - 1]),
+    norms: () => dsRangeSteps().map((v) => v * AU_KM() / DS_MAX()),
+    get: () => Math.min(1, H.S.scan.d.km / DS_MAX()),
     // 拖动中只改范围数字，松手才扫描（客户端 OnSetDistanceSliderValue / EndSetDistanceSliderValue）
-    set: (i, end) => setRange(i === DS_STEPS.length - 1 ? DS_MAX() : DS_STEPS[i] * AU_KM(), end),
+    set: (i, end) => setRange(dsRangeSteps()[i] * AU_KM(), end),
   },
   'ds-a': {
     norms: () => even(ANGLES.length),
     get: () => Math.max(0, ANGLES.indexOf(H.S.scan.d.dragAngle ?? H.S.scan.d.angle)) / (ANGLES.length - 1),
-    set: (i, end) => { const d = H.S.scan.d; if (end) { d.angle = ANGLES[i]; d.dragAngle = null; renderDscan(); dscan(); } else { d.dragAngle = ANGLES[i]; renderDscan(); } },
+    set: (i, end) => { if (end) setAngle(ANGLES[i]); else { H.S.scan.d.dragAngle = ANGLES[i]; renderDscan(); } },
   },
   'ps-size': {
     norms: () => even(8),
@@ -336,12 +373,14 @@ const auText = (au) => (au < 1 ? au.toFixed(2) : String(Math.round(au)));
 // 结果行颜色（客户端 ScanResultNew.GetColors：结果色的亮度 0.35 = 底，0.5 = 这次涨的部分，0.2 = 这次掉的部分）
 const RGB = (s) => (s >= 1 ? [0, 0.8, 0] : s > 0.75 ? [1, 1, 0.1] : s > 0.25 ? [0.9, 0.5, 0] : [1, 0, 0]);
 const atV = (c, v) => { const m = Math.max(...c) || 1; return `rgb(${c.map((x) => Math.round((x / m) * v * 255)).join(',')})`; };
+const probeRows = (p) => [...p.res.values()].sort((a, b) => a.sig.id.localeCompare(b.sig.id));
 export function renderProbe(force = false) {
   const root = H.root(), S = H.S, p = S.scan?.p;
+  if (!p) return;
+  // 探针分析完成后更新模拟状态，局内定时刷新时无需有网页界面节点。
+  if (p.busyUntil && performance.now() >= p.busyUntil) { finishScan(); return; }
   const w = root?.querySelector('[data-win="probe"]');
-  if (!w || !p) return;
-  const now = performance.now();
-  if (p.busyUntil && now >= p.busyUntil) { finishScan(); return; }
+  if (!w) return;
   const busy = Boolean(p.busyUntil);
   const st = launcherState();
   const pr = w.querySelector('[data-ps-pr]');
@@ -362,7 +401,7 @@ export function renderProbe(force = false) {
   go.classList.toggle('busy', busy);
   const list = w.querySelector('[data-ps-list]');
   list.classList.toggle('busy', busy);
-  const rows = [...p.res.values()].sort((a, b) => a.sig.id.localeCompare(b.sig.id));
+  const rows = probeRows(p);
   const key = JSON.stringify([rows.map((r) => [r.sig.id, Math.round(r.s * 1000)]), p.scans, p.sel]);
   if (force || list.dataset.k !== key) {
     list.dataset.k = key;
@@ -399,17 +438,47 @@ export function drawMap() {
       probes: () => p().probes, center: () => p().center, R: () => stepR(p().step) * H.AU, res: () => [...p().res.values()],
       busy: () => (p().busyUntil ? (performance.now() - p().busyStart) / (p().busyUntil - p().busyStart) : -1),
       selRes: () => p().sel,
-      // k = 'all' 整个阵型（连中心一起），否则第 k 个探针
-      moveProbe: (k, dv) => {
-        const P = p(), mv = (a) => { a[0] += dv[0]; a[1] += dv[1]; a[2] += dv[2]; };
-        if (k === 'all') { for (const pr of P.probes) mv(pr.pos); if (P.center) mv(P.center); }
-        else if (P.probes[k]) { mv(P.probes[k].pos); P.center = centroid(P.probes); }
-      },
+      moveProbe,
     }) };
   }
   MAP.m.kick();
 }
 const centroid = (ps) => ps.reduce((c, x) => [c[0] + x.pos[0] / ps.length, c[1] + x.pos[1] / ps.length, c[2] + x.pos[2] / ps.length], [0, 0, 0]);
+// k = 'all' 整个阵型（连中心一起），否则第 k 个探针。坐标以米为单位。
+function moveProbe(k, dv) {
+  const p = H.S.scan.p;
+  if (!p.probes.length || (k !== 'all' && !p.probes[k])) return false;
+  const shift = (pos) => pos.map((coord, axis) => coord + dv[axis]);
+  const targets = k === 'all' ? p.probes : [p.probes[k]];
+  const positions = targets.map(({ pos }) => shift(pos));
+  const center = k === 'all' && p.center ? shift(p.center) : null;
+  if (positions.some((pos) => !pos.every(Number.isFinite)) || (center && !center.every(Number.isFinite))) return false;
+  targets.forEach((probe, i) => { probe.pos = positions[i]; });
+  if (k === 'all') { if (center) p.center = center; }
+  else p.center = centroid(p.probes);
+  return true;
+}
+
+function centerProbes() {
+  const S = H.S, p = S.scan.p;
+  if (!p.probes.length) return false;
+  p.center = S.me.pos.slice();
+  place();
+  return true;
+}
+
+function selectProbeResult(id) {
+  H.S.scan.p.sel = id;
+  renderProbe(true);
+}
+
+function clearProbeResults(id, others = false) {
+  const p = H.S.scan.p;
+  if (others) for (const k of p.res.keys()) { if (k !== id) p.res.delete(k); }
+  else p.res.delete(id);
+  if (!p.res.has(p.sel)) p.sel = null;
+  renderProbe(true);
+}
 export function bindScanWin(stage) {
   stage.addEventListener('pointerdown', (e) => { const el = e.target.closest?.('.pl-sl'); if (el && e.button === 0) slDown(e, el); }, true);
   stage.addEventListener('wheel', (e) => { const el = e.target.closest?.('.pl-sl'); if (el) slWheel(e, el); }, { passive: false });
@@ -427,19 +496,19 @@ export function scanClick(e) {
   // 筛选框：「显示结果」单选列表（LoadFilterTooltipPanel：当前的总览过滤器 + 自定义 + 默认筛选条件）
   if ((x = t.closest('[data-ds-flt]'))) {
     const d = S.scan.d;
-    const pick = (p) => () => { d.preset = p; H.store?.setJSON?.(DS_PRESET_KEY, p); renderDscan(true); };
-    const opts = [['当前的总览过滤器', null], ...H.presetOpts()];
+    const pick = (p) => () => setDscanFilter(p);
+    const opts = dsFilterOptions();
     H.menu([['显示结果', null, { lbl: true }], ...opts.map(([n, p]) => [n, pick(p), { radio: p === d.preset }])], e);
     return true;
   }
   if ((x = t.closest('[data-ds-unit]'))) { S.scan.d.unit = S.scan.d.unit === 'AU' ? 'km' : 'AU'; renderDscan(); return true; }
   if ((x = t.closest('[data-ps-form]'))) { formation(x.dataset.psForm); renderProbe(true); return true; }
-  if ((x = t.closest('[data-ps-center]'))) { const p = S.scan.p; if (p.probes.length) { p.center = S.me.pos.slice(); place(); } return true; }
+  if ((x = t.closest('[data-ps-center]'))) { centerProbes(); return true; }
   if ((x = t.closest('[data-ps-recover]'))) { recover(); return true; }
   if ((x = t.closest('[data-ps-go]'))) { analyze(); return true; }
   if ((x = t.closest('[data-ps-warp]'))) { warpSig(x.dataset.psWarp, e); return true; }
   // 结果行 / 星系图上的结果标记：选中（星系图上那个结果变亮红）
-  if ((x = t.closest('[data-ps-k], [data-sm-res]'))) { const p = S.scan.p, id = x.dataset.psK || x.dataset.smRes; p.sel = p.sel === id ? null : id; renderProbe(true); return true; }
+  if ((x = t.closest('[data-ps-k], [data-sm-res]'))) { const p = S.scan.p, id = x.dataset.psK || x.dataset.smRes; selectProbeResult(p.sel === id ? null : id); return true; }
   if ((x = t.closest('[data-sm-view]'))) { const v = x.dataset.smView; if (MAP) { if (v === 'me') MAP.m.focusMe(); else MAP.m.view(v); } return true; }
   if ((x = t.closest('[data-ds-k]'))) { const k = x.dataset.dsK; if (k[0] === 'u') H.pick(Number(k.slice(1)), e); else H.pickCel(Number(k.slice(1)), e); return true; }
   return false;
@@ -469,7 +538,7 @@ export function scanCtx(e) {
   } else {
     const id = x.dataset.psK || x.dataset.smRes, p = H.S.scan.p;
     if (p.res.get(id)?.s >= 1) items.push(['跃迁至', () => warpSig(id)]);
-    items.push(['清除结果', () => { p.res.delete(id); renderProbe(true); }], ['清除其他结果', () => { for (const k of [...p.res.keys()]) if (k !== id) p.res.delete(k); renderProbe(true); }]);
+    items.push(['清除结果', () => clearProbeResults(id)], ['清除其他结果', () => clearProbeResults(id, true)]);
   }
   if (items.length) H.menu(items, e);
   return true;
@@ -522,3 +591,147 @@ export function rackLaunch(m) {
 // 练习：放信号（{ id, group, name, f, pos }）
 export function setSigs(list) { H.S.scan.p.sigs = list.map((x) => ({ ...x })); H.S.scan.p.res = new Map(); }
 export const scanState = () => H.S.scan;
+
+// 原生扫描窗口的协议。距离 / 坐标 / 探针移动以米为单位，定向范围用 km，探针尺寸用 AU。
+const dsRowId = (row, i) => row.k || `display:${i}`;
+function liveDscanTarget(S, id) {
+  if (typeof id !== 'string' || !/^[uc](0|[1-9]\d*)$/.test(id)) return null;
+  const index = Number(id.slice(1));
+  if (!Number.isSafeInteger(index)) return null;
+  const unit = id[0] === 'u';
+  const target = unit ? S.b.units[index] : S.b.cel?.[index];
+  if (!target || (unit ? !dsUnitPresent(target) || dsImmune(target.r.row.ship) : dsImmune(target.type))) return null;
+  return { index, unit, target };
+}
+
+export function nativeScanSnapshot() {
+  const S = H?.S;
+  if (!S?.scan || !S.me || !S.b) return null;
+  const { d, p } = S.scan;
+  const results = [];
+  const blocked = dsBlockReason(S);
+  (blocked ? [] : d.res || []).forEach((r, i) => {
+    if (!dsShowRow(d, r)) return;
+    const target = liveDscanTarget(S, r.k);
+    results.push({ id: dsRowId(r, i), name: r.name || '', typeName: r.type || '', typeId: r.t ?? null,
+      groupId: r.g ?? null, distanceM: r.dist, canSelect: Boolean(target), positionM: target?.target.pos?.slice() ?? null });
+  });
+  const selectedId = S.selC >= 0 ? `c${S.selC}` : S.sel >= 0 ? `u${S.sel}` : null;
+  const ready = launcherState();
+  return {
+    observerM: S.me.pos.slice(),
+    mapObjects: (S.b.cel || []).filter((c) => [6, 7, 8, 9, 10, 15].includes(c.group))
+      .map((c) => ({ name: c.name, positionM: c.pos.slice() })),
+    directional: {
+      revision: d.n, rangeKm: d.km, rangeUnit: d.unit, angleDeg: d.angle, minRangeKm: 10, maxRangeKm: DS_MAX(),
+      angleOptionsDeg: ANGLES.slice(), rangeOptionsAu: dsRangeSteps(), notice: blocked,
+      filterId: d.preset, filters: dsFilterOptions().map(([name, id]) => ({ id, name: H.tr(name) })),
+      scanned: !blocked && Boolean(d.res), scanning: !blocked && performance.now() < d.cool, pending: !blocked && d.pend,
+      filteredCount: blocked ? 0 : (d.res?.length || 0) - results.length,
+      selectedId: results.some((r) => r.id === selectedId) ? selectedId : null,
+      results,
+    },
+    probe: {
+      revision: p.scans, formation: p.form, rangeStep: p.step, rangeAu: stepR(p.step),
+      minRangeStep: 1, maxRangeStep: 8, launcher: ready, storedProbeCount: p.inLauncher,
+      scanTimeMs: SCAN_T * 1000, scanning: Boolean(p.busyUntil),
+      scanStrength: effStr(), scanDeviationAu: BASE_DEV * DEV_MULT,
+      canAnalyze: p.probes.length > 0 && !p.busyUntil, canRecover: p.probes.length > 0,
+      canSetFormation: ready === 'ready' || ready === 'out',
+      selectedId: p.res.has(p.sel) ? p.sel : null, centerM: p.probes.length ? p.center?.slice() ?? null : null,
+      probes: p.probes.map((pr, id) => ({ id, positionM: pr.pos.slice() })),
+      results: probeRows(p).map((r) => ({
+        id: r.sig.id, name: r.s >= 0.75 ? H.tr(r.sig.name) : '',
+        groupName: r.s >= 0.25 ? H.tr(r.sig.group) : H.tr('未知地点类型'),
+        distanceM: len(sub(r.est, S.me.pos)), strength: r.s, previousStrength: r.prev ?? 0,
+        estimatedPositionM: r.est.slice(), deviationM: r.dev, selected: p.sel === r.sig.id,
+        canWarp: r.s >= 1 && S.me.alive !== false,
+      })),
+    },
+  };
+}
+
+export function nativeScanAction(action) {
+  const S = H?.S;
+  if (!S?.scan || !S.me || !S.b || !action || typeof action !== 'object') return false;
+  const { d, p } = S.scan;
+  const { op, id } = action;
+  const vector = action.direction;
+  const magnitude = Array.isArray(vector) && vector.length === 3 && vector.every(Number.isFinite) ? Math.hypot(...vector) : 0;
+  const direction = magnitude > 0 ? vector.map((value) => value / magnitude) : null;
+  switch (op) {
+    case 'dscan.scan':
+      if (dsBlockReason(S)) return false;
+      // 冷却期间也接受这条指令，由 dscan() 按原逻辑排队。
+      dscan(direction);
+      return true;
+    case 'dscan.range':
+      if (!Number.isFinite(action.km) || action.km <= 0) return false;
+      setRange(action.km, true, direction);
+      return true;
+    case 'dscan.unit':
+      if (action.unit !== 'km' && action.unit !== 'AU') return false;
+      d.unit = action.unit;
+      renderDscan();
+      return true;
+    case 'dscan.angle':
+      if (!ANGLES.includes(action.deg)) return false;
+      setAngle(action.deg, direction);
+      return true;
+    case 'dscan.filter':
+      if (!dsFilterOptions().some(([, key]) => key === id)) return false;
+      setDscanFilter(id);
+      return true;
+    case 'dscan.select':
+    case 'dscan.toward': {
+      if (dsBlockReason(S)) return false;
+      const target = liveDscanTarget(S, id);
+      if (!target || !d.res?.some((r) => r.k === id && dsShowRow(d, r))) return false;
+      if (op === 'dscan.toward') return scanToward(target.target.pos);
+      (target.unit ? H.pick : H.pickCel)(target.index);
+      return true;
+    }
+    case 'probe.formation':
+      if (!Object.hasOwn(FORM, action.formation) || !launcher() || (!p.probes.length && p.inLauncher <= 0)) return false;
+      formation(action.formation);
+      renderProbe(true);
+      return true;
+    case 'probe.resize':
+      if (!Number.isInteger(action.step) || action.step < 1 || action.step > 8 || !p.probes.length) return false;
+      SL['ps-size'].set(action.step - 1);
+      return true;
+    case 'probe.center':
+      return centerProbes();
+    case 'probe.recover':
+      if (!p.probes.length) return false;
+      recover();
+      return true;
+    case 'probe.analyze':
+      if (!p.probes.length || p.busyUntil) return false;
+      analyze();
+      return true;
+    case 'probe.select':
+      if (id !== null && (typeof id !== 'string' || !p.res.has(id))) return false;
+      selectProbeResult(id);
+      return true;
+    case 'probe.clear':
+    case 'probe.clearOthers':
+      if (typeof id !== 'string' || !p.res.has(id)) return false;
+      clearProbeResults(id, op === 'probe.clearOthers');
+      return true;
+    case 'probe.warp': {
+      const result = typeof id === 'string' ? p.res.get(id) : null;
+      if (!result || result.s < 1 || S.me.alive === false) return false;
+      warpSig(id);
+      return true;
+    }
+    case 'probe.move':
+      if (id !== 'all' && (!Number.isInteger(id) || id < 0 || id >= p.probes.length)) return false;
+      if (!Array.isArray(action.deltaM) || action.deltaM.length !== 3 || !action.deltaM.every(Number.isFinite)) return false;
+      if (!moveProbe(id, action.deltaM)) return false;
+      drawMap();
+      return true;
+    default:
+      return false;
+  }
+}

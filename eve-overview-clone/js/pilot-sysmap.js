@@ -55,8 +55,10 @@ function glowTex(r, g, b) {
   return t;
 }
 // 箭头：cursorzshape 是扁平的块状箭头（指向 +Z、厚度在 Y），轮廓按模型顶点取，再乘上 .black 里的缩放 (3, 2, 5)
+const ARROW_OUTLINE = [[-2.16, -7.75], [2.16, -7.75], [2.16, -0.9], [4.08, -0.9], [0.72, 10.1], [-0.72, 10.1], [-4.08, -0.9], [-2.16, -0.9]];
+const PLATE_OUTLINE = [[-6.25, -6.25], [6.25, -6.25], [6.25, 6.25], [-6.25, 6.25]];
 const arrowGeo = (() => {
-  const s = new THREE.Shape([[-2.16, -7.75], [2.16, -7.75], [2.16, -0.9], [4.08, -0.9], [0.72, 10.1], [-0.72, 10.1], [-4.08, -0.9], [-2.16, -0.9]].map(([x, y]) => new THREE.Vector2(x, y)));
+  const s = new THREE.Shape(ARROW_OUTLINE.map(([x, y]) => new THREE.Vector2(x, y)));
   return new THREE.ExtrudeGeometry(s, { depth: 1.5, bevelEnabled: false }).translate(0, 0, -0.75).rotateX(Math.PI / 2);   // 轮廓的 y → +Z（箭头方向），挤出方向 → Y（厚度）
 })();
 // 板：cursorxyzshape 是单位立方体，缩放 (12.5, 0.1, 12.5)
@@ -109,7 +111,7 @@ export function createSysMap(box, H) {
   scene.add(sunSpr);
   const orbitMat = new THREE.LineBasicMaterial({ color: 0x8796a8, transparent: true, opacity: 0.28 });
   let far = 1;
-  const planets = [];
+  const planets = [], orbits = [];
   cel.forEach((c, i) => {
     if (c.group !== 7) return;
     const p = toV(c.pos), rel = p.clone().sub(sunPos), r = rel.length();
@@ -120,7 +122,9 @@ export function createSysMap(box, H) {
     if (v.lengthSq() < 0.5) v.set(1, 0, 0);
     const pts = [];
     for (let k = 0; k <= 160; k++) { const a = (k / 160) * Math.PI * 2; pts.push(sunPos.clone().addScaledVector(u, Math.cos(a) * r).addScaledVector(v, Math.sin(a) * r)); }
-    scene.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), orbitMat));
+    const orbit = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), orbitMat);
+    orbits.push(orbit);
+    scene.add(orbit);
   });
   // 探针（数量会变，按需建）
   const probeG = new THREE.Group(), resG = new THREE.Group();
@@ -306,20 +310,16 @@ export function createSysMap(box, H) {
       u.m.uniforms.col.value.copy(u.ax === hi ? ACTIVE : PROBE_COL);
     }
   }
-  let raf = 0, alive = true, lastFit = 0;
-  function frame() {
-    raf = 0;
-    if (!alive || !box.isConnected || box.closest('[data-win]')?.hidden) return;
+  let raf = 0, alive = true, lastFit = 0, lastSync = -Infinity;
+  function syncMap(now) {
+    if (!alive || !box.isConnected || box.closest('[data-win]')?.hidden) return false;
     const w = cv.clientWidth, h = cv.clientHeight;
-    if (w && h && (cv.width !== Math.round(w * renderer.getPixelRatio()) || cv.height !== Math.round(h * renderer.getPixelRatio()))) {
+    if (!w || !h) return false;
+    if (camera.aspect !== w / h || cv.width !== Math.round(w * renderer.getPixelRatio()) || cv.height !== Math.round(h * renderer.getPixelRatio())) {
       renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix();
-    }
+    } else if (now - lastSync < 6) return true;
+    lastSync = now;
     ctl.update();
-    for (const m of marks.values()) m._live = false;
-    // 天体、自己
-    for (const pl of planets) place(mark(`c${pl.i}`, `<img src="${H.celIcon(pl.c)}" alt=""><span>${H.esc(pl.c.name)}</span>`, 'cel'), pl.p);
-    if (sun) place(mark('sun', `<span>${H.esc(sun.name)}</span>`, 'cel sun'), sunPos);
-    place(mark('me', `<img src="${H.icon(S.me)}" alt="">`, 'me'), toV(S.me.pos));
     // 探针
     const pr = H.probes(), R = H.R() / AU, busy = H.busy();
     const fitKey = pr.length ? R : 0;
@@ -331,6 +331,12 @@ export function createSysMap(box, H) {
       if (camera.position.distanceTo(c0) < need || ctl.target.distanceTo(c0) > ext) focus(c0, Math.max(need, camera.position.distanceTo(ctl.target)));
     }
     lastFit = fitKey;
+    camera.updateMatrixWorld();
+    for (const m of marks.values()) m._live = false;
+    // 天体、自己的标记由 DOM 独立绘制。
+    for (const pl of planets) place(mark(`c${pl.i}`, `<img src="${H.celIcon(pl.c)}" alt=""><span>${H.esc(pl.c.name)}</span>`, 'cel'), pl.p);
+    if (sun) place(mark('sun', `<span>${H.esc(sun.name)}</span>`, 'cel sun'), sunPos);
+    place(mark('me', `<img src="${H.icon(S.me)}" alt="">`, 'me'), toV(S.me.pos));
     pr.forEach((p, i) => {
       const o = probeObj(i), v = toV(p.pos);
       o.sph.visible = o.dot.visible = true;
@@ -345,6 +351,11 @@ export function createSysMap(box, H) {
     if (pr.length && c) cursorAt(center, toV(c), !each); else center.visible = false;
     syncResults(H.res());
     for (const [k, m] of marks) if (!m._live) { m.remove(); marks.delete(k); }
+    return true;
+  }
+  function frame(now) {
+    raf = 0;
+    if (!syncMap(now)) return;
     renderer.render(scene, camera);
     renderer.autoClear = false;
     renderer.clearDepth();
@@ -352,6 +363,118 @@ export function createSysMap(box, H) {
     renderer.autoClear = true;
     raf = requestAnimationFrame(frame);
   }
+
+  // 原生舱使用同一相机和场景对象的投影坐标，向 Trinity 发几何，不读取 WebGL 像素。
+  cv.nativeDraw = ([left, topY, width, height]) => {
+    if (!(width > 0 && height > 0) || !syncMap(performance.now())) return [];
+    const draw = [{ k: 'rect', r: [left, topY, width, height], c: [5 / 255, 7 / 255, 10 / 255, 1] }];
+    const round = (n) => Math.round(n * 10) / 10;
+    const screen = new THREE.Vector3(), point = new THREE.Vector3();
+    const color = (col, alpha) => [Math.min(1, col.r), Math.min(1, col.g), Math.min(1, col.b), alpha];
+    const project = (world) => {
+      screen.copy(world).project(camera);
+      return screen.z >= -1 && screen.z <= 1 && Number.isFinite(screen.x) && Number.isFinite(screen.y)
+        ? [(screen.x + 1) * width / 2, (1 - screen.y) * height / 2] : null;
+    };
+    function line(a, b, rgba, size = 1, dashed = false) {
+      if (!a || !b) return;
+      let from = 0, to = 1;
+      const delta = [b[0] - a[0], b[1] - a[1]];
+      for (const [i, limit] of [width, height].entries()) {
+        if (delta[i] === 0) { if (a[i] < 0 || a[i] > limit) return; }
+        else {
+          const enter = -a[i] / delta[i], leave = (limit - a[i]) / delta[i];
+          from = Math.max(from, Math.min(enter, leave));
+          to = Math.min(to, Math.max(enter, leave));
+        }
+      }
+      if (to <= from) return;
+      const span = Math.hypot(...delta);
+      if (!Number.isFinite(span) || span === 0) return;
+      const paint = (start, end) => {
+        const x = round(left + a[0] + delta[0] * start), y = round(topY + a[1] + delta[1] * start);
+        const x2 = round(left + a[0] + delta[0] * end), y2 = round(topY + a[1] + delta[1] * end);
+        if (x !== x2 || y !== y2) draw.push({ k: 'line', r: [x, y, Math.abs(x2 - x), Math.abs(y2 - y)], x2, y2, c: rgba, size });
+      };
+      if (!dashed || span < 8) paint(from, to);
+      else {
+        const visible = Math.min(Math.hypot(width, height), span * (to - from));
+        for (let d = 0; d < visible; d += 8) paint(from + d / span, from + Math.min(visible, d + 5) / span);
+      }
+    }
+    function polyline(obj, step, rgba, dashed = false) {
+      const p = obj.geometry.getAttribute('position');
+      if (!p?.count) return;
+      let prev = project(point.fromBufferAttribute(p, 0));
+      for (let i = step; i < p.count - 1; i += step) {
+        const next = project(point.fromBufferAttribute(p, i));
+        line(prev, next, rgba, 1, dashed);
+        prev = next;
+      }
+      line(prev, project(point.fromBufferAttribute(p, p.count - 1)), rgba, 1, dashed);
+    }
+    function circle(at, u, v, radius, rgba, steps) {
+      let prev = project(point.copy(at).addScaledVector(u, radius));
+      for (let i = 1; i <= steps; i++) {
+        const a = i * Math.PI * 2 / steps;
+        const next = project(point.copy(at).addScaledVector(u, Math.cos(a) * radius).addScaledVector(v, Math.sin(a) * radius));
+        line(prev, next, rgba);
+        prev = next;
+      }
+    }
+    function sphere(obj, grid) {
+      const at = obj.position, radius = obj.scale.x;
+      if (!(radius > 0)) return;
+      const col = obj.material.uniforms.col.value;
+      const toward = camera.position.clone().sub(at), distance = toward.length();
+      if (distance > radius) {
+        toward.divideScalar(distance);
+        const offset = radius ** 2 / distance;
+        const u = new THREE.Vector3().crossVectors(toward, Math.abs(toward.y) < 0.95 ? UNIT.y : UNIT.x).normalize();
+        const v = new THREE.Vector3().crossVectors(toward, u);
+        circle(at.clone().addScaledVector(toward, offset), u, v, Math.sqrt(radius ** 2 - offset ** 2), color(col, 0.65), 32);
+      }
+      if (grid) {
+        const gridColor = color(col, 0.22);
+        for (const [u, v] of [[UNIT.x, UNIT.y], [UNIT.x, UNIT.z], [UNIT.y, UNIT.z]]) circle(at, u, v, radius, gridColor, 20);
+        const pulse = obj.material.uniforms.pulse.value;
+        if (pulse > 0) {
+          const dy = 1 - 2 * Math.min(1, pulse);
+          circle(at.clone().addScaledVector(UNIT.y, dy * radius), UNIT.x, UNIT.z, radius * Math.sqrt(1 - dy ** 2), color(col, 0.62), 20);
+        }
+      }
+    }
+    function dot(world, size, rgba) {
+      const p = project(world);
+      if (!p) return;
+      const x = Math.max(0, p[0] - size / 2), y = Math.max(0, p[1] - size / 2);
+      const right = Math.min(width, p[0] + size / 2), bottom = Math.min(height, p[1] + size / 2);
+      if (right > x && bottom > y) draw.push({ k: 'rect', r: [round(left + x), round(topY + y), round(right - x), round(bottom - y)], c: rgba });
+    }
+    const orbitColor = color(orbitMat.color.clone().convertLinearToSRGB(), orbitMat.opacity);
+    for (const orbit of orbits) polyline(orbit, 2, orbitColor);
+    dot(sunPos, 11, [1, 0.72, 0.36, 0.3]);
+    dot(sunPos, 5, [1, 0.86, 0.6, 0.9]);
+    for (const probe of pObjs) if (probe?.sph.visible) {
+      sphere(probe.sph, true);
+      dot(probe.dot.position, 4, color(PROBE_COL, 0.9));
+    }
+    for (const o of resObjs.values()) {
+      const obj = o.children[0];
+      if (obj?.isMesh) sphere(obj, false);
+      else if (obj?.isLine) polyline(obj, 2, color(obj.material.color, obj.material.opacity), true);
+    }
+    top.updateMatrixWorld(true);
+    for (const set of sets()) if (set.visible) for (const a of set.children) if (a.visible) {
+      const outline = a.userData.kind === 'arrow' ? ARROW_OUTLINE : PLATE_OUTLINE;
+      const highlighted = a.userData.m.uniforms.col.value.r > 1;
+      const rgba = color(a.userData.m.uniforms.col.value, highlighted ? 1 : 0.78);
+      const points = outline.map(([x, y]) => project(point.set(x, 0, y).applyMatrix4(a.matrixWorld)));
+      points.forEach((p, i) => line(p, points[(i + 1) % points.length], rgba, highlighted ? 2 : 1));
+    }
+    return draw;
+  };
+
   const kick = () => { if (!raf && alive) raf = requestAnimationFrame(frame); };
   kick();
   return {
@@ -359,6 +482,6 @@ export function createSysMap(box, H) {
     focusMe: () => { focus(toV(S.me.pos)); kick(); },
     focusAt: (p) => { focus(toV(p)); kick(); },
     view: (k) => { view(k); kick(); },
-    dispose() { alive = false; winEl.removeEventListener('pointerdown', stopDown); window.removeEventListener('keydown', onKey); window.removeEventListener('keyup', onKey); if (raf) cancelAnimationFrame(raf); ctl.dispose(); renderer.dispose(); ov.innerHTML = ''; },
+    dispose() { alive = false; delete cv.nativeDraw; winEl.removeEventListener('pointerdown', stopDown); window.removeEventListener('keydown', onKey); window.removeEventListener('keyup', onKey); if (raf) cancelAnimationFrame(raf); ctl.dispose(); renderer.dispose(); ov.innerHTML = ''; },
   };
 }

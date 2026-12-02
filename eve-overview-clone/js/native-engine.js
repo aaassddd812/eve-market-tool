@@ -13,6 +13,12 @@ const ipc = () => {
 };
 export const supported = () => Boolean(ipc());
 export const status = () => ipc().invoke('native_status');
+export const openPilot = (launch) => ipc().invoke('native_pilot_open', { launch });
+export const closePilot = () => ipc().invoke('native_pilot_close');
+export const cancelPilot = () => ipc().invoke('native_pilot_cancel');
+export const failPilot = (message) => ipc().invoke('native_pilot_failed', { message });
+export const pilotProgress = (progress) => ipc().invoke('native_pilot_progress', progress);
+export const pilotRevealed = () => ipc().invoke('native_pilot_revealed');
 
 // 下载安装；onProgress({ stage, done, total })：stage = manifest / download / verify / extract
 export async function install(onProgress) {
@@ -26,17 +32,35 @@ export async function install(onProgress) {
   return job;
 }
 
-// 当前连接：view（sim-3d 的视图）、轮询定时器
+// 当前连接（含启动中）；结束旧进程后才能复用桌面版的单连接。
 let cur = null;
+let closing = Promise.resolve();
 export const running = () => Boolean(cur);
 // 界面模式在跑（网页不画 3D、飞行界面在原生窗口里）
-export const uiMode = () => Boolean(cur?.hooks.ui);
+export const uiMode = () => Boolean(cur?.sink?.ui);
+export const pilotWindowVisible = () => Boolean(cur?.sink?.windowVisible);
+export function revealPilotWindow() { cur?.sink?.reveal(); }
+export function pilotMouseSettings(mouse) { cur?.sink?.mouseSettings(mouse); }
+export const pilotServicesReady = () => Boolean(cur?.sink?.ui && cur.sink.hasPilotServices);
+export const pilotPanelsReady = () => Boolean(cur?.sink?.ui && cur.sink.hasPilotPanels);
+let preflightSequence = 0;
+export const flightPreflightStatus = () => cur?.preflight || null;
+export function prepareFlightPreflight(plan, build) { cur?.setFlightPlan?.(plan, build); }
 // 界面模式：飞船 HUD 状态（只发最新的）
-export function hud(st) { cur?.sink.hud(st); }
+export function hud(st) { cur?.sink?.hud(st); }
 // 界面模式：太空括号的物体清单 objs（变了才给，新的整份替换旧的）、选中 / 锁定 / 威胁 / 距离 st（只发最新的）；字段见原生 space.py 开头
-export function space(objs, st) { cur?.sink.space(objs, st); }
-export function windows(sel, ov) { cur?.sink.windows(sel, ov); }
-export function dmsg(m) { cur?.sink.dmsg(m); }
+export function space(objs, st) { cur?.sink?.space(objs, st); }
+export function windows(sel, ov) { cur?.sink?.windows(sel, ov); }
+export function dmsg(m) { cur?.sink?.dmsg(m); }
+export function popup(kind, state, token) { cur?.sink?.popup(kind, state, token); }
+export function panels(st) { cur?.sink?.panels(st); }
+export function pilotServices(st) { cur?.sink?.pilotServices(st); }
+export function pilotPanel(st) { cur?.sink?.pilotPanel(st); }
+export function toggleFullscreen() { cur?.sink?.fullscreen(); }
+export function activateGate(index) {
+  const sink = cur?.sink;
+  if (sink?.accelGate && Number.isInteger(index) && index >= 0) sink.fx([['gateActivation', 'c' + index]]);
+}
 
 // 原生进程退出（native_poll 的 exit 消息：code 退出码、codeText、killed 被桌面版结束、log 日志最后几行）时给用户的提示：
 // 自己关了窗口只提一句；出错时报错提示的「提交工单」附上日志。返回 [文字, 类型, 附在工单里的详情]
@@ -55,82 +79,228 @@ const logDetail = (log) => (log ? `原生引擎日志（最后几行）：\n${lo
 // 启动原生窗口并接到 view 上；hooks.onStatus({ ships, built, busy, fps })、hooks.onExit(退出消息，见 exitNotice；网页这边主动关的没有)、
 // hooks.onWarn(文字)：组件和网页的协议版本对不上；hooks.gfx：画质 auto / high / medium / low（不给 = auto）
 // hooks.ui：界面模式——像游戏客户端一样整局在原生窗口里（界面、镜头、键盘都在原生窗口），网页只跑模拟、不再画 3D；
-//   原生窗口里的界面操作交给 hooks.onAct({ a, … })（见 eve-native host/hud.py 开头），按键在网页里照常派发 keydown / keyup
+//   原生窗口的界面操作和按键交给 hooks.onAct / onKey，失焦清空按键状态。
+// hooks.playable：独立原生驾驶窗口，必需原生 HUD、总览和飞行输入。
+// hooks.panels：通过 Trinity 绘制现有驾驶面板，并把指针 / 字符事件交给隐藏的控制页。
 export async function connect(view, hooks = {}) {
   if (cur) disconnect();
+  if (!view || hooks.isCurrent?.() === false) return;
+  const desktop = ipc();
   const scene = view.nativeScene?.() || null;
-  await ipc().invoke('native_start', { scene, rect: null, gfx: hooks.gfx || null });
-  let pending = false, latest = null;
+  const me = { timer: 0, start: null, attached: false, sink: null, uiRequested: false, revealRequested: false };
+  cur = me;
+  await closing;
+  if (cur !== me) return;
+  if (hooks.isCurrent?.() === false) { disconnect(); return; }
+  try {
+    me.start = desktop.invoke('native_start', { scene, rect: null, gfx: hooks.gfx || null });
+    await me.start;
+  } catch (e) {
+    if (cur !== me) return;
+    cur = null;
+    throw e;
+  }
+  if (cur !== me) return;
+  if (hooks.isCurrent?.() === false) { disconnect(); return; }
+  let pending = false, latest = null, frameTimer = 0;
   const flush = () => {
-    if (pending || !latest) return;
+    if (cur !== me || pending || !latest) return;
     const text = latest;
     latest = null;
     pending = true;
-    ipc().invoke('native_send', { text }).then((ok) => { pending = false; if (!ok) lost(); else flush(); }, () => { pending = false; lost(); });
+    desktop.invoke('native_send', { text }).then((ok) => { pending = false; if (!ok) lost(); else flush(); }, () => { pending = false; lost(); });
   };
   const send = (msg) => { latest = latest ? `${latest}\n${JSON.stringify(msg)}` : JSON.stringify(msg); flush(); };
-  // 每帧、HUD 状态只留最新的（上一条还没发出去就替换掉）；船清单、场景、事件这类消息不能丢，跟在后面一起发
+  // 独立驾驶以 30 Hz 合并最新的画面和 HUD 状态，原生端在帧间插值。模型清单、场景和事件仍即时发出。
   const sendLatest = (t, msg) => {
     const line = JSON.stringify({ t, ...msg }), head = `{"t":"${t}"`;
     latest = latest ? latest.split('\n').filter((l) => !l.startsWith(head)).concat(line).join('\n') : line;
-    flush();
+    if (!hooks.playable) flush();
+    else if (!frameTimer) frameTimer = setTimeout(() => { frameTimer = 0; flush(); }, 1000 / 30);
   };
-  const ui = Boolean(hooks.ui);
-  const sink = {
-    ui,
+  const sink = me.sink = {
+    ui: false,
+    windowVisible: false,
+    hasPilotServices: false,
+    hasPilotPanels: false,
+    hasFlightPreflight: false,
+    browserCamera: Boolean(hooks.panels),
+    abyssEnv: false,
+    abyssJump: false,
+    abyssGate: false,
+    accelGate: false,
+    abyssStatus: null,
     frame(f) { sendLatest('frame', f); },
-    hud(st) { if (ui && st) sendLatest('hud', { st }); },
-    space(objs, st) { if (!ui) return; if (objs) sendLatest('objs', { list: objs }); if (st) sendLatest('tgt', { st }); },
-    windows(sel, ov) { if (!ui) return; if (sel) sendLatest('sel', { st: sel }); if (ov) sendLatest('ov', { st: ov }); },
+    hud(st) { if (sink.ui && st) sendLatest('hud', { st }); },
+    panels(st) { if (sink.ui && hooks.panels) sendLatest('panels', { st }); },
+    mouseSettings(mouse) { if (sink.ui && hooks.playable) sendLatest('camera_settings', { mouse }); },
+    reveal() {
+      if (!hooks.playable || !sink.ui || sink.windowVisible || me.revealRequested) return;
+      me.revealRequested = true;
+      send({ t: 'reveal' });
+    },
+    pilotServices(st) { if (sink.ui && sink.hasPilotServices) send({ t: 'pilot_services', ...st }); },
+    pilotPanel(st) { if (sink.ui && sink.hasPilotPanels) send({ t: 'pilot_panel', ...st }); },
+    fullscreen() { if (sink.ui && (hooks.playable || hooks.panels)) send({ t: 'fullscreen' }); },
+    space(objs, st) { if (!sink.ui) return; if (objs) sendLatest('objs', { list: objs }); if (st) sendLatest('tgt', { st }); },
+    windows(sel, ov) { if (!sink.ui) return; if (sel) sendLatest('sel', { st: sel }); if (ov) sendLatest('ov', { st: ov }); },
     // 飘字一条条都要到（不能只留最新的）
-    dmsg(m) { if (ui && m) send({ t: 'dmsg', m }); },
+    dmsg(m) { if (sink.ui && m) send({ t: 'dmsg', m }); },
+    popup(kind, state, token) {
+      if (sink.ui && hooks.playable) send({ t: 'popup', kind, state, token });
+    },
     ships(list) { send({ t: 'ships', list }); },
     scene(path) { send({ t: 'scene', path }); },
     fx(ev) { send({ t: 'fx', ev }); },   // 开火、导弹、阵亡等事件（不能丢）
   };
-  const me = { view, hooks, sink, timer: 0 };
+  let flightPlan = hooks.flightPlan || null, buildFlightManifest = hooks.buildFlightManifest, requestedPlan = null;
+  const startFlightPreflight = () => {
+    if (!sink.hasFlightPreflight || !flightPlan || !buildFlightManifest || requestedPlan === flightPlan) return;
+    const plan = requestedPlan = flightPlan;
+    const build = buildFlightManifest;
+    const id = ++preflightSequence;
+    me.preflight = { id, state: 'working', stage: 'catalog', pending: 0 };
+    Promise.resolve().then(() => build(plan)).then((manifest) => {
+      if (cur !== me || hooks.isCurrent?.() === false || me.preflight?.id !== id) return;
+      send({ t: 'flight_preflight', id, ...manifest });
+    }, (error) => {
+      if (cur !== me || me.preflight?.id !== id) return;
+      me.preflight = { id, state: 'failed', stage: 'catalog', pending: 0, error: error?.message || String(error) };
+    });
+  };
+  me.setFlightPlan = (plan, build) => {
+    flightPlan = plan;
+    buildFlightManifest = build;
+    startFlightPreflight();
+  };
+  const markVisible = () => {
+    if (!hooks.playable || sink.windowVisible) return;
+    sink.windowVisible = true;
+    hooks.onRevealed?.();
+  };
   // exit：原生进程自己退出的退出消息；网页这边主动关（disconnect）时为空
   const stop = (exit = null) => {
     if (cur !== me) return;
-    clearInterval(me.timer);
+    clearTimeout(me.timer);
+    clearTimeout(frameTimer);
     cur = null;
-    view.setNative(null);
+    if (me.attached) view.setNative(null);
+    if (sink.ui) {
+      sink.ui = false;
+      hooks.onInputReset?.();
+      hooks.onUiChange?.(false);
+    }
     hooks.onExit?.(exit);
   };
+  me.stop = stop;
   const handle = (lines) => {
     for (const l of lines) {
+      if (cur !== me || hooks.isCurrent?.() === false) return;
       let m;
       try { m = JSON.parse(l); } catch { continue; }
-      if (m.t === 'status') hooks.onStatus?.(m);
-      else if (m.t === 'act') hooks.onAct?.(m);
-      else if (m.t === 'key') {
-        // 原生窗口里按的键：照常派发，网页的快捷键处理不用改
-        document.dispatchEvent(new KeyboardEvent(m.type === 'keyup' ? 'keyup' : 'keydown', {
+      if (m.t === 'status') {
+        sink.abyssStatus = m.abyss || null;
+        if (m.preflight && m.preflight.id === me.preflight?.id && ['working', 'ready', 'failed'].includes(m.preflight.state)) {
+          me.preflight = m.preflight;
+        }
+        hooks.onStatus?.(m);
+      }
+      else if (m.t === 'ready') {
+        sink.hasPilotServices = m.pilotServices === 1 && m.proto === PROTO;
+        sink.hasFlightPreflight = Boolean(hooks.playable) && m.flightPreflight === 1 && m.proto === PROTO;
+        startFlightPreflight();
+        sink.abyssEnv = m.abyssEnv === 1;
+        sink.abyssJump = m.abyssJump === 1;
+        sink.abyssGate = m.abyssGate === 1;
+        sink.accelGate = m.accelGate === 1;
+        if (m.proto !== PROTO) hooks.onWarn?.('原生引擎组件和网页版本不一致，部分特效可能不显示');
+        if (hooks.ui && !me.uiRequested) {
+          if (m.ui === 1 && m.proto === PROTO && (!hooks.playable || (m.nativeFlight === 1 && m.deferredShow === 1))
+              && (!hooks.panels || m.nativePanels === 1)) {
+            me.uiRequested = true;
+            send({ t: 'ui', on: 1, cam: hooks.panels ? 0 : 1, keys: 1, panels: hooks.panels ? 1 : 0,
+              playable: hooks.playable ? 1 : 0, mouse: hooks.mouse || null });
+          } else if (hooks.playable || hooks.panels) {
+            disconnect();
+            hooks.onFailure?.('当前原生组件不支持独立驾驶，请使用更新后的原生组件');
+          } else hooks.onWarn?.('当前原生组件只支持同步画面，驾驶操作仍在网页中');
+        }
+      } else if (m.t === 'ui_ready' && me.uiRequested) {
+        if (m.ok === true && !sink.ui) {
+          sink.ui = true;
+          sink.hasPilotPanels = sink.hasPilotServices && m.flightPanels === true;
+          hooks.onUiChange?.(true);
+        } else if (m.ok === false) {
+          disconnect();
+          if (hooks.playable || hooks.panels) hooks.onFailure?.('原生驾驶界面启动失败');
+          else hooks.onWarn?.('原生界面启动失败，已恢复网页渲染');
+        }
+      } else if (m.t === 'revealed' && hooks.playable && me.revealRequested) {
+        if (m.ok === true) markVisible();
+        else if (m.retry === true) me.revealRequested = false;
+        else {
+          disconnect();
+          hooks.onFailure?.(String(m.message || '原生驾驶窗口无法显示'));
+        }
+      } else if (m.t === 'pilot_service_act' && sink.ui && sink.hasPilotServices) {
+        if (!Number.isSafeInteger(m.request) || m.request < 1 || !Number.isSafeInteger(m.flight) || m.flight < 1) continue;
+        let ok = false;
+        try { ok = hooks.onPilotServiceAction?.(m) === true; }
+        catch (error) { console.warn('原生驾驶服务动作失败', error); }
+        send({ t: 'pilot_service_result', flight: m.flight, request: m.request, ok });
+      } else if (m.t === 'act' && sink.ui) hooks.onAct?.(m);
+      else if (m.t === 'blur' && sink.ui) hooks.onInputReset?.();
+      else if (m.t === 'pointer' && sink.ui) hooks.onNativePointer?.(m);
+      else if (m.t === 'text' && sink.ui) hooks.onText?.(String(m.value || ''));
+      else if (m.t === 'key' && sink.ui) {
+        hooks.onKey?.(new KeyboardEvent(m.type === 'keyup' ? 'keyup' : 'keydown', {
           key: String(m.key), code: String(m.code), shiftKey: Boolean(m.shift), ctrlKey: Boolean(m.ctrl), altKey: Boolean(m.alt),
           repeat: Boolean(m.repeat), bubbles: true, cancelable: true,
         }));
-      }
-      else if (m.t === 'ready' && m.proto !== PROTO) hooks.onWarn?.('原生引擎组件和网页版本不一致，部分特效可能不显示');
-      else if (m.t === 'exit') { stop(m); return true; }
+      } else if (m.t === 'exit') { stop(m); return; }
     }
-    return false;
   };
-  // 发不出去：桌面版已结束原生进程，再取一次消息拿退出信息
+  let polling = false, failedSends = 0;
+  const poll = async () => {
+    if (cur !== me || polling) return;
+    if (hooks.isCurrent?.() === false) { disconnect(); return; }
+    polling = true;
+    const retrying = failedSends > 0;
+    try {
+      const lines = await desktop.invoke('native_poll');
+      if (cur !== me) return;
+      if (hooks.isCurrent?.() === false) { disconnect(); return; }
+      handle(lines);
+    } catch (e) {
+      if (cur === me && !retrying) console.warn('原生引擎状态读取失败', e);
+    } finally {
+      polling = false;
+      if (cur === me) {
+        // 写入失败后给桌面端一次短暂机会收集真实退出码和日志。
+        if (retrying && ++failedSends >= 4) close({ killed: true });
+        else me.timer = setTimeout(poll, me.uiRequested || failedSends || hooks.playable || hooks.panels ? 25 : 400);
+      }
+    }
+  };
   const lost = () => {
-    if (cur !== me) return;
-    ipc().invoke('native_poll').then((lines) => { if (!handle(lines)) stop({ killed: true }); }, () => stop({ killed: true }));
+    if (cur !== me || failedSends) return;
+    failedSends = 1;
+    clearTimeout(me.timer);
+    poll();
   };
-  me.stop = () => stop();
-  // 界面模式：点击、按键都从原生窗口回来，取得勤一些
-  me.timer = setInterval(() => { ipc().invoke('native_poll').then(handle, () => {}); }, ui ? 25 : 400);
-  cur = me;
-  if (ui) send({ t: 'ui', on: 1, cam: 1, keys: 1 });
+  me.attached = true;
   view.setNative(sink);
+  poll();
+  return true;
 }
 
-export function disconnect() {
+function close(exit) {
   if (!cur) return;
   const me = cur;
-  me.stop();
-  ipc()?.invoke('native_stop').catch(() => {});
+  const desktop = ipc();
+  if (me.start) closing = me.start.then(() => desktop.invoke('native_stop')).catch(() => {});
+  if (me.stop) me.stop(exit);
+  else cur = null;
 }
+
+export function disconnect() { close(null); }

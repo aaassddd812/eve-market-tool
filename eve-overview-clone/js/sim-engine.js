@@ -32,7 +32,7 @@
 //   走位 cmd：stop 停船 / approach 靠近 / orbit 环绕 / keep 保持距离 / dir 朝某方向（dir 单位向量）；speed 为速度比例（0–1）；
 //   锁定 locks（目标 → 剩余锁定时间，最多 maxLocks 个，超出锁定距离自动解锁），active 为当前目标（武器、电子战打它）；
 //   无人机 drones：true 放出（打当前目标）/ false 收回；装备 on（装备栏序号集合）：只有开着的武器、电子战、本地维修才运转；一直开着的装备（抗性、推进器等）按装配算。不会自动撤离。
-// 记录（opt.record）：每步一帧，开火 / 遥修记为四元组 [开火方, 目标, 0 未命中 | 1 命中 | 2 遥修, 第几门武器]；
+// 记录（opt.record）：每步一帧，开火 / 遥修记为四元组 [发起方, 目标, 0 未命中 | 1 命中 | 2 遥修 | 3 冲击波, 武器或装备序号]；
 //   每艘船带上各门武器的特效信息（rec.units[i].fx）与装备列表（rec.units[i].rack）；每帧另有速度、电容、锁定进度，装备运转 / 装填 / 开始新周期的位掩码，
 //   rec.units[i].ew 为电子战 / 遥修装备 [序号, web|scram|point|neut|nos|ecm|damp|paint|rs|ra|rh, 周期秒]，电子战作用于本帧目标 tg，遥修目标逐帧记在 rr（每 3 个数 [后勤, 目标, 装备序号]）；
 //   出击的无人机 / 舰载机位置（dr：每 5 个数 [母舰, x, y, z, 类别]，类别 0–3 轻 / 中 / 重 / 岗哨无人机，4–6 轻型 / 支援 / 重型舰载机）。
@@ -51,6 +51,7 @@ export const AU = 149597870700;
 export const MIN_WARP = 150000;   // 最短跃迁距离（appConst.minWarpDistance，按表面距离）
 export const GRID = 8e6;          // 同一网格的范围（米）：电脑船只理会这个距离内的敌人，总览只列这个距离内的舰船。客户端的网格大小是动态的，这里取约 8000 km
 const ALIGN_COS = Math.cos(5 * Math.PI / 180);   // 对准判定：速度 ≥ 75% 且航向偏差在 5° 内（客户端只显示进度，起跳由服务器判；角度为公开资料的说法）
+const GATE_ALIGN_MIN = 1;       // 至少画出一秒轨道对准，即使入场时已处于起跳速度与航向
 
 const PENALTY = (i) => Math.exp(-((i / 2.67) ** 2));
 const stack = (list, asc) => list.sort((a, b) => (asc ? a - b : b - a)).reduce((m, x, i) => m * (1 + x * PENALTY(i)), 1);
@@ -113,8 +114,8 @@ function roleOf(t) {
 
 const L = (t, k) => t[k] || [];
 // 电子战与遥修装备（3D 特效、名单上的状态图标用）：[装备序号, 类别, 周期（秒）]；遥修的目标每帧另记（rr）
-const ewList = (t) => [
-  ...t.webs.map((x) => [x.m, 'web', x.cycle]), ...t.points.map((x) => [x.m, x.str >= 2 && !x.focus ? 'scram' : 'point', x.cycle]), ...t.neuts.map((x) => [x.m, 'neut', x.cycle]), ...t.noses.map((x) => [x.m, 'nos', x.cycle]),
+export const ewList = (t) => [
+  ...t.webs.map((x) => [x.m, 'web', x.cycle]), ...t.points.map((x) => [x.m, x.str >= 2 && !x.focus && !x.noScram ? 'scram' : 'point', x.cycle]), ...t.neuts.map((x) => [x.m, 'neut', x.cycle]), ...t.noses.map((x) => [x.m, 'nos', x.cycle]),
   ...t.ecms.map((x) => [x.m, 'ecm', x.cycle]), ...t.damps.map((x) => [x.m, 'damp', x.cycle]), ...t.paints.map((x) => [x.m, 'paint', x.cycle]), ...t.remote.map((x) => [x.m, ['rs', 'ra', 'rh'][x.layer], x.cycle]),
   ...L(t, 'tds').map((x) => [x.m, 'td', x.cycle]), ...L(t, 'gds').map((x) => [x.m, 'gd', x.cycle]),
   ...L(t, 'rcaps').map((x) => [x.m, 'rc', x.cycle]), ...L(t, 'rsbs').map((x) => [x.m, 'rb', x.cycle]), ...L(t, 'rtcs').map((x) => [x.m, 'rt', x.cycle]),
@@ -125,7 +126,7 @@ const ewList = (t) => [
 
 // opt: { dist (km), focus: weak|dps|spread, logi, ewar, cap, max (秒), moveA / moveB: orbit|range|kite,
 //        rangeA / rangeB：本方输出舰环绕 / 保持距离 / 风筝的距离（km，0 或不填 = 按主力武器：理想距离，风筝取最远射程的 90%；不超过锁定距离），
-//        record, seed, value(row) → 单艘 ISK,
+//        record, seed, noAutoRetreatSide, value(row) → 单艘 ISK,
 //        anchors: { A: { dps: 行 id, logi: 行 id }, B }, support: [{ side, rows: [{ row, count }], mode: warp|cyno, ref, dist (km), dir, at (秒) }] }
 export function createBattle(sides, opt) {
   const rand = rng(opt.seed || 20261026);
@@ -346,6 +347,14 @@ export function createBattle(sides, opt) {
     if (w.pos) return w.pos.slice();
     return w.u?.alive && !w.u.warp ? w.u.pos.slice() : null;
   };
+  const warpAlignmentDir = (u, w) => {
+    if (w.gate) {
+      const offset = sub(w.gate.center, u.pos);
+      return dot(offset, w.gate.axis) > 1 ? norm(offset) : w.gate.axis;
+    }
+    const pt = warpPoint(u, w);
+    return pt ? norm(sub(pt, u.pos)) : null;
+  };
   const warpGap = (u, w, pt) => Math.max(0, len(sub(pt, u.pos)) - u.t.radius - (w.u ? w.u.t.radius : 0));
   B.warpTo = (u, tgt, dist = 0) => {
     const P = u.pilot;
@@ -360,15 +369,20 @@ export function createBattle(sides, opt) {
     Object.assign(P, { cmd: 'warp', wp: { ...w, dist: Math.max(0, Math.min(100000, dist)), t0: B.t }, tgt: null, pt: null, dir: null });
     return true;
   };
-  // 加速门（驾驶模拟的死亡空间）：激活后不用对准、不耗电，直接跃迁到 pos（下一个口袋的落点）；name 为跃迁提示里的目的地名
-  B.gateWarp = (u, pos, name = '') => {
-    const P = u.pilot;
-    if (!P || !u.alive) return 'gone';
+  // 加速轨道：对准本地轨道，之后不耗电跃迁到目标口袋的落点。
+  B.gateWarp = (u, gateId, pos, name = '') => {
+    const P = u.pilot, gate = B.cel[gateId];
+    if (!P || !u.alive || !gate?.pos) return 'gone';
     if (u.warp) return 'warping';
+    if (u.cloak && !u.cloakWarp) return 'cloak';
     if (u.pointed > u.t.stab) return 'scram';
-    P.wp = { pos: pos.slice(), dist: 0, t0: B.t, gate: true, name };
-    warpStart(u);
-    return u.warp ? true : 'gone';
+    const offset = sub(gate.pos, u.pos);
+    const forward = Number.isFinite(gate.yaw) ? [-Math.sin(gate.yaw), 0, -Math.cos(gate.yaw)] : (u.hv || u.face || [0, 0, 1]);
+    const axis = len(offset) > 1 ? norm(offset) : norm(forward);
+    const wp = { pos: pos.slice(), dist: 0, t0: B.t, name,
+      gate: { id: gateId, center: gate.pos.slice(), axis, clearance: Math.max(500, gate.radius || 0, u.t.radius) } };
+    Object.assign(P, { cmd: 'warp', wp, tgt: null, pt: null, dir: null });
+    return true;
   };
   // 瞬移（深渊导管）：直接换到 pos，速度清零、解除锁定；放出去的无人机留在原地
   B.teleport = (u, pos) => {
@@ -382,20 +396,34 @@ export function createBattle(sides, opt) {
   };
   // 对准进度（客户端 spaceMgr：min(速度/75%, (cos+1)/1.99)^3）：HUD 进度条用
   B.alignProgress = (u) => {
-    const P = u.pilot, pt = P?.cmd === 'warp' && P.wp ? warpPoint(u, P.wp) : null;
-    if (!pt) return 0;
+    const w = u.pilot?.cmd === 'warp' ? u.pilot.wp : null;
+    const dir = w ? warpAlignmentDir(u, w) : null;
+    if (!dir) return 0;
     const V = u.t.vel * u.velMult, sp = len(u.vel);
-    const cos = sp > V * 0.01 ? dot(scale(u.vel, 1 / sp), norm(sub(pt, u.pos))) : -1;
-    return Math.min(Math.min(1, sp / Math.max(1, V) / 0.75), (cos + 1) / 1.99) ** 3;
+    const cos = sp > V * 0.01 ? dot(scale(u.vel, 1 / sp), dir) : -1;
+    const prog = Math.min(Math.min(1, sp / Math.max(1, V) / 0.75), (cos + 1) / 1.99);
+    if (!w.gate) return prog ** 3;
+    const heading = dot(u.hv || w.gate.axis, dir);
+    return Math.min(prog, (heading + 1) / (ALIGN_COS + 1), (B.t - w.t0) / GATE_ALIGN_MIN) ** 3;
   };
   // 起跳：扣电容（不够就按电容缩短距离），清掉锁定，关掉推进器 / 微跳（pilot-rules 收到 warpStart 处理），无人机留在原地
   function warpStart(u) {
     const P = u.pilot, w = P.wp, pt = warpPoint(u, w);
     if (!pt) { P.cmd = 'stop'; P.wp = null; (P.msgs ||= []).push({ k: 'warpGone' }); return; }
     if (u.pointed > u.t.stab) { P.cmd = 'stop'; P.wp = null; (P.msgs ||= []).push({ k: 'warpScram' }); return; }
-    const dir = norm(sub(pt, u.pos));
+    const from = u.pos.slice();
+    let dir = norm(sub(pt, from));
     const end = add(pt, scale(dir, -w.dist));   // 落点 = 目标点沿来向退 dist 米
-    let D = len(sub(end, u.pos));
+    let D = len(sub(end, from)), corridor = null;
+    if (w.gate) {
+      const launchDir = warpAlignmentDir(u, w);
+      const length = Math.max(0, dot(sub(w.gate.center, from), launchDir)) + w.gate.clearance;
+      const exit = add(from, scale(launchDir, length));
+      const remaining = sub(end, exit);
+      dir = norm(remaining);
+      D = length + len(remaining);
+      corridor = { dir: launchDir, length, exit };
+    }
     const per = w.gate ? 0 : u.t.warpCap * u.t.mass / AU;   // 每米耗电（加速门不耗电）
     if (capOn && per > 0) {
       const can = Math.max(0, u.cap) / per;
@@ -405,14 +433,16 @@ export function createBattle(sides, opt) {
     if (D < 1000) { P.cmd = 'stop'; P.wp = null; return; }
     for (const v of [...P.locks.keys()]) B.unlock(u, v);
     const c = warpCurve(D, u.t.warp, len(u.vel), u.t.vel * u.velMult);
-    u.warp = { go: true, t0: B.t + DT, from: u.pos.slice(), dir, D, c, name: w.cel != null ? B.cel[w.cel]?.name : w.name || w.u?.r.row.label || '' };
+    u.warp = { go: true, t0: B.t + DT, from, dir, D, c,
+      ...(corridor ? { corridor, gateId: w.gate.id } : {}), name: w.cel != null ? B.cel[w.cel]?.name : w.name || w.u?.r.row.label || '' };
     P.cmd = 'stop';
     P.wp = null;
     (P.msgs ||= []).push({ k: 'warpStart' });
     // 别人看到的出 / 入跃迁闪光时刻（WarpFlash.py）：加速度过 310000 m/s² 再随机延迟 0–250 毫秒起跳闪光；减速度回到 −215000 m/s² 以内落地闪光
     const tOut = Math.min(c.tA, Math.max(0, Math.log(310000 / (c.k * c.k)) / c.k));
     const tIn = Math.min(c.tE, c.tA + c.tC + Math.max(0, Math.log(c.vmax * c.j / 215000) / c.j));
-    events.push({ t: B.t + DT, kind: 'warp', unit: u.i, side: u.side, D, dir, tOut: B.t + DT + tOut + ((u.i * 9301 + Math.round(B.t * 100) * 49297) % 233280) / 233280 * 0.25, tIn: B.t + DT + tIn });
+    events.push({ t: B.t + DT, kind: 'warp', unit: u.i, side: u.side, D, dir: corridor?.dir || dir,
+      decel: c.tA + c.tC, tOut: B.t + DT + tOut + ((u.i * 9301 + Math.round(B.t * 100) * 49297) % 233280) / 233280 * 0.25, tIn: B.t + DT + tIn });
   }
   function pilotLocks(alive) {
     for (const u of alive) {
@@ -479,18 +509,29 @@ export function createBattle(sides, opt) {
     return scale(c, 1 / list.length);
   }
 
+  function sharesGrid(u, v) {
+    const dx = u.pos[0] - v.pos[0], dy = u.pos[1] - v.pos[1], dz = u.pos[2] - v.pos[2];
+    return Math.abs(dx) <= GRID && Math.abs(dy) <= GRID && Math.abs(dz) <= GRID && Math.hypot(dx, dy, dz) <= GRID;
+  }
+
   // ---------- 选目标 ----------
   function assignTargets(side) {
     // 跃迁走、不在同一网格的敌人：电脑船不再追打（客户端里看不到别的网格上的船）
-    for (const u of units) if (u.target && !u.pilot && u.side === side && center(u, u.target) > GRID) { u.target = null; u.lock = u.lockAll = 0; }
-    const enemies = units.filter((u) => ready(u) && u.side !== side && !u.isDrone && !u.cloak && units.some((w) => w.side === side && ready(w) && !w.pilot && center(w, u) <= GRID));
+    const observers = [];
+    for (const u of units) {
+      if (u.side !== side || u.pilot) continue;
+      if (u.target && center(u, u.target) > GRID) { u.target = null; u.lock = u.lockAll = 0; }
+      if (ready(u)) observers.push(u);
+    }
+    if (!observers.length) return;
+    const enemies = units.filter((u) => ready(u) && u.side !== side && !u.isDrone && !u.cloak && observers.some((w) => sharesGrid(w, u)));
     // 无人机实体（驾驶模拟）：没有舰船可打时才打；有舰船时，闲着的攻击者有一定概率去打在打本方的无人机
     const foeDrones = units.filter((u) => ready(u) && u.side !== side && u.isDrone);
-    if (!enemies.length && foeDrones.length) { for (const u of units) if (ready(u) && u.side === side && attacks(u) && !u.pilot && !u.target?.alive && !napping(u, foeDrones)) { u.target = foeDrones[Math.floor(rand() * foeDrones.length)]; setLock(u, u.target); } return; }
+    if (!enemies.length && foeDrones.length) { for (const u of observers) if (attacks(u) && !u.target?.alive && !napping(u, foeDrones)) { u.target = foeDrones[Math.floor(rand() * foeDrones.length)]; setLock(u, u.target); } return; }
     if (!enemies.length) return;
     const p = primary[side];
     if (p && !p.alive) primary[side] = null;
-    const attackers = units.filter((u) => ready(u) && u.side === side && attacks(u) && !u.pilot && !napping(u, enemies));
+    const attackers = observers.filter((u) => attacks(u) && !napping(u, enemies));
     if (primary[side]) {
       for (const u of attackers) if (u.target !== primary[side]) { u.target = primary[side]; setLock(u, u.target); }
       return;
@@ -616,9 +657,9 @@ export function createBattle(sides, opt) {
     if (P.cmd === 'dir' && P.dir) return scale(P.dir, V);
     // 跃迁对准：全速朝目标点（不看速度比例）
     if (P.cmd === 'warp' && P.wp) {
-      const pt = warpPoint(u, P.wp);
-      if (!pt) { P.cmd = 'stop'; P.wp = null; (P.msgs ||= []).push({ k: 'warpGone' }); return [0, 0, 0]; }
-      return scale(norm(sub(pt, u.pos)), maxV);
+      const dir = warpAlignmentDir(u, P.wp);
+      if (!dir) { P.cmd = 'stop'; P.wp = null; (P.msgs ||= []).push({ k: 'warpGone' }); return [0, 0, 0]; }
+      return scale(dir, maxV);
     }
     // 飞向空间中的点（客户端 GotoPoint：Q + 两次点击选点）：到点停下；接近时按剩余距离减速
     if (P.cmd === 'point' && P.pt) {
@@ -699,17 +740,23 @@ export function createBattle(sides, opt) {
       const w = u.warp, T = t + DT - w.t0;
       if (T < 0) continue;
       const x = w.c.at(T);
+      const corridor = w.corridor;
+      let s = Math.min(x.s, w.D);
+      // 半秒，一个采样步可能越过整段轨道。在轨道出口留一帧，避免渲染把两段路径直连而错过门体。
+      if (corridor && s > corridor.length && w.c.at(Math.max(0, T - DT)).s < corridor.length) s = corridor.length;
+      const leaving = corridor && s < corridor.length;
+      const heading = corridor?.dir || w.dir;
+      u.pos = leaving ? add(w.from, scale(corridor.dir, s))
+        : add(corridor?.exit || w.from, scale(w.dir, s - (corridor?.length || 0)));
       if (T >= w.c.tE || x.s >= w.D) {
-        u.pos = add(w.from, scale(w.dir, Math.min(x.s, w.D)));
-        u.vel = scale(w.dir, w.c.exit);
+        u.vel = scale(heading, w.c.exit);
         u.warp = null;
         if (u.pilot) (u.pilot.msgs ||= []).push({ k: 'warpEnd' });
         events.push({ t: B.t + DT, kind: 'warpEnd', unit: u.i, side: u.side });
         continue;
       }
-      u.pos = add(w.from, scale(w.dir, x.s));
-      u.vel = scale(w.dir, x.v);
-      u.hv = w.dir.slice();
+      u.vel = scale(leaving ? corridor.dir : w.dir, x.v);
+      u.hv = heading.slice();
     }
     // 跃迁进场：减速落地
     for (const u of units) {
@@ -742,36 +789,53 @@ export function createBattle(sides, opt) {
     }
     // 同方避让：按 1 km 网格找邻居
     const grid = new Map();
-    const key = (p) => `${Math.floor(p[0] / 1000)},${Math.floor(p[1] / 1000)},${Math.floor(p[2] / 1000)}`;
-    for (const u of alive) { const k = key(u.pos); (grid.get(k) || grid.set(k, []).get(k)).push(u); }
-    const goal = new Map();
-    for (const u of alive) {
+    const cells = alive.map((u) => {
+      const x = Math.floor(u.pos[0] / 1000), y = Math.floor(u.pos[1] / 1000), z = Math.floor(u.pos[2] / 1000);
+      const key = `${x},${y},${z}`;
+      let cell = grid.get(key);
+      if (!cell) { cell = { x, y, z, units: [], nearby: null }; grid.set(key, cell); }
+      cell.units.push(u);
+      return cell;
+    });
+    const goals = alive.map((u, i) => {
       const D = desired(u, ctx);
-      const gx = Math.floor(u.pos[0] / 1000), gy = Math.floor(u.pos[1] / 1000), gz = Math.floor(u.pos[2] / 1000);
+      const cell = cells[i];
+      if (!cell.nearby) {
+        cell.nearby = [];
+        for (let x = -1; x <= 1; x++) for (let y = -1; y <= 1; y++) for (let z = -1; z <= 1; z++) {
+          const neighbor = grid.get(`${cell.x + x},${cell.y + y},${cell.z + z}`);
+          if (neighbor) cell.nearby.push(neighbor.units);
+        }
+      }
       const push = [0, 0, 0];
       let n = 0;
-      for (let x = -1; x <= 1; x++) for (let y = -1; y <= 1; y++) for (let z = -1; z <= 1; z++) {
-        for (const w of grid.get(`${gx + x},${gy + y},${gz + z}`) || []) {
-          if (w === u || n > 8) continue;
-          const off = sub(u.pos, w.pos), d = len(off), min = u.t.radius + w.t.radius + 150;
-          if (d < min && d > 0) { const k = (min - d) / min; push[0] += off[0] / d * k; push[1] += off[1] / d * k; push[2] += off[2] / d * k; n++; }
+      neighbors: for (const bucket of cell.nearby) {
+        for (const w of bucket) {
+          if (w === u) continue;
+          const min = u.t.radius + w.t.radius + 150;
+          const dx = u.pos[0] - w.pos[0], dy = u.pos[1] - w.pos[1], dz = u.pos[2] - w.pos[2];
+          if (Math.abs(dx) >= min || Math.abs(dy) >= min || Math.abs(dz) >= min) continue;
+          const d = Math.hypot(dx, dy, dz);
+          if (d < min && d > 0) {
+            const k = (min - d) / min;
+            push[0] += dx / d * k; push[1] += dy / d * k; push[2] += dz / d * k;
+            if (++n === 9) break neighbors;
+          }
         }
       }
       const maxV = u.t.vel * u.velMult;
       if (n) { D[0] += push[0] * maxV * 0.5; D[1] += push[1] * maxV * 0.5; D[2] += push[2] * maxV * 0.5; }
-      goal.set(u, cap(D, maxV));
-    }
+      return cap(D, maxV);
+    });
     const h = DT / SUB;
-    for (let s = 0; s < SUB; s++) {
-      for (const u of alive) {
-        const D = goal.get(u);
-        const a = 1 - Math.exp(-h / Math.max(0.5, u.t.tau * (u.tauMult ?? 1)));
-        // 朝向（只给画面用，不影响战斗）：客户端船头朝向是单独按角速度积分的，不是速度方向（停着也是慢慢转过去）。
-        //   这里每步把船头到目标方向剩下的角度转掉 a（和速度同一个惯性时间常数）：小角度转弯和速度方向的变化一样快，
-        //   大角度掉头平滑地转过去（不会像速度那样先缩到 0 再翻过去）；没有目标方向（停船）时保持
-        const dl = len(D);
-        if (!u.hv) u.hv = len(u.vel) > 1e-6 ? norm(u.vel) : norm(u.face || [0, 0, 1]);
-        if (dl > 1e-6) u.hv = turnToward(u.hv, [D[0] / dl, D[1] / dl, D[2] / dl], a);
+    for (let i = 0; i < alive.length; i++) {
+      const u = alive[i], D = goals[i];
+      const a = 1 - Math.exp(-h / Math.max(0.5, u.t.tau * (u.tauMult ?? 1)));
+      // 所有船的运动目标已算好，每艘船独立完成子步。船头到目标方向的剩余夹角在每个子步缩小 a。
+      const dl = len(D), heading = dl > 1e-6 ? [D[0] / dl, D[1] / dl, D[2] / dl] : null;
+      if (!u.hv) u.hv = len(u.vel) > 1e-6 ? norm(u.vel) : norm(u.face || [0, 0, 1]);
+      for (let s = 0; s < SUB; s++) {
+        if (heading) u.hv = turnToward(u.hv, heading, a);
         u.vel = [u.vel[0] + (D[0] - u.vel[0]) * a, u.vel[1] + (D[1] - u.vel[1]) * a, u.vel[2] + (D[2] - u.vel[2]) * a];
         u.pos = [u.pos[0] + u.vel[0] * h, u.pos[1] + u.vel[1] * h, u.pos[2] + u.vel[2] * h];
       }
@@ -853,6 +917,9 @@ export function createBattle(sides, opt) {
       v.r.killTimes.push(Math.ceil(B.t));
       kills.push({ t: Math.ceil(B.t), at: B.t, side: v.side, ship: v.r.row.ship, row: v.r, unit: v.i, by: -1, drone: Boolean(v.isDrone) });
     }
+    // 场景在 step() 写完当前帧后才扣血。若这一击结束飞行，就不会再有下一帧记录。
+    const frame = rec?.frames.at(-1);
+    if (frame?.t === B.t && v.i * 3 + 2 < frame.hp.length) recordHealth(v, frame.hp);
   };
   const engaged = (u, v) => u.jam <= B.t && surf(u, v) <= u.t.lockRange * u.rangeMult && u.lock <= 0;
   const bit = (u, m, on = true) => { if (on && m != null && m >= 0 && m < 32) u.act |= 1 << m; };
@@ -1427,6 +1494,7 @@ export function createBattle(sides, opt) {
 
     // 没有输出舰船的一方：剩下的船开始撤离
     for (const side of SIDES) {
+      if (side === opt.noAutoRetreatSide) continue;
       const mine = alive.filter((u) => u.side === side);
       if (mine.length && !mine.some((u) => (u.t.dps > 0 || u.pilot) && !u.escaping) && !units.some((u) => u.alive && u.warp && u.side === side) && !jumps.some((j) => j.side === side)) for (const u of mine) if (!u.escaping && !u.pilot && !u.t.stay) u.escaping = t || DT;
     }
@@ -1435,8 +1503,10 @@ export function createBattle(sides, opt) {
     for (const u of alive) {
       const P = u.pilot;
       if (!P || P.cmd !== 'warp' || !P.wp || !u.alive || u.warp) continue;
-      const pt = warpPoint(u, P.wp), V = u.t.vel * u.velMult, sp = len(u.vel);
-      if (pt && !(u.cloak && !u.cloakWarp) && sp >= V * 0.75 && sp > 0 && dot(scale(u.vel, 1 / sp), norm(sub(pt, u.pos))) >= ALIGN_COS) warpStart(u);
+      const w = P.wp, dir = warpAlignmentDir(u, w), V = u.t.vel * u.velMult, sp = len(u.vel);
+      if (!dir || (u.cloak && !u.cloakWarp) || sp <= 0 || sp < V * 0.75 || dot(scale(u.vel, 1 / sp), dir) < ALIGN_COS) continue;
+      if (w.gate && (t + DT - w.t0 < GATE_ALIGN_MIN || dot(u.hv, dir) < ALIGN_COS)) continue;
+      warpStart(u);
     }
     // 对准完成、没被扰断的离场
     for (const u of alive) {
@@ -1489,18 +1559,34 @@ export function createBattle(sides, opt) {
         const vol = g.volley * spool * ovF;
         T.potential += vol;
         if (g.vorton) {
-          // 电涌投射器：按爆炸半径 / 速度算，再跳到主目标附近的敌船
-          const hitOne = (x) => { const f = missileApply(x.t.sig * x.sigMult, speedOf(x), g.er, g.ev, g.drf); T.applied += vol * f; const raw = g.dmg.map((y) => y * f * ovF); onHit?.({ f: u, v: x, type: g.type, mult: 1, dmg: hit(u, x, raw), raw, missile: true }); shots.push(u.i, x.i, 1, k); };
-          hitOne(v);
-          let from = v;
-          for (let j = 0; j < g.arcs; j++) {
-            let next = null, bd = g.arcRange;
-            for (const x of units) { if (!ready(x) || x.side === u.side || x === v || x.arced === t) continue; const dd = surf(from, x); if (dd <= bd) { bd = dd; next = x; } }
-            if (!next) break;
-            next.arced = t;
-            hitOne(next);
-            from = next;
+          // 3037 包含主目标。每次齐射从主目标周围独立选敌船，伤害和特效共用同一顺序。
+          const extra = Math.max(0, Math.floor(g.arcs ?? 1) - 1);
+          const chain = [];
+          if (extra > 0 && g.arcRange > 0) {
+            for (const x of units) {
+              if (!ready(x) || x.side === u.side || x === v) continue;
+              const distance = surf(v, x);
+              if (distance <= g.arcRange) chain.push({ unit: x, distance });
+            }
+            if (chain.length > extra) {
+              for (let j = 0; j < extra; j++) {
+                const pick = j + Math.floor(rand() * (chain.length - j));
+                [chain[j], chain[pick]] = [chain[pick], chain[j]];
+              }
+              chain.length = extra;
+            }
+            chain.sort((a, b) => a.distance - b.distance || a.unit.i - b.unit.i);
           }
+          const hitOne = (x) => {
+            const f = missileApply(x.t.sig * x.sigMult, speedOf(x), g.er, g.ev, g.drf);
+            T.applied += vol * f;
+            const raw = g.dmg.map((y) => y * f * ovF);
+            const dmg = hit(u, x, raw);
+            onHit?.({ f: u, v: x, type: g.type, mult: 1, dmg, raw, missile: true });
+            shots.push(u.i, x.i, 1, k);
+          };
+          hitOne(v);
+          for (const { unit } of chain) hitOne(unit);
         } else if (g.doomsday) {
           // 末日武器：预热之后才出伤，再按伤害周期分几跳打完（一发的总伤害不变）
           T.applied += vol;
@@ -1518,7 +1604,12 @@ export function createBattle(sides, opt) {
           // 制导扰断：发射时按开火方当时的导弹速度 / 飞行时间 / 爆炸半径 / 爆炸速度倍数
           const m = { u, v, pos: u.pos.slice(), life: g.flight * u.flightMult, g, t0: t, ovF, mv: u.mvelMult, er: u.erMult, ev: u.evMult };
           missiles.push(m);
-          if (rec) { m.rec = { f: u.i, to: v.i, t0: t, t1: null, hit: false, k, v: g.mvel * (m.mv || 1) }; rec.missiles.push(m.rec); }
+          if (rec) {
+            const slot = g.m ?? -1;
+            const charge = u.t.rack?.[slot]?.charge ?? g.charge;
+            m.rec = { f: u.i, to: v.i, t0: t, t1: null, hit: false, k, slot, charge, v: g.mvel * (m.mv || 1) };
+            rec.missiles.push(m.rec);
+          }
         }
         if (g.ammo < Infinity && --st.ammo <= 0) outOfAmmo(u, st, g, t);
       });
@@ -1538,22 +1629,24 @@ export function createBattle(sides, opt) {
       d.next += d.g.tick || 0;
       if (--d.left <= 0) dooms.splice(i, 1);
     }
-    // 导弹飞行
+    // 导弹飞行：最后一个步长不能超过剩余寿命。丢失跃迁或隐形目标后不结算命中。
     for (let i = missiles.length - 1; i >= 0; i--) {
       const m = missiles[i], v = m.v, g = m.g;
-      const off = sub(v.pos, m.pos), dd = len(off) - v.t.radius, stepLen = g.mvel * (m.mv || 1) * DT;
+      const off = sub(v.pos, m.pos), distance = len(off), dd = distance - v.t.radius;
+      const flightStep = Math.min(DT, m.life), stepLen = g.mvel * (m.mv || 1) * flightStep;
       let done = false;
-      if (!v.alive) done = true;
+      if (!ready(v) || v.cloak) done = true;
       else if (dd <= stepLen) {
         const f = missileApply(v.t.sig * v.sigMult, speedOf(v), g.er * (m.er || 1), g.ev * (m.ev || 1), g.drf);
         tally[m.u.side].applied += g.volley * f;
         const raw = g.dmg.map((x) => x * f * (m.ovF || 1));
-        onHit?.({ f: m.u, v, type: g.type, mult: 1, dmg: hit(m.u, v, raw), raw, missile: true });
+        const dmg = hit(m.u, v, raw);
+        onHit?.({ f: m.u, v, type: g.type, mult: 1, dmg, raw, missile: true });
         if (m.rec) m.rec.hit = true;
         done = true;
       } else {
-        m.pos = add(m.pos, scale(off, stepLen / len(off)));
-        m.life -= DT;
+        m.pos = add(m.pos, scale(off, stepLen / distance));
+        m.life -= flightStep;
         if (m.life <= 0) done = true;
       }
       if (done) { if (m.rec) m.rec.t1 = t + DT; missiles.splice(i, 1); }
@@ -1608,7 +1701,7 @@ export function createBattle(sides, opt) {
           pend.set(a, Math.max(0, (pend.get(a) || 0) - rep.amt));
           if (!a.alive) return;
           const amt = Math.min(a.t.max[rep.layer] - a.hp[rep.layer], rep.amt * rangeEff(rep, surf(u, a)));
-          if (amt > 0) { a.hp[rep.layer] += amt; u.r.repaired += amt; shots.push(u.i, a.i, 2, -1); }
+          if (amt > 0) { a.hp[rep.layer] += amt; u.r.repaired += amt; shots.push(u.i, a.i, 2, rep.m); }
         });
         if (u.jam > t) { u.rl?.clear(); continue; }
         // 玩家驾驶：和客户端一样手动——锁定队友、选中（当前目标）、开遥修；每个周期开始时修当前目标
@@ -1687,8 +1780,18 @@ export function createBattle(sides, opt) {
     return { t: Math.round(B.t), A: la.length + a.filter((u) => u.escaped).length, B: lb.length + b.filter((u) => u.escaped).length, hpA: hpSum(la) / maxSum(a), hpB: hpSum(lb) / maxSum(b) };
   }
   const DRONE_CLS = (g) => (g.sentry ? 3 : g.size);
-  function record() {
-    if (Number.isInteger(B.t) || B.done) timeline.push(point());
+  function recordHealth(u, hp) {
+    const offset = u.i * 3;
+    if (!u.alive) {
+      hp.fill(0, offset, offset + 3);
+      return;
+    }
+    for (let l = 0; l < 3; l++) hp[offset + l] = u.t.max[l] ? Math.round(u.hp[l] / u.t.max[l] * 200) : 0;
+    hp[offset + 2] = Math.max(1, hp[offset + 2]);
+  }
+  function record(replaceInitial = false) {
+    if (replaceInitial) timeline[0] = point();
+    else if (Number.isInteger(B.t) || B.done) timeline.push(point());
     if (!rec) return;
     const n = units.length;
     // 位置用双精度：跃迁动辄几个 AU，单精度只剩十几公里的精度；wp：0 正常 / 1 对准跃迁中 / 2 跃迁中
@@ -1701,8 +1804,7 @@ export function createBattle(sides, opt) {
       if (!u.alive) return;
       u.rrep?.forEach((st, j) => { if (st.tgt?.alive) rr.push(i, st.tgt.i, u.t.remote[j].m); });
       for (const [x, m] of u.aOut || []) if (x.alive) rr.push(i, x.i, m);
-      for (let l = 0; l < 3; l++) hp[i * 3 + l] = u.t.max[l] ? Math.round(u.hp[l] / u.t.max[l] * 200) : 0;
-      hp[i * 3 + 2] = Math.max(1, hp[i * 3 + 2]);
+      recordHealth(u, hp);
       spd[i] = u.warp?.go ? len(u.vel) : Math.round(speedOf(u));
       wp[i] = u.warp?.go ? 2 : u.pilot?.cmd === 'warp' ? 1 : 0;
       cp[i] = u.t.cap.max ? Math.round(Math.max(0, u.cap) / u.t.cap.max * 200) : 0;
@@ -1718,8 +1820,11 @@ export function createBattle(sides, opt) {
       for (const q of u.squads) if (q.pos) dr.push(i, q.pos[0], q.pos[1], q.pos[2], 4 + q.f.cls, q.f.type || 0);
       u.rld = 0;
     });
-    rec.frames.push({ t: B.t, pos, hd, hp, tg, shots, spd, cp, act, rld, fire, lk, wp, dr: Float64Array.from(dr), rr: Int32Array.from(rr), ds: Int32Array.from(dshots), pa: primary.A ? primary.A.i : -1, pb: primary.B ? primary.B.i : -1 });
+    const frame = { t: B.t, pos, hd, hp, tg, shots, spd, cp, act, rld, fire, lk, wp, dr: Float64Array.from(dr), rr: Int32Array.from(rr), ds: Int32Array.from(dshots), pa: primary.A ? primary.A.i : -1, pb: primary.B ? primary.B.i : -1 };
+    if (replaceInitial) rec.frames[0] = frame;
+    else rec.frames.push(frame);
   }
+  B.syncInitialFrame = () => { if (B.t === 0) record(true); };
   timeline.push(point());
   if (rec) {
     const n = units.length, pos = new Float64Array(n * 3), hp = new Uint8Array(n * 3), cp = new Uint8Array(n).fill(200);

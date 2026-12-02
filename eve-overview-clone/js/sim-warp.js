@@ -146,8 +146,12 @@ const DIST_FS = `
 
 // base：贴图目录（assets/eveui/fx/warp/）
 export function createWarpTunnel(scene, base) {
+  const pending = [];
   const load = (n) => {
-    const t = new THREE.TextureLoader().load(`${base}${n}.png?v=1`);
+    let complete;
+    pending.push(new Promise((resolve) => { complete = resolve; }));
+    const t = new THREE.TextureLoader().load(`${base}${n}.png?v=1`, () => complete(), undefined,
+      () => complete(n));
     t.wrapS = t.wrapT = THREE.RepeatWrapping;
     t.flipY = false;   // 按 DirectX 的 uv（v 向下）采样
     t.colorSpace = THREE.NoColorSpace;
@@ -204,6 +208,10 @@ export function createWarpTunnel(scene, base) {
     distScene,
     setEnv(cube) { transMat.uniforms.refl.value = cube; transMat.uniforms.hasRefl.value = cube ? 1 : 0; },
     // st = null 不画；{ dir: 跃迁方向（单位向量）, sf: 速度 / (3 AU × 跃迁速度倍率), fi, fo: 淡入 / 淡出 0–1 }
+    async preload() {
+      const missing = (await Promise.all(pending)).filter(Boolean);
+      if (missing.length) throw new Error(`无法加载跃迁贴图 ${missing.join(', ')}`);
+    },
     update(camera, st) {
       group.visible = dist.visible = Boolean(st);
       if (!st) return;

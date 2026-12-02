@@ -11,10 +11,10 @@
 // 「AT 赛」（sim-at.js）可选这一届联盟锦标赛已打过的比赛，双方选手各一行带进来（蓝队 A 方、红队 B 方），战场上像比赛直播一样显示两队名单与血条。
 import { commonFit } from './fit-kb.js?v=v31';
 import { IS_TQ } from './server.js?v=s4';
-import { createBattle, simulate } from './sim-engine.js?v=v45';
+import { createBattle, simulate } from './sim-engine.js?v=v52';
 import { initAt, openAt, loadAtData } from './sim-at.js?v=v1';
 import { bindUnit, buildUnit, pilotUnit, forcedOff, BURSTS, BURST_MULT, mean } from './sim-unit.js?v=v11';
-import * as NE from './native-engine.js?v=v3';
+import * as NE from './native-engine.js?v=v14';
 
 let ctx;   // data, FE, getFit, savedFits, parseEft, normalize, esc, formatNumber, formatISK, showToast, store, hasEsi, esiFits, openInFitting
 const $ = (id) => document.getElementById(id);
@@ -551,7 +551,7 @@ function mountView(host) {
   host.classList.remove('is-off');
   host.closest('.sim-stage')?.classList.remove('is-off');
   loadBar(0, 0);
-  import('./sim-3d.js?v=v97').then((m) => {
+  import('./sim-3d.js?v=v109').then((m) => {
     if (BT.host !== host || !host.isConnected) return;
     BT.view = m.createView(host, {
       onPick: (i) => { BT.sel = i; updateBattleUi(); },
@@ -605,7 +605,8 @@ async function toggleNative(btn) {
   const label = (txt) => { btn = cur(); btn.textContent = txt; };
   if (NE.running()) { NE.disconnect(); return; }
   if (BT.nativeBusy) return;
-  if (!BT.view) { ctx.showToast('先打开 3D 画面，再开原生引擎', 'info', 4000); return; }
+  const view = BT.view;
+  if (!view) { ctx.showToast('先打开 3D 画面，再开原生引擎', 'info', 4000); return; }
   BT.nativeBusy = true;
   try {
     const st = await NE.status();
@@ -629,8 +630,10 @@ async function toggleNative(btn) {
       label('检查组件版本');
       try { await NE.install(progress); } catch { /* 用已装的版本 */ }
     }
+    if (BT.view !== view || NE.running()) return;
     label('启动中…');
-    await NE.connect(BT.view, {
+    const connected = await NE.connect(view, {
+      isCurrent: () => BT.view === view,
       onStatus: (m) => { if (NE.running()) label(m.busy ? `转换模型 ${m.busy.replace(/^\D+/, '')}` : `关闭原生引擎（${m.built}/${m.ships}）`); },
       onExit: (m) => {
         cur().classList.remove('on');
@@ -639,8 +642,7 @@ async function toggleNative(btn) {
       },
       onWarn: (t) => ctx.showToast(t, 'info', 6000),
     });
-    cur().classList.add('on');
-    label('关闭原生引擎');
+    if (connected) { cur().classList.add('on'); label('关闭原生引擎'); }
   } catch (e) {
     const [t, k, d] = NE.errorNotice(e);
     ctx.showToast(t, k, 10000, d);
@@ -2601,6 +2603,7 @@ export async function pilotRow(ship, fit = null, label = '', prep = null, o = {}
     }
   }
   prep?.(row.fit);   // 驾驶模拟：装配里没激活的无人机按带宽激活（击杀记录装配的无人机都在舱里）
+  if (o.prepareEnemyAmmo?.(row.fit)) row.label = [row.label, '已补训练弹药'].filter(Boolean).join(' · ');
   // 装配里「在线」（关着）的主动装备也算进来，开关组合（variant）：sim-unit pilotUnit（匹配服务器同一份）
   const so = S.sideOpt.A || sideDefaults();
   const skills = so.skills === 'esi' && S.esiSkills ? S.esiSkills.levels : 'max';

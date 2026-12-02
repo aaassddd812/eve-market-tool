@@ -70,6 +70,7 @@ export function makeRules(S, H) {
     const sa = (a, d) => ship?.attr(a) || d;
     S.rk = {
       grp, heat, ovl: new Set(), burnt: new Set(), dmg: new Map(), deact: new Map(), wait: new Set(), cyc: new Map(),
+      oneCycle: new Set(),
       h: [0, 0, 0], diss: [sa(1179, 0.01), sa(1196, 0.01), sa(1198, 0.01)], gen: sa(1224, 1),
     };
     S.me.pilot.ovl = S.rk.ovl;
@@ -100,6 +101,7 @@ export function makeRules(S, H) {
     for (const [m, sl] of S.rk.grp) for (const x of sl) {
       if (P.on.has(m)) P.on.add(x); else P.on.delete(x);
       if (S.rk.ovl.has(m)) S.rk.ovl.add(x); else S.rk.ovl.delete(x);
+      if (S.rk.oneCycle.has(m)) S.rk.oneCycle.add(x); else S.rk.oneCycle.delete(x);
     }
   }
 
@@ -235,6 +237,7 @@ export function makeRules(S, H) {
   }
 
   // ---------- 开关装备 ----------
+  const reloading = (group) => group.some((i) => !S.rk.burnt.has(i) && ammoState(i)?.st.reloadUntil > S.b.t);
   function toggleModule(m, shift = false) {
     const u = S.me;
     if (!u?.alive || !S.rk) return;
@@ -246,6 +249,7 @@ export function makeRules(S, H) {
     if (shift) { if (!H.lockOvl?.()) toggleOverload(m); return; }
     if (rk.burnt.has(m)) { log(`${typeName(S.on.rack[m].type)} 已烧毁`, 'bad'); return; }
     const grp = members(m).filter((x) => !rk.burnt.has(x));
+    if (reloading(grp)) return;
     if (rk.wait.has(m)) { for (const x of grp) rk.wait.delete(x); return; }
     if (P.on.has(m)) {
       // 停用：这一轮跑完才真正停（红光闪），武器这期间不再开火
@@ -301,7 +305,8 @@ export function makeRules(S, H) {
     && (m === S.prop || S.auto.includes(m) || [...(S.me.t.localReps || []), ...(S.me.t.injectors || [])].some((y) => y.m === m));
   const cloakGrace = (m) => quiet(m) && S.me.cloak && S.b.t - (S.me.cloakT0 ?? -1e9) <= CLOAK_GRACE;
   function activate(m) {
-    if (!canActivate(m)) return;
+    const group = members(m);
+    if (reloading(group) || !canActivate(m)) return;
     const u = S.me, P = u.pilot, t = now();
     const cl = (u.t.cloaks || []).some((y) => y.m === m);
     if (cl) {
@@ -317,9 +322,12 @@ export function makeRules(S, H) {
     }
     // 隐形装置已经按下、引擎还没结算到（同一帧里接着开推进器）：算作隐形后马上开
     const pend = !cl && !u.cloak && (u.t.cloaks || []).some((y) => P.on.has(y.m));
-    for (const x of members(m)) {
+    for (const x of group) {
       if (S.rk.burnt.has(x)) continue;
       P.on.add(x);
+      // 自动循环设置在启动时传入，已经开始的循环使用当时的设置。
+      if (S.on.rack[x]?.norep || S.repeatOff.has(x)) S.rk.oneCycle.add(x);
+      else S.rk.oneCycle.delete(x);
       S.modOn.set(x, t);
       if (cl) continue;
       if (pend && quiet(x)) (P.cloakKeep ||= new Set()).add(x);
@@ -428,13 +436,26 @@ export function makeRules(S, H) {
   // 右键菜单：启用 / 停止自动循环、自动装填（整组一起改）
   const canRepeat = (m) => (S.on.rack[m]?.cycle || 0) > 0 && !S.on.rack[m]?.norep && !(S.on.cloaks || []).some((y) => y.m === m) && !(S.on.mjds || []).some((y) => y.m === m);
   function setRepeat(m, on) { for (const x of members(m)) { if (on) S.repeatOff.delete(x); else S.repeatOff.add(x); } }
-  function setAutoReload(m, on) { for (const x of members(m)) { if (on) S.noReload.delete(x); else S.noReload.add(x); } }
+  function setAutoReload(m, on) {
+    const group = members(m);
+    for (const x of group) {
+      if (on) S.noReload.delete(x);
+      else S.noReload.add(x);
+    }
+    if (!on || !S.me?.alive) return;
+    const empty = group.filter((x) => {
+      const a = ammoState(x);
+      return a && !S.rk.burnt.has(x) && a.st.ammo === 0 && a.st.reloadUntil <= S.b.t
+        && Number.isFinite(a.x.ammo) && a.x.ammo > 0;
+    });
+    if (empty.length) reloadMods(empty, true);
+  }
   // 不自动循环的装备（disallowRepeatingActivation 或玩家关了自动循环）：这一轮跑完就停
   function onceStep() {
     const u = S.me, P = u.pilot, t = S.b.t;
     for (const m of [...P.on]) {
       const r = S.on.rack[m];
-      if (!r || !(r.norep || S.repeatOff.has(m)) || (S.on.mjds || []).some((y) => y.m === m) || (S.on.cloaks || []).some((y) => y.m === m)) continue;
+      if (!r || !S.rk.oneCycle.has(m) || (S.on.mjds || []).some((y) => y.m === m) || (S.on.cloaks || []).some((y) => y.m === m)) continue;
       const gk = u.t.guns.findIndex((g) => g.m === m);
       let t0, cyc;
       if (gk >= 0) {
@@ -449,6 +470,7 @@ export function makeRules(S, H) {
       }
       if (S.rk && t < t0 + cyc) S.rk.deact.set(m, { t0, cyc, end: t0 + cyc });
       P.on.delete(m);
+      S.rk.oneCycle.delete(m);
     }
   }
   // ---------- 锁定、飞行、无人机 ----------

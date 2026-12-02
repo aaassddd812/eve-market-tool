@@ -1067,6 +1067,15 @@ export function createEnvFx(scene, base) {
   let wanted = [];
 
   return {
+    async preload(list) {
+      const files = new Set((list || []).map((effect) => effect && fileOf(effect)).filter(Boolean));
+      if ((list || []).some((effect) => effect?.kind === 'cloud')) files.add('gpu');
+      await Promise.all([...files].map(async (file) => {
+        const definition = load(file);
+        await definition.p;
+        if (!definition.ok) throw new Error(`无法加载环境特效 ${file}`);
+      }));
+    },
     // list：[{ kind:'boundary', pos:[x,y,z](米，世界坐标), r }, { kind:'cloud', type: SDE 类型, pos, r }, { kind:'cover', weather, pos? }]
     set(list) {
       wanted = (list || []).filter((e) => e && fileOf(e));

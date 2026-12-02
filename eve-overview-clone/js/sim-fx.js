@@ -22,6 +22,13 @@ const FIRE = new THREE.Color(0xffa04a);
 const MISSILE = new THREE.Color(0xffe2a8);
 const TRAIL = new THREE.Color(0.95, 0.78, 0.55);
 const PUFF = new THREE.Color(0.2822, 0.2443, 0.2224);
+export function vortonVolleyEnd(shots, first) {
+  const source = shots[first], gun = shots[first + 3];
+  let end = first + 4;
+  while (shots[end] === source && shots[end + 2] === 1 && shots[end + 3] === gun) end += 4;
+  return end;
+}
+
 // 电子战 / 遥修：类别 → [图案序号, 颜色, 宽度（米）, 最小像素宽]
 // 电子战 / 遥修：[图案, 颜色, 起点宽（米）, 最小像素, 终点宽 = 目标半径 × 倍数（0 = 和起点一样）]
 // 颜色取客户端 fisfx/module/*.black 的 DiffuseColor：
@@ -36,6 +43,9 @@ export const EW = {
 };
 const EW_COL = Object.fromEntries(Object.entries(EW).map(([k, v]) => [k, new THREE.Color(v[1])]));
 const hash = (a, b = 0, c = 0) => { let h = (a * 374761393 + b * 668265263 + c * 2147483647) | 0; h = Math.imul(h ^ (h >>> 13), 1274126177); return ((h ^ (h >>> 16)) >>> 0) / 4294967296; };
+
+// Derive a separate delay per hop so replay and native rendering follow the same volley.
+export const vortonHopDelay = (seed, hop) => 0.075 + hash(seed, 29, hop) * 0.125;
 
 // 公共的对数深度片段（渲染器开了 logarithmicDepthBuffer）
 const LOG_V = '#include <common>\n#include <logdepthbuf_pars_vertex>\n';
@@ -651,7 +661,8 @@ export function createFx(scene, renderer, opt = {}) {
     const s = SIZE_M[fx.s || 1] * 2.5;
     const color = new THREE.Color(fx.c);
     // 有炮塔模型时从这门炮的炮塔打出（同槽 a / b 挂点按发次轮流），否则用船上的散列点
-    const A = P.mount?.(from, P.rec.units[from].gm?.[g], seed, new THREE.Vector3()) || hardpoint(new THREE.Vector3(), from, seed % 8, P);
+    const A = g === null ? P.at(from)
+      : P.mount?.(from, P.rec.units[from].gm?.[g], seed, new THREE.Vector3()) || hardpoint(new THREE.Vector3(), from, seed % 8, P);
     const rT = P.radiusOf(to);
     const Tp = P.at(to);
     const B = aimPoint(new THREE.Vector3(), A, Tp, from, to, seed, hit, rT);
@@ -818,18 +829,22 @@ export function createFx(scene, renderer, opt = {}) {
         prev = p;
         if (uu <= 0) break;
       }
-    } else if (m.hit) {
+    } else if (m.hit && t - t1 < 1.1) {
       const a = t - t1;
-      if (a < 1.1) {
-        const k = 1 - a / 1.1;
-        const r = fx.er * 2;                       // 爆炸直径 = 2 × 爆炸半径
-        sprite(T, r * (0.5 + a * 0.9) * fireScale(), 3, color, ccp.value ? Math.min(1, k * 1.6) : k, fireTile(a / 1.1), seed);
-        sprite(T, r * 0.6, 3, new THREE.Color(1, 1, 1), k * k, 1, seed);
-        if (a < 0.6 && P.shield(m.to)) shieldHit(T, P.radiusOf(m.to), vE.copy(S).sub(T).normalize(), a / 0.6, SHIELD, P.shield(m.to));
-      }
-    } else if (t - t1 < 0.4) {
-      const p = bez(1, new THREE.Vector3());
-      sprite(p, 20, 1.5, FIRE, 1 - (t - t1) / 0.4, 0);
+      const center = P.posAt(m.to, t1, new THREE.Vector3()) || T;
+      const direction = new THREE.Vector3().subVectors(S, center).normalize();
+      const hullRadius = P.radiusOf(m.to);
+      const hit = center.clone().addScaledVector(direction, hullRadius);
+      const size = fx.er * 2 * (0.5 + a * 0.9) * fireScale();
+      // A small hit should not be inflated into a visible flash by the sprite's pixel minimum.
+      // Like the native impact check, estimate its diameter at the current camera.
+      const camera = P.camera;
+      const pixels = camera ? size * KM * 0.5 * Math.abs(camera.projectionMatrix.elements[0]) * res.x
+        / Math.max(camera.position.distanceTo(hit), 1e-5) : Infinity;
+      if (pixels <= 4) return;
+      sprite(hit, size, 0, color, 1 - a / 1.1, fireTile(a / 1.1), seed);
+      const shield = P.shield(m.to);
+      if (a < 0.6 && shield) shieldHit(T, hullRadius, direction, a / 0.6, SHIELD, shield);
     }
   }
 
@@ -859,6 +874,15 @@ export function createFx(scene, renderer, opt = {}) {
   }
 
   return {
+    preload(effects) {
+      const files = ['warpout', 'warpin', 'warpin2', 'warpglow', 'aoepulse', 'aoecycle'];
+      for (const effect of effects || []) {
+        if (CFX.has(effect)) files.push(CFX_FILE[effect] || effect);
+        if (/^(smart_(em|th|ki|ex)|burst|bubble|mjd)$/.test(effect)) files.push(effect);
+        if (effect === 'mjd') files.push('mjdjump');
+      }
+      return cfx?.preload(files);
+    },
     // P：{ rec, frames 访问, at(i) 当前位置, posAt(i, t, out), radiusOf(i)（千米）, heading[], shield(i) 护盾还在时 = i + 1、没了 = 0,
     //      shell(i, out) 护盾椭球的变换矩阵（单位球 → 世界，千米；没有椭球数据时返回 null）}
     update(t, P, kills) {
@@ -878,9 +902,24 @@ export function createFx(scene, renderer, opt = {}) {
         const s = fr.shots;
         for (let j = 0; j < s.length; j += 4) {
           const from = s[j], to = s[j + 1], kind = s[j + 2], g = s[j + 3];
-          if (!P.at(from) || !P.at(to)) continue;
           const seed = (k - back) * 977 + j;
           const tf = fr.t - dt + hash(seed, 11) * dt;
+          const fx = rec.units[from]?.fx?.[g];
+          if (kind === 1 && fx?.w === 'vorton') {
+            const end = vortonVolleyEnd(s, j);
+            let source = from, start = tf;
+            for (let row = j; row < end; row += 4) {
+              const target = s[row + 1], hop = (row - j) / 4;
+              if (t >= start && P.at(source) && P.at(target)) {
+                turretShot(P, fx, source, target, true, start, t, seed + hop, hop ? null : g);
+              }
+              source = target;
+              start += vortonHopDelay(seed, hop);
+            }
+            j = end - 4;
+            continue;
+          }
+          if (!P.at(from) || !P.at(to)) continue;
           if (t < tf) continue;
           if (kind === 2) {
             const age = t - tf;
@@ -895,7 +934,6 @@ export function createFx(scene, renderer, opt = {}) {
             if (age >= 0 && age < 0.6) splash(P.at(to), P.radiusOf(to), P.at(from), 8, 1 - age / 0.6, SHIELD, P.shield(to), seed, age);
             continue;
           }
-          const fx = rec.units[from].fx?.[g];
           if (!fx || fx.w === 'missile' || fx.w === 'doom') continue;
           turretShot(P, fx, from, to, kind === 1, tf, t, seed, g);
         }

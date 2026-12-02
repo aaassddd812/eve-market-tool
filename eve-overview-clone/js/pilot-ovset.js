@@ -70,10 +70,15 @@ export function toggleEntry(group) {
     : [EN() ? `Add ${name} to Overview` : `添加${name}到总览`, () => change(p, group, true), { g: 6 }];
 }
 // 总览窗口「更多」菜单（OverviewWindow.GetMenuMoreOptions）：添加标签、打开总览设置
-export function moreMenu() {
+export function moreMenu(native = false) {
+  const tab = tabs()[H.S.ovTab ?? 0];
+  if (native && (!tab || H.S.tut)) return [];
+  const add = () => addTabPopup();
+  const presets = native ? presetOptions().map(([name, preset]) => [name, () => addTabPopup(preset)]) : [];
   return [
-    [EN() ? 'Add Tab' : '添加标签', () => addTabPopup(), { ic: `${H.UI}eveicon/system_icons/add_16px.png?v=1` }],
-    [EN() ? 'Open Overview Settings' : '打开总览设置', () => open(), { ic: `${H.UI}eveicon/system_icons/settings_16px.png?v=1` }],
+    [EN() ? 'Add Tab' : '添加标签', presets.length ? presets : add, { fn: add, ic: `${H.UI}eveicon/system_icons/add_16px.png?v=1` }],
+    [EN() ? 'Open Overview Settings' : '打开总览设置', native ? () => openNativeFilters(tab[1]) : () => open(),
+      { ic: `${H.UI}eveicon/system_icons/settings_16px.png?v=1` }],
   ];
 }
 function open(pane) {
@@ -96,7 +101,7 @@ const customSorted = () => Object.keys(C.custom).sort(cmp);
 export const presetOptions = () => [...customSorted(), ...defaultsSorted()].map((p) => [presetName(p), p]);
 // 页签右键（OverviewTab.GetMenu）：筛选条件 ▸、更改名称、删除标签（多于一个页签才有，DESTRUCTIVEGROUP）
 // 客户端还有图标过滤条件 ▸、列 ▸、移动标签到 ▸（多个总览窗口）——模拟里没有
-export function tabMenu(i) {
+export function tabMenu(i, native = false) {
   const t = tabs()[i];
   if (!t || H.S.tut) return [];
   const pick = (p) => [presetName(p), () => setTabPreset(i, p), p === t[1] ? { ic: CHECK() } : {}];
@@ -104,7 +109,10 @@ export function tabMenu(i) {
   const mine = customSorted();
   if (mine.length) sub.push([EN() ? 'Custom Filters' : '自定义过滤条件', null, { lbl: true }], ...mine.map(pick));
   sub.push([EN() ? 'Default Filters' : '默认筛选条件', null, { lbl: true }], ...defaultsSorted().map(pick));
-  sub.push(null, [EN() ? 'Edit Current' : '编辑当前信息', () => { V.preset = t[1]; open('filters'); }, { ic: `${H.UI}eveicon/system_icons/settings_16px.png?v=1` }]);
+  sub.push(null, [EN() ? 'Edit Current' : '编辑当前信息', () => {
+    if (native) openNativeFilters(t[1]);
+    else { V.preset = t[1]; open('filters'); }
+  }, { ic: `${H.UI}eveicon/system_icons/settings_16px.png?v=1` }]);
   const out = [[EN() ? 'Filter' : '筛选条件', sub, { ic: `${H.UI}eveicon/system_icons/filter_16px.png?v=1` }], null,
     [EN() ? 'Change Name' : '更改名称', () => namePopup({ title: EN() ? 'Change Name' : '更改名称', label: EN() ? 'Type in new name' : '输入新名称', value: t[0], ok: (n) => { C.tabs[i][0] = n; persist(); H.changed(true); } })]];
   if (C.tabs.length > 1) out.push([EN() ? 'Delete Tab' : '删除标签', () => delTab(i), { warn: true }]);
@@ -124,14 +132,16 @@ function delTab(i) {
   H.changed(true);
 }
 // 「添加标签」窗口（AddTabPopup）：说明、标签名、筛选条件（默认选排在第一的默认筛选条件）
-export function addTabPopup() {
+export function addTabPopup(preset = defaultsSorted()[0] || 'default') {
   if (H.S.tut) return;
   namePopup({ title: EN() ? 'Add Tab' : '添加标签', body: EN() ? 'Set the name and the presets for the new tab. These settings can be changed later from the tab right click menu or in the Overview Settings.' : '为新标签设置名称和预设。这些设置可以稍后在总览设置的标签右键菜单中更改。',
-    label: EN() ? 'Tab Name' : '标签名', value: '', preset: defaultsSorted()[0] || 'default', ok: (n, p) => addTab(n, p) });
+    label: EN() ? 'Tab Name' : '标签名', value: '', preset, ok: (n, p) => addTab(n, p) });
 }
 // 起名小窗（NamePopup）：画面中间，回车 = 确定，Esc = 取消
 let POP = null;
 function namePopup(o) {
+  if (H.nativeEdit?.({ title: o.title, label: o.label, body: o.body, value: o.value, limit: MAX_NAME,
+    commit: (value) => { if (value) o.ok(value.slice(0, MAX_NAME), o.preset); } })) return;
   POP = o;
   const stage = H.root()?.querySelector('#plStage');
   if (!stage) return;
@@ -162,6 +172,24 @@ function popOk() {
 // ---------- 设置窗口 ----------
 const L = (zh, en) => H.esc(EN() ? en : zh);
 const loadGroups = () => (glLoad ||= fetch(`${H.UI}overview-groups.json?v=1`).then((r) => (r.ok ? r.json() : { cats: [] })).catch(() => ({ cats: [] })).then((d) => { GL = d.cats || []; render(); }));
+async function openNativeFilters(preset) {
+  const b = H.S.b;
+  if (!GL) await loadGroups();
+  if (H.S.b !== b || H.S.ended) return;
+  const name = ([zh, en]) => EN() ? en : zh;
+  const labelOf = (g) => EN() ? g[2] : g[1];
+  const openGroup = (category) => {
+    const groups = groupsOf(preset) || new Set();
+    const rows = category.g.slice().sort((a, b) => cmp(labelOf(a), labelOf(b))).map((g) => {
+      const on = [].concat(g[0]).some((id) => groups.has(id));
+      return [labelOf(g), () => { change(preset, g[0], !on); openGroup(category); }, { on }];
+    });
+    H.nativeMenu([[EN() ? 'Back to Types' : '返回类型分类', () => openNativeFilters(preset)], null, ...rows]);
+  };
+  const categories = GL.slice().sort((a, b) => cmp(name(a.n), name(b.n)));
+  H.nativeMenu([[presetName(preset), null, { lbl: true }],
+    ...categories.map((category) => [name(category.n), () => openGroup(category)])]);
+}
 // 预设下拉的选项（GetFilterComboOptions）：默认预设在前，自己保存的按名字排
 function presetOpts(sel) {
   const def = Object.keys(H.presetNames?.() || {});

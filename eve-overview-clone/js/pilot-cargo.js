@@ -71,16 +71,86 @@ export function openLoot(i) {
   const { S } = H;
   if (!H.ST.wreckOf(i)) return;
   S.lootCel = i;
+  if (H.nativeLoot?.(i)) return;
   H.toggleWin('loot', true);
   renderLoot();
   if (!H.root()?.querySelector('[data-win="cargo"]')?.hidden) renderCargo();
 }
+export function nativeInventory(i, reopen) {
+  const { S, tr, ST } = H;
+  const cargo = S.cargo;
+  if (!cargo) return [];
+  const wreck = i == null ? null : ST.wreckOf(i);
+  if (i != null && (!wreck || !ST.lootRange(i))) return [];
+  const entries = wreck?.loot ?? cargo.items;
+  const rows = [[i == null ? tr('货柜舱') : S.b.cel[i].name, null, { lbl: true }],
+    [`${fmtN(volOf(cargo.items), 1)}/${fmtN(cargo.cap, 1)} m³`, null, { lbl: true }]];
+  if (!entries.length) rows.push([tr('没有物品'), null, { lbl: true }]);
+  else if (wreck) {
+    const pickup = (stack) => {
+      if (stack) takeStack(i, stack);
+      else take(null, i);
+      reopen(i);
+    };
+    rows.push([tr('全部拾取'), () => pickup(null)], null,
+      ...entries.map((x) => [`${info(x.t).name} ×${fmtN(x.q)}`, () => pickup(x)]));
+  } else rows.push(null, ...entries.map((x) => [`${info(x.t).name} ×${fmtN(x.q)}`, null, { lbl: true }]));
+  return rows;
+}
+export function nativeInventoryState(i) {
+  const { S, tr, ST } = H;
+  const cargo = S.cargo;
+  if (!cargo) return null;
+  const wreck = i == null ? null : ST.wreckOf(i);
+  if (i != null && (!wreck || !ST.lootRange(i))) return null;
+  const entries = wreck?.loot ?? cargo.items;
+  const used = volOf(entries);
+  const cap = wreck ? null : cargo.cap;
+  const total = entries.reduce((sum, x) => sum + priceOf(x.t) * x.q, 0);
+  return {
+    id: i ?? null,
+    title: wreck ? S.b.cel[i].name : tr('货柜舱'),
+    cap,
+    used,
+    capacityText: `${fmtN(used, 1)}${cap == null ? '' : `/${fmtN(cap, 1)}`} m³`,
+    emptyText: tr('没有物品'),
+    searchText: tr('搜索'),
+    clearText: tr('清除'),
+    totalCountText: EN() ? `${fmtN(entries.length)} ${entries.length === 1 ? 'Item' : 'Items'}` : `${fmtN(entries.length)}个 物品`,
+    totalPriceText: S.prices ? (EN() ? `${fmtIskR(total)} Est. price` : `${fmtIskR(total)} 预估价格`) : tr('全服均价读取中'),
+    lootAllText: tr('全部拾取'),
+    headers: ['名字', '数量', '组', '体积', '预估价格'].map(tr),
+    rows: entries.map((x, index) => {
+      const it = info(x.t), price = priceOf(x.t) * x.q, volume = it.vol * x.q;
+      return { index, typeId: x.t, name: it.name, quantity: fmtN(x.q), group: it.group,
+        volume: `${fmtN(volume, 2)} m³`, price: price ? fmtIsk(price) : '',
+        quantityValue: x.q, volumeValue: volume, priceValue: price };
+    }),
+  };
+}
+export function nativeInventoryAction({ id, op, index, typeId }) {
+  const { S, ST } = H;
+  if (!Number.isSafeInteger(id) || !ST.lootRange(id)) return false;
+  const loot = ST.wreckOf(id)?.loot;
+  if (!loot?.length) return false;
+  if (op === 'take' && (!Number.isSafeInteger(index) || loot[index]?.t !== typeId)) return false;
+  if (op !== 'take' && op !== 'lootAll') return false;
+  S.lootCel = id;
+  take(op === 'take' ? index : null);
+  return true;
+}
+function takeStack(source, stack) {
+  const index = H.ST.wreckOf(source)?.loot.indexOf(stack) ?? -1;
+  if (index >= 0) take(index, source);
+}
+
 // 拿东西：k = 第几堆（不给就全部）；放不下的只拿能装下的部分
-function take(k) {
+function take(k, source = H.S.lootCel) {
   const { S } = H;
-  const w = H.ST.wreckOf(S.lootCel), c = S.cargo;
+  const w = H.ST.wreckOf(source), c = S.cargo;
   if (!w || !c) return;
-  if (!H.ST.lootRange(S.lootCel)) { closeLoot(); return; }
+  if (!H.ST.lootRange(source)) { if (S.lootCel === source) closeLoot(); return; }
+  if (k != null && (!Number.isSafeInteger(k) || !w.loot[k])) return;
   const idx = k == null ? w.loot.map((_, n) => n) : [k];
   const need = idx.reduce((a, n) => a + info(w.loot[n].t).vol * w.loot[n].q, 0), free0 = Math.max(0, c.cap - volOf(c.items));
   let short = 0;
@@ -97,7 +167,7 @@ function take(k) {
   w.loot = w.loot.filter((x) => x.q > 0);
   // 客户端 UI/Messages/1336/NotEnoughCargoSpace
   if (short > 0) H.msg(`要完成此操作，需要${fmtN(need, 2)}个货柜单位的空间。目标货柜只有${fmtN(free0, 2)}个单位可用。`);
-  if (!w.loot.length) H.wreckEmpty?.(S.lootCel);
+  if (!w.loot.length) H.wreckEmpty?.(source);
   renderLoot();
   renderCargo();
 }
@@ -116,18 +186,26 @@ export function cargoClick(e) {
 }
 // 拖一行到货柜舱窗口
 export function bindDrag(stage) {
+  const mime = 'text/x-pl-loot';
+  let dragged = null;
   stage.addEventListener('dragstart', (e) => {
     const r = e.target.closest?.('[data-pl-lootrow]');
-    if (!r) return;
-    e.dataTransfer.setData('text/x-pl-loot', r.dataset.plLootrow);
+    const source = H.S.lootCel;
+    const stack = r && H.ST.wreckOf(source)?.loot[Number(r.dataset.plLootrow)];
+    dragged = stack ? { source, stack } : null;
+    if (!dragged) return;
+    e.dataTransfer.setData(mime, '1');
     e.dataTransfer.effectAllowed = 'move';
   });
-  stage.addEventListener('dragover', (e) => { if (e.target.closest?.('[data-win="cargo"]') && [...e.dataTransfer.types].includes('text/x-pl-loot')) e.preventDefault(); });
+  stage.addEventListener('dragend', () => { dragged = null; });
+  stage.addEventListener('dragover', (e) => {
+    if (dragged && dragged.source === H.S.lootCel && e.target.closest?.('[data-win="cargo"]') && [...e.dataTransfer.types].includes(mime)) e.preventDefault();
+  });
   stage.addEventListener('drop', (e) => {
-    if (!e.target.closest?.('[data-win="cargo"]')) return;
-    const k = e.dataTransfer.getData('text/x-pl-loot');
-    if (k === '') return;
+    if (!e.target.closest?.('[data-win="cargo"]') || !dragged || e.dataTransfer.getData(mime) !== '1') return;
+    const { source, stack } = dragged;
+    dragged = null;
     e.preventDefault();
-    take(Number(k));
+    if (H.S.lootCel === source) takeStack(source, stack);
   });
 }

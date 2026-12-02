@@ -8,7 +8,7 @@ import * as FE_PC from './fit-engine.js?v=v49';
 import * as MU from './fit-mutate.js?v=v4';
 import { initAutoFit, openAutoFit, openImplantAdvisor, counterFit, cancelCounterFit, aiAutoFit } from './fit-auto.js?v=v35';
 import { initKbFits, openKbFits, openPlazaFits, commonFit } from './fit-kb.js?v=v31';
-import { initSim, mountSim, pilotRow, pilotShipSearch, fitBody as simFitBody } from './fit-sim.js?v=v153';
+import { initSim, mountSim, pilotRow, pilotShipSearch, fitBody as simFitBody } from './fit-sim.js?v=v171';
 import { initPlan, mountPlan, queuePlan, planQueue } from './skill-plan.js?v=v14';
 import { initGraph, openGraph } from './fit-graph.js?v=v5';
 import { skCards, skRows, skTitle, skPilot } from './skeleton.js?v=v18';
@@ -164,6 +164,7 @@ export async function showSim(root, restored = false) {
     await ensureData();
   } catch (error) {
     root.innerHTML = '<p class="text-muted kb-empty">装配数据加载失败：' + app.esc(error.message) + '</p>';
+    if (window.__EVE_NATIVE_PILOT__) window.__TAURI_INTERNALS__?.invoke('native_pilot_failed', { message: `装配数据加载失败：${error.message}` }).catch(() => {});
     return;
   }
   toolInit?.();
@@ -187,7 +188,7 @@ export async function showPilot(root) {
   toolInit?.();
   await MU.loadMuta().catch(() => {});
   if (!pilotMod) {
-    pilotMod = await import('./pilot.js?v=v176');
+    pilotMod = await import('./pilot.js?v=v199');
     pilotMod.initPilot({ get data() { return F.data; }, FE, shipSearch: pilotShipSearch, savedFits, normalize,
       // 无人机一架都没激活时按带宽激活（不改原装配）
       pilotRow: (ship, fit, label, o) => pilotRow(ship, fit, label, (f) => { if (f?.drones?.length && !f.drones.some((d) => d.active)) autoActivateDrones(f); }, o),

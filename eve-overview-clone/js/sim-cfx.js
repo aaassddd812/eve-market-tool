@@ -249,7 +249,7 @@ export function createClientFx(scene, base) {
     if (defs.has(kind)) return defs.get(kind);
     const d = { ok: false, json: null, geo: {}, tex: {} };
     defs.set(kind, d);
-    fetch(`${base}${kind}.json?v=2`).then((r) => r.json()).then(async (j) => {
+    d.loading = fetch(`${base}${kind}.json?v=2`).then((r) => r.json()).then(async (j) => {
       const gs = new Set(), ts = new Set();
       JSON.stringify(j, (k, v) => { if (k === 'geo') gs.add(v); if (k === 'tex') ts.add(v); return v; });
       await Promise.all([...gs].map(async (n) => { d.geo[n] = await geo(n); }));
@@ -395,6 +395,7 @@ export function createClientFx(scene, base) {
 
   return {
     // 这一类特效能不能用（JSON / 网格 / 贴图都到了）；第一次问时开始加载
+    preload: (kinds) => Promise.all([...new Set(kinds)].map((kind) => load(kind).loading)),
     ready: (kind) => load(kind).ok,
     // 第一个曲线组（play_start）最长曲线的时长（秒）：timeScale 的特效按 时长 / 装备周期 拉伸（客户端 Start 里的 scaleValue）
     length(kind) {

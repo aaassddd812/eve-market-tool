@@ -58,7 +58,10 @@ function savePresets() {
     try { mkdirSync(DATA, { recursive: true }); writeFileSync(PRESET_FILE + '.tmp', JSON.stringify(presets)); renameSync(PRESET_FILE + '.tmp', PRESET_FILE); } catch (e) { log('save presets', e.message); }
   }, 500);
 }
-const presetBrief = (p) => ({ id: p.id, name: p.name, author: p.author, aid: p.aid, ship: p.ship, fit: p.fit === 'hull' ? 'hull' : p.fit ? 'fit' : 'kb', fitName: p.fit?.name || '', foes: p.foes, allies: p.allies || [], dist: p.dist, sky: p.sky, at: p.at });
+const presetFitKind = (fit) => fit === 'hull' ? 'hull' : fit && typeof fit === 'object' ? 'fit' : 'kb';
+const presetBrief = (p) => ({ id: p.id, name: p.name, author: p.author, aid: p.aid, ship: p.ship,
+  fit: presetFitKind(p.fit), fitName: p.fit?.name || '', foes: p.foes.map((f) => ({ ship: f.ship, count: f.count, fit: presetFitKind(f.fit) })),
+  allies: p.allies || [], dist: p.dist, sky: p.sky, at: p.at });
 
 // ---------- 工作线程 ----------
 const workers = new Map();

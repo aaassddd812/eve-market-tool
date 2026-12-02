@@ -10,8 +10,17 @@ import * as THREE from './vendor/three/three.module.min.js';
 import { loadShipIndex } from './sim-ships.js?v=v20';
 
 const KM = 1 / 1000;
-const SHOW = 10000;   // 千米：客户端远裁剪面
+export const STATION_VIS_DISTANCE_M = 10000000;   // 客户端远裁剪面
+const SHOW = STATION_VIS_DISTANCE_M * KM;
 const LOAD = 12000;   // 千米：进入这个距离开始下载模型
+
+export function stationYaw(c) {
+  if (Number.isFinite(c.yaw)) return c.yaw;
+  const key = `${c.name}|${c.type}`;
+  let h = 2166136261;
+  for (let i = 0; i < key.length; i++) h = Math.imul(h ^ key.charCodeAt(i), 16777619);
+  return ((h >>> 0) / 4294967296) * Math.PI * 2;
+}
 
 // scene：three 场景；opt.load(外观键) → Promise<模型>（sim-3d 的 loadModel，带环境反射）；opt.env() → [环境贴图, 强度]；
 //   opt.shade(外观, 世界坐标（米）, 镜头距离（千米）)：每帧给看得见的站算二次光照（sim-3d → sim-shl.js）
@@ -20,14 +29,13 @@ export function createStations(scene, opt = {}) {
   scene.add(group);
   let list = [], gen = 0, index = null;
   loadShipIndex().then((x) => { index = x; });
-  const hash = (s) => { let h = 2166136261; for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619); return h >>> 0; };
   function set(cel) {
     for (const o of list) if (o.mesh) group.remove(o.mesh);
     list = [];
     gen++;
     for (const c of cel || []) {
       if (c.group !== 10 && c.group !== 15 && c.group !== 366) continue;   // 366：加速轨道 / 深渊导管（驾驶模拟场景）
-      list.push({ c, state: 'wait', mesh: null, yaw: (hash(`${c.name}|${c.type}`) / 4294967296) * Math.PI * 2 });
+      list.push({ c, state: 'wait', mesh: null, yaw: stationYaw(c) });
     }
   }
   function load(o) {

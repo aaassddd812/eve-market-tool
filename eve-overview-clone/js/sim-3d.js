@@ -13,16 +13,18 @@
 // 观察者视角：拖动旋转、滚轮 / 双指缩放、右键 / 双指拖动平移；悬停显示舰船，点击选中，双击镜头跟随（手动转动镜头会退出导播，hooks.onDirector）。
 import * as THREE from './vendor/three/three.module.min.js';
 import { OrbitControls } from './vendor/three/OrbitControls.js';
-import { loadShipIndex, loadShipModel, bracketAtlas, BRACKETS, DRONE_BRACKETS, SHIP_TIME } from './sim-ships.js?v=v20';
-import { createFx } from './sim-fx.js?v=v38';
-import { createCelestials, sunLight } from './sim-cel.js?v=16';
-import { createWarpTunnel } from './sim-warp.js?v=5';
+import { loadShipIndex, loadNativeShipIndex, loadShipModel, bracketAtlas, BRACKETS, DRONE_BRACKETS, SHIP_TIME } from './sim-ships.js?v=v21';
+import { createFx, vortonHopDelay, vortonVolleyEnd } from './sim-fx.js?v=v41';
+import { appendNativeModuleImpact, createNativeEquipmentFx, smartbombImpactTime, SMARTBOMB_TRAVEL_SECONDS } from './sim-native-fx.js?v=1';
+import { createCelestials, sunLight } from './sim-cel.js?v=17';
+import { stationYaw, STATION_VIS_DISTANCE_M } from './sim-station.js?v=13';
+import { createWarpTunnel } from './sim-warp.js?v=6';
 import { createFlare } from './sim-flare.js?v=3';
-import { createEnvFx } from './sim-env.js?v=5';
+import { createEnvFx } from './sim-env.js?v=6';
 import { createSSAO, SSAO_LAYER, SHIP_AO } from './sim-ssao.js?v=1';
 import { updateShipLights, clearShipLights, SHIP_LIGHTS } from './sim-lights.js?v=7';
 import { createReflection } from './sim-reflect.js?v=1';
-import { createJumpFx, createJumpSequence, createShaker, shakeBehavior, linearCurve } from './sim-jump.js?v=3';
+import { createJumpFx, createJumpSequence, createShaker, shakeBehavior, linearCurve, JUMP_T } from './sim-jump.js?v=6';
 import { createStarfield, starCount } from './sim-stars.js?v=2';
 import { createDustfield } from './sim-dust.js?v=2';
 import { createSecondaryLighting, shIntensity } from './sim-shl.js?v=2';
@@ -36,7 +38,7 @@ const RING_PX = 9.5;       // 选中圈半径（CSS 像素，刚好套住图标�
 const WRECK_ICON = BRACKETS.indexOf('wreck');
 const BR_COLS = 16;        // 游戏图标图集：16×16 格
 const WRECK_PATH = 'shared/brackets/wreck.png';   // 残骸（客户端 wreck 组的图标）
-const CEL_BRK = { 6: 'shared/brackets/sun.png', 7: 'shared/brackets/planet.png', 8: 'shared/brackets/moon.png', 9: 'shared/brackets/asteroidbelt.png', 10: 'shared/brackets/stargate.png', 15: 'shared/brackets/station.png' };
+const CEL_BRK = { 6: 'shared/brackets/sun.png', 7: 'shared/brackets/planet.png', 8: 'shared/brackets/moon.png', 9: 'shared/brackets/asteroidbelt.png', 10: 'shared/brackets/stargate.png', 15: 'shared/brackets/station.png', 366: 'shared/brackets/warpgate.png' };
 
 // ── 后处理（照客户端 Tr2PostProcessRenderer 的流程和 postprocess/downsample、upsample、tonemapping 着色器）──
 // 场景画进半浮点缓冲，里面存 sRGB 编码值（和客户端一样：船体 quadv5、尾焰等着色器结尾自己做线性 → sRGB）。
@@ -368,6 +370,7 @@ function createPost(renderer, fxDir) {
 }
 
 export function createView(host, hooks = {}, opt = {}) {
+  const nativeController = opt.nativeController === true;
   let ownSide = 'A';
   const sideOf = (s) => (ownSide === 'A' ? s : s === 'A' ? 'B' : 'A');
   let renderer;
@@ -383,7 +386,7 @@ export function createView(host, hooks = {}, opt = {}) {
   renderer.setPixelRatio(dpr);
   renderer.setClearColor(0x04060b, 1);
   // 后处理（泛光 + 色调映射）：驾驶模拟打开（opt.post），只在高画质档用
-  const post = opt.post ? createPost(renderer, opt.fx || 'assets/eveui/fx/') : null;
+  const post = opt.post && !nativeController ? createPost(renderer, opt.fx || 'assets/eveui/fx/') : null;
   // 船体 SSAO（客户端 Tr2SSAO / CACAO）：只在高画质档
   const ssao = post ? createSSAO(renderer) : null, ssaoV = new THREE.Vector2();
   const lightList = [];
@@ -455,7 +458,7 @@ export function createView(host, hooks = {}, opt = {}) {
   const orbitShake = createShaker(), shakeQ = new THREE.Quaternion(), shakeV = new THREE.Vector3();
   let warpShakeT = -1;
   function warpFrame(now, dt, noShake) {
-    const ws = tunnel ? hooks.warpFx() : null;
+    const ws = tunnel ? hooks.warpFx(lastDrawT) : null;
     tunnel?.update(camera, ws);
     // Warp.py ShakeCamera：跃迁循环里每次（旧版隧道 warptunnel.black 每 SleepSim(1000)）重发行为 'Warp'：
     //   scaleCurve 线性 (0, 镜头当前 noiseScale) (0.5, 2 × shakeFactor) (5, 0)，没有 dampCurve → noiseDamp = 1.1；
@@ -546,10 +549,10 @@ export function createView(host, hooks = {}, opt = {}) {
     const d = cels.update(camera, ORG);
     if (d) { sunDir.copy(d); sky.material.uniforms.sun.value.copy(d); }
   }
-  let env = null, envI = 1, envStatic = null;   // 环境反射贴图（高画质档换成动态立方体）、强度（场景的 reflectionIntensity）；envStatic：星系的 _refl 立方体
+  let env = null, envI = 1, envStatic = null, initialEnvironment = null;
   // 载入模型时套上当前的环境反射（星空晚到时下面统一换）
   const loadModel = (k) => loadShipModel(k, renderer, env).then((def) => { if (def) for (const mt of def.materials) { mt.envMap = env; mt.envMapIntensity = envI; } return def; });
-  {
+  if (!nativeController) {
     const pm = new THREE.PMREMGenerator(renderer);
     const s = new THREE.Scene();
     const g = new THREE.SphereGeometry(10, 48, 24);
@@ -563,7 +566,8 @@ export function createView(host, hooks = {}, opt = {}) {
     }
     g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
     s.add(new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide })));
-    env = pm.fromScene(s, 0.02).texture;
+    initialEnvironment = pm.fromScene(s, 0.02);
+    env = initialEnvironment.texture;
     envStatic = env;
     pm.dispose();
   }
@@ -598,7 +602,9 @@ export function createView(host, hooks = {}, opt = {}) {
   //   星云立方体（HDR，sRGB 编码存）+ 三层平铺星点（StarMap 按立方体面坐标平铺 4 / 5 / 6 次，
   //   反射立方体的 alpha 按 AlphaBlend1 / 2 的区间决定每层星点在哪里出现），整体 × Tint × nebulaIntensity；
   //   船体环境反射用同一场景的反射立方体（客户端 EveSpaceSceneEnvMap = envMap1ResPath，即 *_cube_refl），乘 reflectionIntensity
-  let skyCube = null, skyState = opt.skybox ? 'loading' : 'ok';
+  let skybox = opt.skybox || '', skyCube = null, skyState = skybox ? 'loading' : 'ok';
+  let skyRevision = 0, viewClosed = false;
+  const skyLoads = new Map();
   const bg = new THREE.Mesh(new THREE.SphereGeometry(5000, 32, 16));
   bg.renderOrder = -11;
   bg.frustumCulled = false;
@@ -608,20 +614,25 @@ export function createView(host, hooks = {}, opt = {}) {
   const stars = opt.fx ? createStarfield(opt.fx) : null;
   if (stars) { scene.add(stars.mesh); if (opt.starfield) stars.set(opt.starfield.seed, starCount(opt.starfield.sec)); }
   // 镜头周围的太空尘埃（客户端挂在镜头上的 dustfield.red，sim-dust.js）：只在有自己的船、镜头看着它时显示
-  const dust = opt.fx ? createDustfield(opt.fx) : null;
+  const dust = opt.fx && !nativeController ? createDustfield(opt.fx) : null;
   if (dust) scene.add(dust.mesh);
   const dustP = new THREE.Vector3(), dustQ = new THREE.Vector3(), dustC = [0, 0, 0], dustV = [0, 0, 0];
-  if (opt.skybox) {
-    const dir = opt.skybox.replace(/\/?$/, '/');
+  function loadSkyAssets(path) {
+    const dir = path.replace(/\/?$/, '/');
+    if (skyLoads.has(dir)) return skyLoads.get(dir);
     const cube = (path, cs, ext = 'webp') => new Promise((ok, no) => new THREE.CubeTextureLoader().setPath(path)
       .load(['px', 'nx', 'py', 'ny', 'pz', 'nz'].map((f) => `${f}.${ext}`), (t) => { t.colorSpace = cs; ok(t); }, undefined, no));
     const tex2d = (url) => new Promise((ok, no) => new THREE.TextureLoader().load(url, ok, undefined, no));
-    Promise.all([
+    const pending = Promise.all([
       // 星云先用 AVIF（WebP 在暗部压出方块，见 tools/ui-assets/sky.py），浏览器不支持 / 没有这个文件再用 WebP
       cube(dir, THREE.SRGBColorSpace, 'avif').catch(() => cube(dir, THREE.SRGBColorSpace)), cube(dir + 'refl/', THREE.NoColorSpace), tex2d(dir + '../stars.webp'),
       fetch(dir + 'scene.json').then((r) => (r.ok ? r.json() : {})).catch(() => ({})),
       new Promise((ok) => new THREE.ImageLoader().load(dir + '../stars-mips.webp?v=1', ok, undefined, () => ok(null))),
     ]).then(([neb, refl, star, sc, mipAtlas]) => {
+      if (viewClosed) {
+        for (const texture of [neb, refl, star]) texture.dispose();
+        return null;
+      }
       star.wrapS = star.wrapT = THREE.RepeatWrapping;
       star.flipY = false;   // 客户端按 D3D 的 uv（v 向下）采样星点平铺图
       star.colorSpace = THREE.SRGBColorSpace;   // background.fx 的 StarMap 带 Tr2sRGB 注解（效果文件 isSRGB = 1）：先按 sRGB 解码再用
@@ -640,6 +651,31 @@ export function createView(host, hooks = {}, opt = {}) {
         star.generateMipmaps = false;
       }
       star.needsUpdate = true;
+      renderer.initTexture(neb);
+      renderer.initTexture(refl);
+      renderer.initTexture(star);
+      const pm = new THREE.PMREMGenerator(renderer);
+      // Background uses the raw reflection map; hulls use the sRGB prefiltered copy.
+      const reflS = refl.clone();
+      reflS.colorSpace = THREE.SRGBColorSpace;
+      reflS.needsUpdate = true;
+      try {
+        return { neb, refl, star, sc, reflection: pmremRaw(pm, reflS) };
+      } finally {
+        reflS.dispose();
+        pm.dispose();
+      }
+    });
+    skyLoads.set(dir, pending);
+    return pending;
+  }
+  function loadSkybox(path) {
+    const revision = ++skyRevision;
+    skyState = 'loading';
+    return loadSkyAssets(path).then((assets) => {
+      if (!assets || revision !== skyRevision) return;
+      const { neb, refl, star, sc, reflection } = assets;
+      const previous = bg.material;
       const v4 = (a, d) => new THREE.Vector4(...(a || d));
       bg.material = new THREE.ShaderMaterial({
         uniforms: {
@@ -669,25 +705,19 @@ export function createView(host, hooks = {}, opt = {}) {
       });
       bg.visible = true;
       skyCube = neb;
-      const pm = new THREE.PMREMGenerator(renderer);
-      // EveSpaceSceneEnvMap 在 quadv5 / 炮塔 quadv5 里带 Tr2sRGB=1 注解（_refl.dds 是 DXT3），客户端采样时先 sRGB → 线性；
-      // refl 本身还给背景着色器取 alpha、给跃迁隧道用，所以另做一份 sRGB 的给船体反射
-      const reflS = refl.clone();
-      reflS.colorSpace = THREE.SRGBColorSpace;
-      reflS.needsUpdate = true;
-      env = pmremRaw(pm, reflS).texture;
+      env = reflection.texture;
       envStatic = env;
-      reflS.dispose();
       tunnel?.setEnv(refl);
       bubbleEnv = refl;
-      pm.dispose();
       envI = sc.reflectionIntensity ?? 1;
       for (const set of [models, tModels, dModels]) for (const m of set.values()) for (const mt of m.def?.materials || []) { mt.envMap = env; mt.envMapIntensity = envI; mt.needsUpdate = true; }
       amb.intensity = 0;   // quadv5 没有环境光常量，暗面只靠环境立方体
       sky.visible = false;
       skyState = 'ok';
-    }).catch(() => { skyState = 'fail'; });
+      previous.dispose();
+    }).catch(() => { if (revision === skyRevision) skyState = 'fail'; });
   }
+  if (skybox && !nativeController) loadSkybox(skybox);
 
   // 总览图标：屏幕空间的点精灵，图集里按类别取图
   const brGeo = new THREE.BufferGeometry();
@@ -761,8 +791,8 @@ export function createView(host, hooks = {}, opt = {}) {
   } else bracketAtlas().then((t) => { brMat.uniforms.atlas.value = t; brPts.visible = true; });
 
   // 舰船模型：每种外观一个 InstancedMesh
-  let shipIndex = null;
-  loadShipIndex().then((x) => { shipIndex = x; lastN = -1; });
+  let shipIndex = null, shipIndexSettled = false;
+  loadShipIndex().then((x) => { shipIndex = x; shipIndexSettled = true; lastN = -1; });
   const models = new Map();   // 外观键 → { state: 'loading'|'ok'|'none', mesh, def, units: [i] }
   const keyOf = (i) => shipIndex?.types?.[rec.units[i].ship]?.m || null;
   const iconOf = (i) => (brkOf ? brSlot(brkOf(rec.units[i].ship)) : Math.max(0, BRACKETS.indexOf(shipIndex?.types?.[rec.units[i].ship]?.b || 'frigate')));
@@ -908,10 +938,18 @@ export function createView(host, hooks = {}, opt = {}) {
     p: { hex: 'pentagons_01', hx: 40, dhy: 1.25, cal: ckLin([[0, 0.22], [4.5, 0.22], [5, -0.25], [59, -0.25], [60, 0.2]]), wf: [1, 1, 0], wc: [0.42745, 0.46275, 0.47843], cf: [1, 0], bt: [6, 5.31765, 4.02353] },
     t: { hex: 'trilens_01', hx: 40, dhy: 0.66, cal: ckLin([[0, 0.175], [4.66, 0.175], [5, -0.242], [59, -0.242], [60, 0.175]]), wf: [1, 1, 0], wc: [0.42745, 0.46275, 0.47843], cf: [1, 0], bt: [1.57647, 5.52941, 6] },
   };
+  const textureLoads = new Map();
+  function trackedTexture(path) {
+    let finish;
+    const ready = new Promise((resolve) => { finish = resolve; });
+    const texture = new THREE.TextureLoader().load(path, () => finish(true), undefined, () => finish(false));
+    textureLoads.set(texture, { ready, path });
+    return texture;
+  }
   const ckTexs = {};
   const ckTex = (n, mip = true, wrap = THREE.RepeatWrapping) => {
     if (!ckTexs[n]) {
-      const tx = new THREE.TextureLoader().load(`${fxDir}cloak/${n}.png?v=1`);
+      const tx = trackedTexture(`${fxDir}cloak/${n}.png?v=1`);
       tx.flipY = false;   // 按 DirectX 的 uv（v 向下）采样
       tx.wrapS = tx.wrapT = wrap; tx.generateMipmaps = mip;
       tx.minFilter = mip ? THREE.LinearMipmapLinearFilter : THREE.LinearFilter; tx.magFilter = THREE.LinearFilter;
@@ -1197,7 +1235,7 @@ export function createView(host, hooks = {}, opt = {}) {
   const hullTex = (n) => {
     if (!n) return null;
     if (!hfxTex[n]) {
-      const tx = new THREE.TextureLoader().load(`${opt.fx || 'assets/eveui/fx/'}hull/${n}.png?v=1`);
+      const tx = trackedTexture(`${opt.fx || 'assets/eveui/fx/'}hull/${n}.png?v=1`);
       tx.wrapS = tx.wrapT = THREE.RepeatWrapping;
       hfxTex[n] = tx;
     }
@@ -1381,7 +1419,7 @@ export function createView(host, hooks = {}, opt = {}) {
   // A = 这一段的截面半径，RGB = 亮度）→ 形状图集（按 atlasIndex 选格子，xy ÷ 截面半径）→ 累加 渐变 × 形状 × Color0。最后线性转 sRGB。
   const fxDir = opt.fx || 'assets/eveui/fx/';
   const rawTex = (name, mip = false) => {
-    const tx = new THREE.TextureLoader().load(`${fxDir}${name}?v=1`);
+    const tx = trackedTexture(`${fxDir}${name}?v=1`);
     tx.flipY = false; tx.generateMipmaps = mip;
     tx.minFilter = mip ? THREE.LinearMipmapLinearFilter : THREE.LinearFilter; tx.magFilter = THREE.LinearFilter;
     return tx;
@@ -1618,8 +1656,8 @@ export function createView(host, hooks = {}, opt = {}) {
     for (let k = c; k < bubbles.length; k++) bubbles[k].visible = false;
   }
   // 开火特效；P 是给特效模块的查询接口
-  const fx = createFx(scene, renderer, { tex: opt.fx });
-  let envFx = null;   // 深渊环境特效（sim-env.js）：第一次 setEnvFx 时才建
+  const fx = nativeController ? null : createFx(scene, renderer, { tex: opt.fx });
+  let envFx = null, envFxList = [], envFxRev = 0;   // 深渊环境特效（sim-env.js）：第一次 setEnvFx 时才建
   const atV = [];
   // 每帧模型循环结束后把炮塔实例写进各自的 InstancedMesh
   const lastModel = () => { let l = null; for (const m of models.values()) if (m.state === 'ok' && m.mesh) l = m; return l; };
@@ -1814,6 +1852,48 @@ export function createView(host, hooks = {}, opt = {}) {
     U.opt.value = tac.opt ? tac.opt + base : 0;
     U.fall.value = tac.opt && tac.fall ? tac.opt + tac.fall + base : 0;
   }
+  function nativeTactical([left, top, width, height]) {
+    const center = tac && drawn[tac.center];
+    if (!center || !rec || !(width && height)) return [];
+    const items = [], point = new THREE.Vector3();
+    const project = (x, y, z) => {
+      point.set(x, y, z).project(camera);
+      if (point.z < -1 || point.z > 1) return null;
+      const sx = left + (point.x + 1) * width / 2, sy = top + (1 - point.y) * height / 2;
+      return Number.isFinite(sx) && Number.isFinite(sy) && Math.abs(sx) < 100000 && Math.abs(sy) < 100000 ? [sx, sy] : null;
+    };
+    const line = (a, b, c, size = 1) => {
+      if (a && b) items.push({ k: 'line', r: [a[0], a[1], 0, 0], x2: b[0], y2: b[1], c, size });
+    };
+    const ring = (r, c) => {
+      if (r <= 0) return;
+      let prev = null;
+      for (let k = 0; k <= 48; k++) {
+        const a = k * Math.PI / 24;
+        const p = project(center.x + r * Math.cos(a), center.y, center.z + r * Math.sin(a));
+        line(prev, p, c);
+        prev = p;
+      }
+    };
+    const base = Math.max(0, tacBase);
+    for (const r of tacLabelKm) {
+      const major = TAC_MAJOR.has(r);
+      ring(r + base, [0.81, 0.87, 0.92, major ? 0.31 : 0.14]);
+      const label = major && project(center.x + r + base, center.y, center.z);
+      if (label) items.push({ k: 'text', r: [label[0] + 3, label[1], 65, 13], c: [0.84, 0.89, 0.93, 0.7], text: `${r} km`, size: 11 });
+    }
+    if (tac.lock > 0) ring(tac.lock + base, [0.75, 0.83, 0.92, 0.54]);
+    if (tac.opt > 0) ring(tac.opt + base, [0.24, 0.74, 1, 0.62]);
+    if (tac.fall > 0) ring(tac.opt + tac.fall + base, [0.42, 0.66, 0.84, 0.38]);
+    const floor = project(center.x, center.y, center.z);
+    drawn.forEach((d, i) => {
+      if (i === tac.center || !d?.alive || Math.hypot(d.x - center.x, d.z - center.z) > tacR) return;
+      const anchor = project(d.x, center.y, d.z), ship = project(d.x, d.y, d.z);
+      line(floor, anchor, [0.67, 0.75, 0.84, 0.23]);
+      line(anchor, ship, [0.8, 0.88, 0.94, 0.52]);
+    });
+    return items;
+  }
   // ---- 每个物体的连线 / 锚标 / 速度箭头（客户端 tacticalOverlay.red 的 connector / anchor / velocity 三个着色器）----
   // 速度箭头长度 = 1 秒位移 × s，s = clamp(视深(米)^K × M, 1, 10)（距离变化率那种 clamp 到 5）；K、M 在常量缓冲里，反编译拿不到，这里是估的
   const ARW_K = 1, ARW_M = 0.00005;
@@ -1956,11 +2036,15 @@ export function createView(host, hooks = {}, opt = {}) {
   }
   // ── 深渊口袋之间过导管的过场（sim-jump.js；view.abyssJump）──
   // 过场期间镜头由 createJumpSequence 接管（CAM_JUMP → 回到环绕镜头），交还后恢复 OrbitControls
-  let jumpFx = null, jump = null, lastRender = 0;
+  let jumpFx = null, jump = null, lastRender = 0, jumpId = 0;
   const vJ = new THREE.Vector3();
   const toScene = (w, out) => out.set((w.x - ORG[0]) * KM, (w.y - ORG[1]) * KM, (w.z - ORG[2]) * KM);
   function jumpFrame(dt) {
     if (!jump) return null;
+    if (hooks.abyssCollapseAt?.() != null) {
+      endJump();
+      return null;
+    }
     const si = hooks.self?.() ?? -1, d = drawn[si];
     const f = jump.seq.frame(dt, d ? [d.x / KM + ORG[0], d.y / KM + ORG[1], d.z / KM + ORG[2]] : null);
     jump.f = f;
@@ -1980,7 +2064,11 @@ export function createView(host, hooks = {}, opt = {}) {
       if (f.cam) controls.target.copy(toScene(f.cam.at, vJ));
       controls.enabled = jump.ctl;
     }
-    if (f.done) endJump();
+    if (f.done) {
+      const onComplete = jump.onComplete;
+      endJump();
+      onComplete?.();
+    }
     return f.cam ? f : null;
   }
   function endJump() {
@@ -1994,6 +2082,19 @@ export function createView(host, hooks = {}, opt = {}) {
     brMat.uniforms.fade.value = 1;
     lbl.style.opacity = '';
     jump = null;
+  }
+  function nativeAbyssFrame() {
+    let transition = null;
+    if (jump?.f) {
+      const { t, hideShip, ui } = jump.f;
+      const phase = t < JUMP_T.INIT ? 'approach' : t < JUMP_T.TUNNEL ? 'init' : t < JUMP_T.MID ? 'tunnel' : t < JUMP_T.SHOW ? 'destination' : 'return';
+      transition = { ...jump.native, t, phase, hideShip, ui };
+    }
+    // 船位和相机按浮动原点发送，环境坐标保持世界米；原生端在应用同一帧时重定位环境。
+    const collapseAt = hooks.abyssCollapseAt?.();
+    const collapseMs = collapseAt != null && lastDrawT >= collapseAt ? (lastDrawT - collapseAt) * 1000 : null;
+    const env = envFxList.length ? { rev: envFxRev, list: envFxList } : null;
+    return { origin: ORG.slice(), env, jump: transition, collapseMs, prepare: hooks.abyssIngress?.() === true };
   }
   const perf = { t0: 0, last: 0, n: 0, slow: 0 };
   // 自动画质：每 2 秒算一次帧率，连续两次低于 24 帧就降到低画质（切到别的标签页、中间停过 3 秒以上的重新算）
@@ -2035,9 +2136,10 @@ export function createView(host, hooks = {}, opt = {}) {
   // 浮动原点（米，双精度）：跃迁动辄几个 AU，GPU 的单精度在那么远只剩几米到几公里的精度，模型会碎。
   // 画的时候所有世界坐标先减去 ORG；镜头注视点离 ORG 超过 REBASE 就把原点挪过去，镜头和注视点一起平移（画面不变）
   const ORG = [0, 0, 0], REBASE = 5e5;
-  function rebase(wx, wy, wz) {
+  function rebase(wx, wy, wz, keepAtOrigin = false) {
     const dx = wx - ORG[0], dy = wy - ORG[1], dz = wz - ORG[2];
-    if (dx * dx + dy * dy + dz * dz < REBASE * REBASE) return;
+    const distanceSquared = dx * dx + dy * dy + dz * dz;
+    if (!distanceSquared || (!keepAtOrigin && distanceSquared < REBASE * REBASE)) return;
     ORG[0] = wx; ORG[1] = wy; ORG[2] = wz;
     vA.set(dx * KM, dy * KM, dz * KM);
     camera.position.sub(vA);
@@ -2058,24 +2160,60 @@ export function createView(host, hooks = {}, opt = {}) {
   //     （type 原生那边查客户端图形表：爆炸、无人机炮塔；vmax 推进器亮度；r 半径，导弹瞄准用）
   //   每帧：t（模拟时间，秒）、相机 + 每个物体 [id, x, y, z, qx, qy, qz, qw, 可见, 目标 id, 开着的装备（位掩码，装备序号）, 护盾, 装甲, 结构（剩余比例）]
   //   事件（不能丢，单独发）：['shot', 开火方, 目标, 装备序号, 命中 0/1]（无人机实体的装备序号 0）、
-  //     ['missile', 开火方, 目标, 装备序号, 弹药类型, 编号, 导弹速度 m/s]、['missileEnd', 编号, 命中 0/1]、['kill', id]；时间往回拨（重放、拖进度条）时不补发
+  //     ['missile', 开火方, 目标, 装备序号, 弹药类型, 编号, 导弹速度 m/s, 等待真实结算?]、['missileEnd', 编号, 命中 0/1]、['kill', id]；
+  //     ['vortonFx', 开火方, 按命中顺序排列的目标, { size, slot, offsets }]；offsets 是相对首发的模拟秒数。
+  //   时间往回拨（重放、拖进度条）时不补发。
   let nativeSink = null, nativeSig = '', nativeT = -1, nativeMis = 0;
+  let nativeIndex = null, nativeIndexLoading = false, nativeIndexSettled = false;
   const nativeOpen = new Map();   // 已发出、还没结束的导弹：rec.missiles 的序号 → 编号
+  const nativeEquipment = createNativeEquipmentFx();
   const nDir = new THREE.Vector3(), nUp = new THREE.Vector3(), nQ = new THREE.Quaternion(), nM = new THREE.Matrix4();
   const dnaOf = (k) => k.replace(/\./g, ':');
+  const nativeKeyOf = (type) => shipIndex?.types?.[type]?.m || nativeIndex?.types?.[type]?.m || null;
+  const nativeWreckKeyOf = (type) => {
+    const category = shipIndex?.types?.[type]?.b || nativeIndex?.types?.[type]?.b;
+    const size = WRECK_OF[category] || 'l';
+    return shipIndex?.wrecks?.[size] || nativeIndex?.wrecks?.[size] || null;
+  };
+  function missingNativeTypes(frame, time) {
+    const missing = new Set();
+    rec.units.forEach((u, i) => {
+      if (hooks.nativeUnitOnGrid?.(i) === false) return;
+      if (u.drone || (u.born ?? 0) > time || (u.escaped != null && u.escaped <= time)) return;
+      if (frame.hp && i * 3 + 2 < frame.hp.length && frame.hp[i * 3 + 2] <= 0) return;
+      if (!nativeKeyOf(u.ship)) missing.add(Number(u.ship));
+    });
+    return [...missing];
+  }
+  // DED acceleration gates and Abyss conduits use separate SOF hulls.
+  const conduitDna = (c) => {
+    if (c?.site?.kind !== 'conduit') return null;
+    const key = shipIndex?.cel?.[c.type] || nativeIndex?.cel?.[c.type];
+    if (key) return dnaOf(key);
+    if (c.type === 47685) return 'tgg2:triglavianbase:triglavian';
+    if (c.type === 47686) return 'tgg1:triglavianbase:triglavian';
+    return null;
+  };
+  const accelerationGateDna = (c) => {
+    if (c?.site?.kind !== 'gate') return null;
+    const key = shipIndex?.cel?.[c.type] || nativeIndex?.cel?.[c.type];
+    return key ? dnaOf(key) : [12273, 17831].includes(c.type) ? 'wgs01:genericmetal:generic' : null;
+  };
   // 和 sim-fx.js 的 hash 一样：同一发炮弹在两边算出同一个开火时刻
   const hashT = (a, b = 0, c = 0) => { let h = (a * 374761393 + b * 668265263 + c * 2147483647) | 0; h = Math.imul(h ^ (h >>> 13), 1274126177); return ((h ^ (h >>> 16)) >>> 0) / 4294967296; };
   let nativeKillList = [];
   function nativeOut() {
-    if (!nativeSink || !rec || !shipIndex) return;
+    if (!nativeSink || !rec?.frames.length || (!shipIndex && !nativeIndex)) return;
     const t = lastDrawT, F = frameAt(t), n = rec.units.length;
-    const list = [], rows = [];
-    const tur = shipIndex.turrets || {};
+    // An independent cockpit cannot certify startup from a partial ship manifest.
+    if (hooks.self && (!shipIndexSettled || !nativeIndexSettled) && missingNativeTypes(F, t).length) return;
+    const list = [], rows = [], nativeVisible = new Set();
     const me = hooks.self?.() ?? -1;
     const hpOf = (i) => (F.hp && i * 3 + 2 < F.hp.length ? [F.hp[i * 3] / 200, F.hp[i * 3 + 1] / 200, F.hp[i * 3 + 2] / 200] : [1, 1, 1]);
     for (let i = 0; i < n; i++) {
+      if (hooks.nativeUnitOnGrid?.(i) === false) continue;
       const u = rec.units[i];
-      const k = keyOf(i);
+      const k = nativeKeyOf(u.ship);
       if (!k) continue;
       const d = drawn[i], q = heading[i];
       const shown = !hooks.unitShown || hooks.unitShown(i) !== false;
@@ -2083,15 +2221,20 @@ export function createView(host, hooks = {}, opt = {}) {
       else {
         // 炮塔（客户端 TurretSet.FitTurrets：高槽第 N 个装备挂到 locator_turret_N*）
         const tl = [];
-        (u.rack || []).forEach((r, ri) => { if (r.slot === 'high' && tur[r.type]) tl.push([Number(String(r.key).split(':')[1]) + 1, tur[r.type], ri, r.type, r.charge || 0]); });
+        (u.rack || []).forEach((r, ri) => {
+          const turret = shipIndex?.turrets?.[r.type] || nativeIndex?.turrets?.[r.type];
+          if (r.slot === 'high' && turret) tl.push([Number(String(r.key).split(':')[1]) + 1, turret, ri, r.type, r.charge || 0]);
+        });
         list.push({ id: String(i), dna: dnaOf(k), type: u.ship, vmax: u.vel || 0, r: u.radius || 0, ...(i === me ? { me: 1 } : {}), ...(tl.length ? { tur: tl } : {}) });
       }
-      const vis = d && d.alive && shown && !warpHidden(i, t) ? 1 : 0;
+      const jumpHidden = nativeSink.abyssJump && jump?.hide === i;
+      const vis = d && d.alive && shown && !jumpHidden && !warpHidden(i, t) ? 1 : 0;
+      if (vis) nativeVisible.add(i);
       const pos = d ? [d.x * 1000, d.y * 1000, d.z * 1000] : [0, 0, 0];
       const qq = q ? [q.x, q.y, q.z, q.w] : [0, 0, 0, 1];
       rows.push([String(i), ...pos, ...qq, vis, d?.alive && F.tg && F.tg[i] >= 0 ? String(F.tg[i]) : '', d?.alive && F.act ? F.act[i] : 0, ...hpOf(i)]);
       // 残骸：船爆了以后在原地换成残骸（朝向保持最后的朝向）；无人机不留残骸
-      const w = d && !d.alive && !u.drone ? wreckKeyOf(i) : null;
+      const w = d && !d.alive && !u.drone ? nativeWreckKeyOf(u.ship) : null;
       if (w) {
         list.push({ id: 'w' + i, dna: dnaOf(w), kind: 'wreck', of: String(i) });
         rows.push(['w' + i, ...pos, ...qq, shown ? 1 : 0, '', 0, 1, 1, 1]);
@@ -2103,8 +2246,8 @@ export function createView(host, hooks = {}, opt = {}) {
       const fk = F2 === F ? 0 : Math.max(0, Math.min(1, (t - F.t) / (F2.t - F.t || 1)));
       const seen = new Map();
       for (let j = 0; j < F.dr.length; j += 6) {
-        const o = F.dr[j], type = F.dr[j + 5], key = shipIndex.types?.[type]?.m;
-        if (!key || !drawn[o]?.alive) continue;
+        const o = F.dr[j], type = F.dr[j + 5], key = nativeKeyOf(type);
+        if (!key || !nativeVisible.has(o)) continue;
         const c = seen.get(o) || 0;
         seen.set(o, c + 1);
         const id = `d${o}.${c}`;
@@ -2119,22 +2262,58 @@ export function createView(host, hooks = {}, opt = {}) {
         rows.push([id, ...p, nQ.x, nQ.y, nQ.z, nQ.w, 1, '', 0, 1, 1, 1]);
       }
     }
+    if (nativeSink.abyssGate || nativeSink.accelGate) (rec.cel || []).forEach((c, i) => {
+      const dna = (nativeSink.abyssGate && conduitDna(c)) || (nativeSink.accelGate && accelerationGateDna(c));
+      if (!dna) return;
+      const id = `c${i}`, pos = c.pos.map((m, axis) => m - ORG[axis]);
+      const facing = stationYaw(c) / 2;
+      const radius = shipIndex?.models?.[shipIndex?.cel?.[c.type]]?.r || c.radius || 5000;
+      const eye = camera.position;
+      const vis = Math.hypot(pos[0] - eye.x / KM, pos[1] - eye.y / KM, pos[2] - eye.z / KM) < STATION_VIS_DISTANCE_M;
+      list.push({ id, dna, kind: 'gate', type: c.type, r: radius });
+      rows.push([id, ...pos, 0, Math.sin(facing), 0, Math.cos(facing), Number(vis), '', 0, 1, 1, 1]);
+    });
     const sig = list.map((x) => `${x.id}=${x.dna}${x.me ? '*' : ''}${x.tur ? '+' + x.tur.map((y) => y.join('/')).join(';') : ''}`).join(',');
     if (sig !== nativeSig) { nativeSig = sig; nativeSink.ships(list); }
     // 事件：上次发到的时间之后、这次画到的时间之前
     const ev = [];
+    const confirmMissiles = nativeSink.ui && hooks.self;
+    nativeEquipment.append(ev, rec, F, t, ORG, nativeVisible);
     if (nativeT >= 0 && t > nativeT && t - nativeT < 5) {
       const dt = rec.dt;
-      for (let k = Math.floor(nativeT / dt); k <= Math.floor(t / dt); k++) {
+      // Shots are recorded at the end of each step and play within it, while
+      // a smartbomb wave can still hit targets after its activation step.
+      const first = Math.max(0, Math.floor(nativeT / dt) - Math.ceil(SMARTBOMB_TRAVEL_SECONDS / dt));
+      const last = Math.min(rec.frames.length - 1, Math.floor(t / dt) + 1);
+      for (let k = first; k <= last; k++) {
         const fr = rec.frames[k];
         if (!fr) continue;
         const sh = fr.shots || [];
         for (let j = 0; j < sh.length; j += 4) {
           const from = sh[j], to = sh[j + 1], kind = sh[j + 2], g = sh[j + 3];
-          if (kind > 1) continue;   // 遥修、冲击波另算
-          const tf = fr.t - dt + hashT(k * 977 + j, 11) * dt;   // 和 sim-fx 一样把一帧里的开火摊开
-          if (tf <= nativeT || tf > t) continue;
+          const seed = k * 977 + j;
+          const tf = kind === 3 ? smartbombImpactTime(rec, k, from, to, g) : fr.t - dt + hashT(seed, 11) * dt;
           const fx = rec.units[from]?.fx?.[g];
+          if (kind === 1 && fx?.w === 'vorton') {
+            const end = vortonVolleyEnd(sh, j);
+            if (tf > nativeT && tf <= t) {
+              const targets = [], offsets = [];
+              let delay = 0;
+              for (let row = j; row < end; row += 4) {
+                targets.push(String(sh[row + 1]));
+                offsets.push(delay);
+                delay += vortonHopDelay(seed, (row - j) / 4);
+              }
+              ev.push(['vortonFx', String(from), targets, { size: fx.s || 1, slot: rec.units[from].gm?.[g] ?? -1, offsets }]);
+            }
+            j = end - 4;
+            continue;
+          }
+          if (tf <= nativeT || tf > t) continue;
+          if (kind > 1) {
+            appendNativeModuleImpact(ev, rec, fr, from, to, kind, g);
+            continue;
+          }
           if (!fx || fx.w === 'missile' || fx.w === 'doom') continue;
           ev.push(['shot', String(from), String(to), rec.units[from].gm?.[g] ?? -1, kind]);
         }
@@ -2148,16 +2327,22 @@ export function createView(host, hooks = {}, opt = {}) {
       for (let j = M.length - 1; j >= 0 && M[j].t0 > nativeT - 60; j--) {
         const m = M[j];
         if (m.t0 > nativeT && m.t0 <= t && !nativeOpen.has(j)) {
-          const ri = rec.units[m.f]?.gm?.[m.k] ?? -1;
+          const shooter = rec.units[m.f];
+          const ri = m.slot ?? shooter?.gm?.[m.k] ?? -1;
+          const charge = m.charge ?? shooter?.rack?.[ri]?.charge ?? 0;
           nativeOpen.set(j, ++nativeMis);
-          ev.push(['missile', String(m.f), String(m.to), ri, rec.units[m.f]?.rack?.[ri]?.charge || 0, nativeMis, m.v || 0]);
+          const launch = ['missile', String(m.f), String(m.to), ri, charge, nativeMis, m.v || 0];
+          if (confirmMissiles) launch.push(true);
+          ev.push(launch);
         }
       }
       for (const [j, id] of nativeOpen) {
         const m = M[j];
-        if (!m) { nativeOpen.delete(j); continue; }
-        if (m.t1 != null && m.t1 <= t) { ev.push(['missileEnd', id, m.hit ? 1 : 0]); nativeOpen.delete(j); }
-        else if (t - m.t0 > 60) nativeOpen.delete(j);
+        if (m?.t1 != null && m.t1 <= t) { ev.push(['missileEnd', id, m.hit ? 1 : 0]); nativeOpen.delete(j); }
+        else if (!m || t - m.t0 > 60) {
+          if (confirmMissiles) ev.push(['missileEnd', id, 0]);
+          nativeOpen.delete(j);
+        }
       }
       for (const x of nativeKillList) if (x.at > nativeT && x.at <= t) ev.push(['kill', String(x.unit)]);
       // 跃迁（引擎事件 kind 'warp'）：进入 / 退出跃迁（推进器 warpIntensity）；别人的起跳 / 落地闪光（短于 4 万 km 不播，同 warpFlashes）
@@ -2172,18 +2357,23 @@ export function createView(host, hooks = {}, opt = {}) {
           ev.push(['warp', id, 0]);
         }
       }
-    } else nativeOpen.clear();
+    } else if (t !== nativeT) {
+      if (confirmMissiles) for (const id of nativeOpen.values()) ev.push(['missileEnd', id, 0]);
+      nativeOpen.clear();
+    }
     nativeT = t;
     if (ev.length) nativeSink.fx(ev);
     const e = camera.position;
     camera.getWorldDirection(nDir);
     nUp.set(0, 1, 0).applyQuaternion(camera.quaternion);
-    const ws = hooks.warpFx?.();   // 自己的船在跃迁中：原生那边画跃迁隧道（方向、速度比例同网页的隧道）
+    const ws = hooks.warpFx?.(t);   // 自己的船在跃迁中：原生那边画跃迁隧道（方向、速度比例同网页的隧道）
     nativeSink.frame({
       ...(ws ? { warp: [ws.dir[0], ws.dir[1], ws.dir[2], ws.sf] } : {}),
+      ...(nativeSink.ui ? { focus: follow >= 0 ? String(follow) : null, track: track >= 0 ? String(track) : null } : {}),
       st: t,   // 模拟时间（"t" 是消息类型，不能重名）
       cam: { eye: [e.x * 1000, e.y * 1000, e.z * 1000], target: [(e.x + nDir.x) * 1000, (e.y + nDir.y) * 1000, (e.z + nDir.z) * 1000],
         up: [nUp.x, nUp.y, nUp.z], fov: THREE.MathUtils.degToRad(camera.fov) },
+      abyss: nativeAbyssFrame(),
       ships: rows,
     });
   }
@@ -2275,10 +2465,16 @@ export function createView(host, hooks = {}, opt = {}) {
     sel = opt.sel ?? -1;
     selC = opt.selC ?? -1;
     const n = rec.units.length;
-    if (n !== lastN) { lastN = n; syncModels(); }
+    if (!nativeController && n !== lastN) { lastN = n; syncModels(); }
     {
-      const w = follow >= 0 ? posAt(follow, t, vC) : null;
-      if (w) rebase(w.x / KM + ORG[0], w.y / KM + ORG[1], w.z / KM + ORG[2]);
+      // The native engine treats the player's ship as the scene origin in warp.
+      // Keep it there through the landing frame so neither the mesh nor the
+      // tunnel crosses the floating-origin threshold between rendered frames.
+      const ego = nativeController ? hooks.self?.() ?? -1 : -1;
+      const anchorEgo = ego >= 0 && (F.wp?.[ego] === 2 || (lastT >= 0 && frameAt(lastT).wp?.[ego] === 2));
+      const anchor = anchorEgo ? ego : follow;
+      const w = anchor >= 0 ? posAt(anchor, t, vC) : null;
+      if (w) rebase(w.x / KM + ORG[0], w.y / KM + ORG[1], w.z / KM + ORG[2], anchorEgo);
       else rebase(controls.target.x / KM + ORG[0], controls.target.y / KM + ORG[1], controls.target.z / KM + ORG[2]);
     }
     // 舰船位置、朝向
@@ -2336,6 +2532,13 @@ export function createView(host, hooks = {}, opt = {}) {
       }
     }
     if (director && follow < 0) directorStep();
+    // The independent cockpit uses these poses and camera state to feed Trinity.
+    // Its hidden controller has no WebGL frame to prepare.
+    if (nativeController) {
+      if (lastT < 0) fit();
+      lastT = t;
+      return;
+    }
     // 模型实例
     const white = new THREE.Color(1, 1, 1), dark = new THREE.Color(0.22, 0.2, 0), live = new THREE.Color();
     const bp = [], bc = [], bs = [], fl = [], gw = [];
@@ -2775,7 +2978,67 @@ export function createView(host, hooks = {}, opt = {}) {
   el.addEventListener('pointermove', (e) => { if (placing) return; if (e.pointerType === 'mouse' && !e.buttons) { const p = pick(e); hover = p.i; hoverC = p.c; hooks.onHover?.(p.i, p.x, p.y, p.c); } });
   el.addEventListener('pointerleave', () => { hover = -1; hoverC = -1; hooks.onHover?.(-1); });
 
+  let flightPreflight = null;
+  function preloadFlight(plan) {
+    if (!plan || nativeController) return;
+    const state = flightPreflight = { state: 'working', done: 0, total: 1, error: '' };
+    (async () => {
+      const index = await loadShipIndex();
+      if (viewClosed || flightPreflight !== state) return;
+      const jobs = [];
+      const modelsToLoad = new Set();
+      const take = (key) => { if (key) modelsToLoad.add(key); };
+      for (const { ship, unit } of plan.units || []) {
+        const type = index?.types?.[ship];
+        take(type?.m);
+        take(index?.wrecks?.[WRECK_OF[type?.b] || 'l']);
+        for (const craft of [...(unit?.drones || []), ...(unit?.fighters || [])]) take(index?.types?.[craft.type]?.m);
+        for (const item of unit?.rack || []) {
+          if (item.slot === 'high') take(index?.turrets?.[item.type]);
+          if (item.hfx === 'ck') {
+            const variant = CK_VAR[item.ckv] || CK_VAR[''];
+            ckTex(variant.hex);
+            ckTex('gradient', false, THREE.ClampToEdgeWrapping);
+            ckTex('noise_02');
+          } else if (item.hfx && HFX[item.hfx]) {
+            const effect = HFX[item.hfx];
+            if (effect.passes) for (const pass of effect.passes) hullTex(pass.mask);
+            else for (const name of [effect.l1, effect.l2, effect.mask]) hullTex(name);
+          }
+        }
+      }
+      for (const entry of [...(plan.celestials || []), ...(plan.gates || [])]) take(index?.cel?.[entry.type]);
+      for (const key of modelsToLoad) jobs.push(async () => {
+        if (!await loadModel(key)) throw new Error(`无法加载舰体或物体模型 ${key}`);
+      });
+      const skyDir = (opt.skybox || 'assets/eveui/sky/a01/').replace(/[^/]+\/?$/, '');
+      for (const key of new Set(plan.skies || [])) jobs.push(() => loadSkyAssets(`${skyDir}${key}/`));
+      if (plan.environment?.length) {
+        envFx ||= createEnvFx(scene, `${fxDir}env/`);
+        jobs.push(() => envFx.preload(plan.environment));
+      }
+      if ((plan.gates || []).some((gate) => gate.kind === 'conduit') && opt.fx) {
+        jumpFx ||= createJumpFx(scene, `${opt.fx}jump/`);
+        jobs.push(async () => { if (!await jumpFx.load()) throw new Error('无法加载深渊过场'); });
+      }
+      if (fx) jobs.push(() => fx.preload(plan.effects));
+      if (tunnel) jobs.push(() => tunnel.preload());
+      for (const { ready, path } of textureLoads.values()) jobs.push(async () => {
+        if (!await ready) throw new Error(`无法加载贴图 ${path}`);
+      });
+      state.total = jobs.length;
+      for (let i = 0; i < jobs.length && !viewClosed && flightPreflight === state; i += 4) {
+        await Promise.all(jobs.slice(i, i + 4).map(async (load) => { await load(); state.done++; }));
+      }
+      if (!viewClosed && flightPreflight === state) state.state = 'ready';
+    })().catch((error) => {
+      state.error = error?.message || String(error);
+      state.state = 'failed';
+    });
+  }
+
   return {
+    preloadFlight,
     setRecord(r) {
       rec = r;
       warmSt = 0; warmMats = null;
@@ -2802,12 +3065,23 @@ export function createView(host, hooks = {}, opt = {}) {
     },
     draw,
     render() {
-      // 原生界面模式：整局画在原生窗口里，这里只把船位、事件交过去，不再画
-      if (nativeSink?.ui) { nativeOut(); return; }
-      watchPerf();
+      if (nativeController && !nativeSink?.ui) return;
       const now = performance.now(), dt = Math.min(0.1, Math.max(0.001, lastRender ? (now - lastRender) / 1000 : 1 / 60));
       lastRender = now;
       const jf = jumpFrame(dt);   // 过导管：镜头由过场接管
+      // 驾驶控制页可使用同一套相机和投影运算，Trinity 独立绘制原生画面。
+      if (nativeSink?.ui) {
+        if (nativeSink.browserCamera) {
+          if (!jf) { controls.update(); dynFov(); }
+          if (rec?.cel?.length) celUpdate();
+          const shook = warpFrame(now, dt, Boolean(jf));
+          camera.updateMatrixWorld();
+          nativeOut();
+          if (shook) camera.quaternion.copy(shakeQ);
+        } else nativeOut();
+        return;
+      }
+      watchPerf();
       if (!jf) { controls.update(); dynFov(); }
       sky.position.copy(camera.position); bg.position.copy(camera.position); stars?.update(now / 1000);
       if (dust) {
@@ -2838,31 +3112,54 @@ export function createView(host, hooks = {}, opt = {}) {
       nativeOut();
     },
     // 原生引擎：sink = { frame, ships, scene }（native-engine.js），null 断开；nativeScene() 给原生引擎用的星系场景
-    setNative(sink) { nativeSink = sink; nativeSig = ''; nativeT = -1; nativeOpen.clear(); },
-    nativeScene() {
-      const id = opt.skybox ? String(opt.skybox).replace(/\/+$/, '').split('/').pop() : '';
-      return /^[a-z0-9_]+$/i.test(id) ? `res:/dx9/scene/universe/${id.toLowerCase()}_cube.red` : null;
+    setNative(sink) {
+      nativeSink = sink; nativeSig = ''; nativeT = -1; nativeOpen.clear();
+      nativeEquipment.reset();
+      if (sink && !nativeIndexLoading) {
+        nativeIndexLoading = true;
+        loadNativeShipIndex().then((ix) => { nativeIndex = ix; nativeIndexSettled = true; });
+      }
     },
-    // 深渊口袋之间过导管（客户端 effects.JumpOutAbyssalBetween）：ci = rec.cel 里导管的序号；
-    //   cb.onMid()：ApplyDestinationScene 那一刻（3.7 秒）；cb.onEnd()：Stop 那一刻（5 秒，船重新显示）；隧道留到 7.5 秒，镜头 7.6 秒前后交还
-    //   返回 { cancel() }：立刻结束过场（不再调回调）
+    nativeCatalogIssue() {
+      if (!nativeSink || !shipIndexSettled || !nativeIndexSettled || !rec?.frames.length) return null;
+      const missing = missingNativeTypes(frameAt(lastDrawT), lastDrawT);
+      return missing.length ? missing : null;
+    },
+    retryNativeShips() { nativeSig = null; },
+    nativeOrigin() { return ORG.slice(); },
+    nativeDraw: nativeTactical,
+    nativeScene() {
+      const id = skybox.replace(/\/+$/, '').split('/').pop().toLowerCase();
+      if (/^ad\d{2}_[a-z]$/.test(id)) return `res:/dx9/scene/abyssal/${id}_cube.black`;
+      return /^[a-z0-9_]+$/.test(id) ? `res:/dx9/scene/universe/${id}_cube.red` : null;
+    },
+    setSkybox(path, starfield) {
+      if (!path || path === skybox) return;
+      skybox = path;
+      const nativePath = this.nativeScene();
+      if (nativeSink && nativePath) nativeSink.scene(nativePath);
+      if (!nativeController && !nativeSink?.ui) loadSkybox(path);
+      this.setStarfield(starfield);
+    },
+    // cb.onMid 切换目的地，cb.onEnd 在舰船重新显示时调用，cb.onComplete 在镜头及效果复位后调用。
+    // 返回 { cancel() } 可中止过场，缺少导管时返回 null。
     abyssJump(ci, cb = {}) {
       const c = rec?.cel?.[ci];
-      if (!c?.pos || !opt.fx) return { cancel() {} };
+      if (!c?.pos || !opt.fx) return null;
       endJump();
       jumpFx ||= createJumpFx(scene, `${opt.fx}jump/`);
       // 导管：模型包围球半径（舰船索引）；朝向照 sim-station.js 摆模型的 yaw（名字 | 类型 的 FNV 散列）
       const gateR = shipIndex?.models?.[shipIndex?.cel?.[c.type]]?.r || c.radius || 5000;
-      let h = 2166136261;
-      const hk = `${c.name}|${c.type}`;
-      for (let k = 0; k < hk.length; k++) h = Math.imul(h ^ hk.charCodeAt(k), 16777619);
-      const yaw = ((h >>> 0) / 4294967296) * Math.PI * 2;
+      const yaw = stationYaw(c);
       const si = hooks.self?.() ?? -1;
       const w = (v) => [v.x / KM + ORG[0], v.y / KM + ORG[1], v.z / KM + ORG[2]];
       const fov0 = THREE.MathUtils.degToRad(camera.fov);
-      const seq = createJumpSequence({ gate: c.pos, gateYaw: yaw, gateR, at0: w(controls.target), eye0: w(camera.position), fov0, fovTarget: opt.fov || fov0, onMid: cb.onMid, onEnd: cb.onEnd });
-      const run = jumpFx.run({ gateYaw: yaw, shipR: si >= 0 && rec.units[si] ? radiusOf(si) : 0.05 });
-      jump = { seq, run, hide: -1, ctl: controls.enabled, handed: false, f: null, ship: null };
+      const kind = cb.kind || 'between';
+      const seq = createJumpSequence({ kind, gate: c.pos, gateYaw: yaw, gateR, at0: w(controls.target), eye0: w(camera.position), fov0, fovTarget: opt.fov || fov0, onMid: cb.onMid, onEnd: cb.onEnd });
+      const shipR = si >= 0 && rec.units[si] ? radiusOf(si) : 0.05;
+      const run = jumpFx.run({ gateYaw: yaw, shipR });
+      const native = { id: ++jumpId, kind, gate: c.pos.slice(), gateId: conduitDna(c) ? `c${ci}` : null, gateYaw: yaw, gateR, shipId: si >= 0 ? String(si) : null, shipR: shipR / KM, sourceEnvRev: envFxRev };
+      jump = { seq, run, native, onComplete: cb.onComplete, hide: -1, ctl: controls.enabled, handed: false, f: null, ship: null };
       controls.enabled = false;
       const me = jump;
       return { cancel() { if (jump === me) endJump(); } };
@@ -2872,7 +3169,11 @@ export function createView(host, hooks = {}, opt = {}) {
     // 区域调色：GRADES 的键（amarr / caldari / gallente / minmatar / concord）或 null
     setGrade(k) { post?.setGrade(GRADES[k] || null); },
     setStarfield(sf) { stars?.set(sf?.seed || 0, sf ? starCount(sf.sec) : 0); },
-    setEnvFx(list) { (envFx ||= createEnvFx(scene, `${opt.fx || 'assets/eveui/fx/'}env/`)).set(list); },
+    setEnvFx(list) {
+      envFxList = list || [];
+      envFxRev++;
+      if (!nativeController) (envFx ||= createEnvFx(scene, `${opt.fx || 'assets/eveui/fx/'}env/`)).set(envFxList);
+    },
     // 自己在哪一方（匹配对战里可能在 B 方）：自己这方画蓝色、对面画红色
     setOwnSide(s) { ownSide = s === 'B' ? 'B' : 'A'; },
     setDirector(on) { director = on; dirLast = 0; if (on) { follow = -1; flyTo = null; } },
@@ -2923,8 +3224,23 @@ export function createView(host, hooks = {}, opt = {}) {
       let done = 0;
       for (const m of models.values()) if (m.state !== 'loading') done++;
       const all = Boolean(shipIndex) && models.size > 0 && done === models.size;
-      return { index: Boolean(shipIndex), done, total: models.size, sky: skyState !== 'loading', fx: warmStep(all) && fx.ready() };
+      return { index: Boolean(shipIndex), done, total: models.size, sky: skyState !== 'loading', fx: !fx || (warmStep(all) && fx.ready()),
+        preflight: flightPreflight };
     },
-    dispose() { endJump(); jumpFx?.dispose(); ro.disconnect(); document.removeEventListener('visibilitychange', onVis); fx.dispose(); envFx?.dispose(); ssao?.dispose(); refl?.dispose(); stars?.dispose(); dust?.dispose(); for (const m of models.values()) m.mesh?.dispose(); renderer.dispose(); renderer.forceContextLoss?.(); renderer.domElement.remove(); lbl.remove(); }
+    dispose() {
+      viewClosed = true;
+      endJump(); jumpFx?.dispose(); skyRevision++;
+      for (const pending of skyLoads.values()) pending.then((assets) => {
+        if (assets) for (const resource of [assets.neb, assets.refl, assets.star, assets.reflection]) resource.dispose();
+      }).catch(() => {});
+      skyLoads.clear();
+      for (const texture of textureLoads.keys()) texture.dispose();
+      textureLoads.clear();
+      initialEnvironment?.dispose(); bg.material.dispose(); bg.geometry.dispose();
+      ro.disconnect(); document.removeEventListener('visibilitychange', onVis);
+      fx?.dispose(); envFx?.dispose(); ssao?.dispose(); refl?.dispose(); stars?.dispose(); dust?.dispose();
+      for (const m of models.values()) m.mesh?.dispose();
+      renderer.dispose(); renderer.forceContextLoss?.(); renderer.domElement.remove(); lbl.remove();
+    }
   };
 }

@@ -10,7 +10,8 @@
 // 深渊：计时 20 分钟（到点舰船被摧毁）、每个房间有边界（出界受伤）、天气（玩家和 NPC 都受影响）、导管 2,500 m 内激活；
 //   最后一个房间的起源导管把你送回普通空间 = 完成。
 import { SITES } from './pilot-sites.js?v=7';
-import { npcUnit } from './sim-npc.js?v=6';
+import { npcUnit } from './sim-npc.js?v=7';
+import { GRID } from './sim-engine.js?v=v52';
 
 let H = null;   // 钩子：{ S, ctx, esc, tr, log(text, kind), msg(text), finish(won, text), FE }
 export function initSite(hooks) { H = hooks; }
@@ -21,7 +22,7 @@ const AU = 149597870700;
 const ROOM_GAP = 2 * AU;        // 死亡空间：房间间距
 const ABYSS_GAP = 1e10;         // 深渊：房间间距（瞬移过去，远一点免得互相在一个网格里）
 const GATE_RANGE = 2500;        // 激活加速门 / 导管的距离
-const ACCEL_GATE = 366;         // 加速门组
+const ACCEL_GATE = 366;         // 加速轨道组
 const KM = 1000;
 
 // ---------- NPC 数据 ----------
@@ -206,15 +207,54 @@ export function siteInstance(def, wxName, gm = null) {
   });
   return { ...def, weather: wx.b[li], wxLv: def.lv[li], cover: wx.cover, sky: pick(def.skies), rooms, loot: lr ? { anyWx: lr.anyWx, n: lr.n, total: lr.run.g.length } : null };
 }
-export function siteStart(def) {
+
+// Read the already-selected recipes without drawing additional spawn or loot rolls.
+export function siteFlightAssets(def) {
+  const types = new Set(), gates = new Map(), clouds = new Map();
+  const abyss = def.kind === 'abyss';
+  const envIds = abyss && def.weather ? [def.weather] : [];
+  for (const room of def.rooms) {
+    for (const wave of room.waves || []) for (const [type, count] of wave.npcs || []) {
+      if (count > 0) types.add(type);
+    }
+    for (const o of room.objs || []) {
+      if (o.kind === 'gate' || o.kind === 'conduit') {
+        gates.set(`${o.kind}:${o.type}`, { kind: o.kind, type: o.type, radius: o.r || ND?.npc?.[o.type]?.r });
+      } else if (o.kind === 'cloud') {
+        if (abyss) clouds.set(o.type, { kind: 'cloud', type: o.type, slot: o.slot, pos: [0, 0, 0], r: o.r });
+      } else if (o.type) types.add(o.type);
+    }
+  }
+  const environment = abyss ? [{ kind: 'boundary', pos: [0, 0, 0], r: def.bound || 75000 }, ...clouds.values()] : [];
+  if (abyss && def.cover) environment.push({ kind: 'cover', weather: def.cover });
+  const units = [...types].map((type) => npcRow(type, envIds)).filter(Boolean).map((row) => ({ ship: row.ship, unit: row.unit, me: false }));
+  return { units, gates: [...gates.values()], skies: [def.sky].filter(Boolean), environment };
+}
+
+export function siteStart(def, originSky, changeWeather) {
   const { S } = H;
   const abyss = def.kind === 'abyss';
   const gap = abyss ? ABYSS_GAP : ROOM_GAP;
   // 房间在交战点上方（避开行星轨道面）一个个排开
   const rooms = def.rooms.map((r, k) => ({ def: r, pos: [0, (k + 1) * gap, 0], entered: false, t0: 0, waves: new Map(), objs: new Map(), done: false }));
-  S.site = { def, abyss, rooms, room: -1, t0: S.b.t, env: abyss && def.weather ? [def.weather] : [], end: 0, out: 0, bounty: 0 };
+  const st = S.site = { def, abyss, rooms, room: -1, t0: abyss ? null : S.b.t, env: [], end: 0, out: 0, bounty: 0 };
+  if (abyss) {
+    st.origin = { sky: originSky, position: S.me.pos.slice() };
+    st.changeWeather = changeWeather;
+    st.entrance = S.b.cel.length;
+    S.b.cel.push({ name: EN() ? 'Training Entrance' : '训练入口', group: ACCEL_GATE, type: 0, radius: 200, land: 0,
+      pos: S.me.pos.map((x, i) => x + (S.me.t.radius + 1800) * S.me.face[i]), site: { kind: 'entry' } });
+  } else {
+    addRoomMarkers();
+    enterRoom(0, true);
+  }
+  S.b.syncInitialFrame();
+}
+
+function addRoomMarkers() {
+  const { S } = H;
   // 门 / 导管放进天体表（总览、右键、选中物体窗口都按天体处理）
-  rooms.forEach((R, k) => {
+  S.site.rooms.forEach((R, k) => {
     for (const o of R.def.objs || []) {
       if (o.kind === 'cloud') {
         // 深渊气云：总览里是「深渊危险效果」组的物体（不能打、不能激活），在这里当天体
@@ -234,34 +274,57 @@ export function siteStart(def) {
       }
       if (o.kind !== 'gate' && o.kind !== 'conduit') continue;
       const n = ND?.npc?.[o.type];
-      const c = { name: o.name ? L(o) : n ? (EN() ? n.n[1] : n.n[0]) : EN() ? 'Acceleration Gate' : '加速门', group: o.kind === 'gate' ? ACCEL_GATE : (n?.g || ACCEL_GATE), type: o.type || 0, typeName: n ? (window.I18N?.lang === 'en' ? n.n[1] : n.n[0]) : '', pos: at(R, o.at), radius: o.r || n?.r || 2000, land: 0, site: { room: k, key: o.key, kind: o.kind, to: o.to ?? k + 1, ships: o.ships || null, lock: o.lock || null, deny: o.deny || null, needKey: o.needKey || 0, exit: Boolean(o.exit) } };
+      const isGate = o.kind === 'gate';
+      const fallbackName = EN() ? 'Acceleration Gate' : '加速轨道';
+      const typeName = n ? n.n[EN() ? 1 : 0] : isGate ? fallbackName : '';
+      const c = { name: o.name ? L(o) : typeName || fallbackName, group: isGate ? ACCEL_GATE : (n?.g || ACCEL_GATE), type: o.type || 0, typeName, pos: at(R, o.at), radius: o.r || n?.r || 2000, land: 0, site: { room: k, key: o.key, kind: o.kind, to: o.to ?? k + 1, ships: o.ships || null, lock: o.lock || null, deny: o.deny || null, needKey: o.needKey || 0, exit: Boolean(o.exit) } };
+      if (o.kind === 'gate') {
+        // 模型的前方为局部 −Z。室内轨道沿房间落点通向轨道的水平路线摆放。
+        const x = c.pos[0] - R.pos[0], z = c.pos[2] - R.pos[2];
+        c.yaw = x || z ? Math.atan2(-x, -z) : Math.PI;
+      }
       R.objs.set(o.key, { cel: S.b.cel.length });
       S.b.cel.push(c);
     }
   });
-  enterRoom(0, true);
 }
 const at = (R, km) => [R.pos[0] + (km?.[0] || 0) * KM, R.pos[1] + (km?.[1] || 0) * KM, R.pos[2] + (km?.[2] || 0) * KM];
+const inPocket = (room, position) => Boolean(room && position)
+  && Math.hypot(position[0] - room.pos[0], position[1] - room.pos[1], position[2] - room.pos[2]) <= GRID;
+
+function pocketLanding(room, battle, me) {
+  const gate = room.def.spawn === 'gate' ? battle.cel[room.objs.get('g')?.cel] : null;
+  return gate ? [gate.pos[0], gate.pos[1], gate.pos[2] - (gate.radius || 0) - me.t.radius - 300] : at(room, room.def.spawn);
+}
 
 function enterRoom(k, first = false) {
   const { S } = H;
   const st = S.site, R = st.rooms[k];
   if (!R) return;
   // 每层计时：上一层在这里结束
-  const P = st.rooms[st.room];
+  const previous = st.room, P = st.rooms[previous];
   if (P && !P.t1) P.t1 = S.b.t;
+  if (!st.abyss && R.entered && R.t1 != null) {
+    R.elapsed = (R.elapsed || 0) + (R.t1 - R.t0);
+    R.t1 = null;
+  }
   st.room = k;
   R.entered = true;
   R.t0 = S.b.t;
   // 进场：第一个房间直接放到落点；之后由加速门跃迁 / 导管瞬移过来
   if (first || st.abyss) {
     // 入口：落在入口加速轨道旁（总览距离 0 km 左右）
-    const g = R.def.spawn === 'gate' ? S.b.cel[R.objs.get('g')?.cel] : null;
-    const p = g ? [g.pos[0], g.pos[1], g.pos[2] - (g.radius || 0) - S.me.t.radius - 300] : at(R, R.def.spawn);
+    const p = pocketLanding(R, S.b, S.me);
     for (const u of S.b.units) if (u.side === S.me.side && u.alive && !u.isDrone) S.b.teleport(u, [p[0] + (u === S.me ? 0 : (Math.random() - 0.5) * 3000), p[1], p[2] + (u === S.me ? 0 : (Math.random() - 0.5) * 3000)]);
   } else {
     // 加速门：队友跟着一起过门（游戏里每个人自己激活；AI 队友这里直接落到你旁边）
     for (const u of S.b.units) if (u.side === S.me.side && u !== S.me && u.alive && !u.isDrone) S.b.teleport(u, [S.me.pos[0] + (Math.random() - 0.5) * 3000, S.me.pos[1], S.me.pos[2] + (Math.random() - 0.5) * 3000]);
+  }
+  if (P && P !== R) {
+    // 未随舰船过门的物体已离开当前口袋，不能继续留在选中物体窗口。
+    if (S.b.cel[S.selC]?.site?.room === previous) S.selC = -1;
+    const selected = S.b.units[S.sel];
+    if (selected && selected !== S.me && inPocket(P, selected.pos) && !inPocket(R, selected.pos)) S.sel = -1;
   }
   // 建筑（会被打的 NPC 单位）
   for (const o of R.def.objs || []) {
@@ -278,6 +341,7 @@ function enterRoom(k, first = false) {
     const { buffs, dmg, cycle, ...mods } = o.zone;
     S.b.zones.push({ pos: at(R, o.at), r: o.r, mods, dmg, cycle, buffs, slot: o.slot, unit: R.objs.get(o.key)?.unit || null });
   }
+  for (const wave of R.def.waves || []) if (wave.on === 'enter' && (st.abyss || !R.waves.has(wave.key))) spawnWave(st, R, wave);
   H.envFx?.(roomFx(R));
   if (!R.def.entry) H.log(`进入第 ${layerNo(st, k)} 层${R.def.room || R.def.f ? ` · ${R.def.room || R.def.f}` : ''}`, 'sys');
 }
@@ -309,35 +373,59 @@ function cond(R, c) {
 // 房间清完：刷出来的波次全灭（opt 的不算，比如深渊的 Vila Swarmer）；还没刷的波次只看开局就在的（'enter'）
 const roomClear = (R) => (R.def.waves || []).every((w) => w.opt || (R.waves.has(w.key) ? R.waves.get(w.key).units.every((u) => !u.alive) : w.on !== 'enter'));
 
+function spawnWave(st, room, wave) {
+  const { S } = H;
+  const side = S.me.side === 'A' ? 'B' : 'A', units = [];
+  for (const [type, count] of wave.npcs) {
+    const row = npcRow(type, st.env);
+    if (row) units.push(...deployNpc(side, row, count, at(room, wave.at || [0, 0, 30])));
+  }
+  room.waves.set(wave.key, { units, at: S.b.t });
+  if (wave.msg) H.msg(wave.msg);
+  if (wave.boss) for (const unit of units) unit.siteBoss = true;
+}
+
 // 每步（afterStep）：刷怪、深渊计时 / 边界、完成判定
 export function siteTick() {
   const { S } = H;
   const st = S.site;
-  if (!st || S.ended) return;
-  const R = st.rooms[st.room];
+  if (!st || S.ended || st.returning) return;
   // 先飞到门边再激活
   if (st.nav) {
     const c = S.b.cel[st.nav.i];
-    if (!S.me.alive || S.me.warp || S.me.pilot?.cmd !== 'point') st.nav = null;
+    if (!c || !S.me.alive || S.me.warp || S.me.pilot?.cmd !== 'point' || (st.nav.point && st.nav.point !== S.me.pilot.pt)) st.nav = null;
     else if (c && gateDist(c, S.me) <= GATE_RANGE) { const { i, loot } = st.nav; if (loot) { st.nav = null; H.openLoot?.(i); } else activate(i); }
   }
-  // 跃迁落地 → 进房间
-  if (!S.me.warp && st.pend != null) {
-    const T = st.rooms[st.pend];
-    if (T && Math.hypot(S.me.pos[0] - T.pos[0], S.me.pos[1] - T.pos[1], S.me.pos[2] - T.pos[2]) < 300 * KM) { st.pend = null; enterRoom(st.rooms.indexOf(T)); }
+  if (st.abyss && st.t0 === null) return;
+  // 对准期间仍留在原房间。实际起跳才播放轨道；落地才进入目标房间。
+  if (st.pend) {
+    const transit = st.pend, me = S.me;
+    if (!me.alive) st.pend = null;
+    else if (transit.launched) {
+      if (!me.warp) {
+        st.pend = null;
+        if (inPocket(st.rooms[transit.destination], me.pos)) enterRoom(transit.destination);
+      }
+    } else if (me.warp?.gateId === transit.gate) {
+      transit.launched = true;
+      H.gateFx?.(transit.gate);
+      H.msg('加速轨道正在启动。');
+    } else if (me.pilot?.wp?.gate?.id !== transit.gate) st.pend = null;
   }
+  // 普通跃迁可以离开复合体，从外面回来只落入口；原房间保留已触发的波次和计时。
+  if (!st.abyss && !S.me.warp && st.pend == null) {
+    const current = st.rooms[st.room];
+    if (!inPocket(current, S.me.pos)) {
+      if (inPocket(st.rooms[0], S.me.pos)) enterRoom(0);
+      else if (current && current.t1 == null) current.t1 = S.b.t;
+    } else if (current?.t1 != null) enterRoom(st.room);
+  }
+  const current = st.rooms[st.room];
+  const R = st.abyss || inPocket(current, S.me.pos) ? current : null;
   if (R && R.entered) {
     for (const w of R.def.waves || []) {
       if (R.waves.has(w.key) || !cond(R, w.on)) continue;
-      const side = S.me.side === 'A' ? 'B' : 'A', units = [];
-      for (const [type, count] of w.npcs) {
-        const row = npcRow(type, st.env);
-        if (!row) continue;
-        units.push(...deployNpc(side, row, count, at(R, w.at || [0, 0, 30])));
-      }
-      R.waves.set(w.key, { units, at: S.b.t });
-      if (w.msg) H.msg(w.msg);
-      if (w.boss) for (const u of units) u.siteBoss = true;
+      spawnWave(st, R, w);
     }
     if (R.wreck) for (const [key, ci] of R.wreck) {
       const u = R.objs.get(key)?.unit, c = S.b.cel[ci];
@@ -346,18 +434,25 @@ export function siteTick() {
     if (!R.done && roomClear(R)) {
       R.done = true;
       R.tDone = S.b.t;
+      if (!st.abyss) R.clearTime = (R.elapsed || 0) + (R.tDone - R.t0);
       if (R.def.clearMsg) H.msg(R.def.clearMsg);
     }
-    // 死亡空间完成：最后一个房间的 win 条件（一般是打掉头目），没写就是清完房间
-    if (!st.abyss && R.def.final && !st.end && (R.def.win ? cond(R, R.def.win) : R.done)) { finish(true); return; }
   }
   // 赏金
   for (const k of S.b.kills.slice(st.killN || 0)) { const u = S.b.units[k.unit]; if (u?.t.npc) st.bounty += u.t.bounty || 0; }
   st.killN = S.b.kills.length;
+  // 最终击毁的赏金也要计入结算。
+  if (!st.abyss && R?.entered && R.def.final && !st.end && (R.def.win ? cond(R, R.def.win) : R.done)) { finish(true); return; }
   if (st.abyss) {
     // 深渊计时：到点舰船被摧毁
     const left = (st.def.time || 1200) - (S.b.t - st.t0);
-    if (left <= 0 && S.me.alive && !S.me.god) { H.log('跃迁力场崩塌，你的舰船被摧毁了', 'bad'); S.b.hurt(S.me, Infinity); return; }
+    if (left <= 0 && S.me.alive && !S.me.god) {
+      st.collapseAt = S.b.t;
+      st.jumping = false;
+      H.log('跃迁力场崩塌，你的舰船被摧毁了', 'bad');
+      S.b.hurt(S.me, Infinity);
+      return;
+    }
     // 崩塌警告（客户端 UI/Abyss/AbyssalCollapseWarning*）：剩 60 / 30 / 10 秒时各提示一次（提示的时间点是自己定的）
     for (const w of [60, 30, 10]) if (left <= w && !(st.warned ||= new Set()).has(w)) { st.warned.add(w); H.msg(`跃迁力场崩塌警告：距灾难性的跃迁力场崩塌还有${w}秒`); }
     // 边界：出了房间半径，每秒按结构比例受伤（客户端只说「出界会受到伤害」，数值拿不准）
@@ -372,7 +467,29 @@ export function siteTick() {
 // ---------- 加速门 / 导管 ----------
 export function gateOf(i) { return H.S.b?.cel?.[i]?.site || null; }
 // 残骸：打掉前不显示（总览、画面图标）
-export const celHidden = (c) => c?.site?.kind === 'wreck' && !c.site.dead;
+export function celHidden(c) {
+  const g = c?.site;
+  if (!g) return false;
+  if (g.hidden || (g.kind === 'wreck' && !g.dead)) return true;
+  if (g.kind !== 'gate') return false;
+  const { S } = H;
+  const room = S.site?.rooms?.[g.room];
+  const position = S.me?.pos;
+  if (inPocket(room, position)) return false;
+  return !(room?.def.entry && !S.site.rooms.some((r) => inPocket(r, position)));
+}
+
+// 死亡空间内，普通跃迁无法在口袋之间或口袋内移动。从外面跃迁到复合体，先到入口轨道。
+export function dedWarpTarget(tgt) {
+  const { S } = H;
+  const st = S.site;
+  if (!tgt || st?.def?.kind !== 'ded') return tgt;
+  const cel = S.b.cel[tgt.cel];
+  if (!st.rooms.some((room) => inPocket(room, cel?.pos || tgt.pos))) return tgt;
+  if (st.rooms.some((room) => inPocket(room, S.me.pos))) return null;
+  const entrance = st.rooms[0].objs.get('g')?.cel;
+  return entrance == null ? tgt : { cel: entrance };
+}
 const wreckBrk = (w) => `shared/brackets/${w.loot.length ? 'wrecknpc' : 'wrecklootednpc'}.png`;
 export function wreckEmptied(i) { const c = H.S.b?.cel[i]; if (c?.site?.kind === 'wreck') c.brk = wreckBrk(c.site); }
 export const wreckOf = (i) => { const g = gateOf(i); return g?.kind === 'wreck' && g.dead ? g : null; };
@@ -389,6 +506,7 @@ export const lootRange = (i) => { const c = H.S.b?.cel[i]; return Boolean(c && H
 // 右键天体菜单的额外项
 export function gateItems(i) {
   const g = gateOf(i);
+  if (g?.kind === 'entry') return g.hidden ? [] : [['进入深渊', () => activate(i)]];
   if (g?.kind === 'wreck') return g.dead ? [['打开货柜', () => openCargo(i)]] : [];   // UI/Commands/OpenCargo
   if (!g || (g.kind !== 'gate' && g.kind !== 'conduit')) return [];
   // 客户端 menusvc：加速轨道和深渊导管都是 UI/Inflight/ActivateGate「激活加速轨道」
@@ -399,11 +517,18 @@ const gateDist = (c, me) => Math.max(0, Math.hypot(c.pos[0] - me.pos[0], c.pos[1
 export function activate(i) {
   const { S } = H;
   const c = S.b.cel[i], g = c?.site, me = S.me;
+  if (g?.kind === 'entry') { activateEntrance(i, c); return; }
   if (!g || (g.kind !== 'gate' && g.kind !== 'conduit') || !me?.alive) return;
   const st = S.site;
+  if (S.ended || st.jumping) return;
+  if (g.kind === 'gate') {
+    st.nav = null;
+    if (me.warp || st.pend != null) return;
+    if (g.room !== st.room || !inPocket(st.rooms[g.room], me.pos)) { H.msg('只能激活当前房间的加速轨道。'); return; }
+  }
   if (gateDist(c, me) > GATE_RANGE) {
     H.approach(i);
-    st.nav = { i };
+    st.nav = g.kind === 'gate' ? { i, point: me.pilot.pt } : { i };
     return;
   }
   st.nav = null;
@@ -413,20 +538,85 @@ export function activate(i) {
   if (g.needKey) { H.msg(`该加速轨道被锁！若要激活加速轨道，你必须拿到${npcTypeName(g.needKey)}，并把它放在货柜舱内，这样才能解锁。剩下的问题是，负责看守轨道的是谁(或者什么)？`); return; }
   const grp = H.ctx.data.types.get(me.r.row.ship)?.group;
   if ((g.ships && !g.ships.includes(grp)) || g.deny?.includes(grp)) { H.msg(`这条加速轨道的配置不支持你的${H.ctx.data.types.get(me.r.row.ship)?.name || ''}。`); return; }
-  if (g.exit) { H.log('通过起源导管返回普通空间', 'good'); finish(true); return; }
+  if (g.exit) { leaveAbyss(i); return; }
   const T = st.rooms[g.to];
   if (!T) return;
   if (st.abyss) {
     // 客户端 JumpOutAbyssalBetween：看导管 → 进隧道 → 3.7 秒换到下一层（ApplyDestinationScene）→ 5 秒船重新出现
-    if (st.jumping) return;
     st.jumping = true;
-    const to = g.to, go = () => { if (S.site === st) enterRoom(to); };
+    const to = g.to, go = () => { if (S.site === st && S.me?.alive && !S.ended) enterRoom(to); };
     if (!H.jumpFx?.(i, { onMid: go, onEnd: () => { st.jumping = false; } })) { st.jumping = false; H.fade?.(); go(); }
     return;
   }
-  const r = S.b.gateWarp(me, T.pos, roomName(st, g.to));
-  if (r === true) { st.pend = g.to; H.msg('加速轨道正在启动。'); }   // 客户端 UI/Sessions/AreUsingAccelerationGate
+  const r = S.b.gateWarp(me, i, pocketLanding(T, S.b, me), roomName(st, g.to));
+  if (r === true) {
+    st.pend = { gate: i, destination: g.to, launched: false };
+  }
   else if (r === 'scram') H.msg('你的舰船被跃迁扰断，无法激活加速轨道');
+  else if (r === 'cloak') H.msg('隐形时无法激活加速轨道。');
+}
+
+function activateEntrance(i, marker) {
+  const { S } = H;
+  const st = S.site, me = S.me;
+  if (!st?.abyss || st.entrance !== i || st.t0 !== null || st.jumping || S.ended || !me?.alive) return;
+  if (me.warp || me.pilot?.cmd === 'warp' || me.cloak) {
+    H.msg('舰船须先结束跃迁或解除隐形，才能进入深渊');
+    return;
+  }
+  if (gateDist(marker, me) > GATE_RANGE) {
+    H.approach(i);
+    st.nav = { i };
+    return;
+  }
+  st.nav = null;
+  st.jumping = true;
+  H.stopForSite?.();
+  const active = () => S.site === st && !S.ended && S.me?.alive && st.t0 === null;
+  const showDestination = () => { if (active()) H.changeSiteSky?.(st.def.sky); };
+  const arrival = () => {
+    if (!active()) return;
+    marker.site.hidden = true;
+    st.t0 = S.b.t;
+    st.env = st.def.weather ? [st.def.weather] : [];
+    st.changeWeather?.(true);
+    addRoomMarkers();
+    enterRoom(0, true);
+    st.jumping = false;
+  };
+  if (!H.jumpFx?.(i, { kind: 'entry', onMid: showDestination, onEnd: arrival })) {
+    H.fade?.();
+    showDestination();
+    arrival();
+  }
+}
+
+function leaveAbyss(ci) {
+  const { S } = H;
+  const st = S.site;
+  st.jumping = st.returning = true;
+  const active = () => S.site === st && S.me?.alive && !S.ended;
+  const onMid = () => {
+    if (!active()) return;
+    const room = st.rooms[st.room];
+    if (room && !room.t1) room.t1 = S.b.t;
+    H.envFx?.([]);
+    st.env = [];
+    st.changeWeather?.(false);
+    S.b.teleport(S.me, st.origin.position);
+    H.changeSiteSky?.(st.origin.sky);
+  };
+  const onComplete = () => {
+    if (!active()) return;
+    st.jumping = st.returning = false;
+    H.log('通过起源导管返回普通空间', 'good');
+    finish(true);
+  };
+  if (ci == null || !H.jumpFx?.(ci, { kind: 'origin', onMid, onComplete })) {
+    H.fade?.();
+    onMid();
+    onComplete();
+  }
 }
 
 // ---------- 作弊（GM 工具）----------
@@ -435,20 +625,25 @@ export function gmNext() {
   const { S } = H;
   const st = S.site;
   if (!st?.rooms || st.end || st.jumping || !S.me?.alive) return false;
+  if (st.abyss && st.t0 === null) { activate(st.entrance); return st.jumping || st.room >= 0; }
   const k = st.room + 1;
-  if (!st.rooms[k]) { H.log(st.abyss ? '通过起源导管返回普通空间' : '复合体已完成', 'good'); finish(true); return true; }
+  if (!st.rooms[k]) {
+    if (st.abyss) leaveAbyss(st.rooms[st.room]?.objs.get('c')?.cel);
+    else { H.log('复合体已完成', 'good'); finish(true); }
+    return true;
+  }
   st.nav = null;
   st.pend = null;
   if (st.abyss) {
     const ci = st.rooms[st.room].objs.get('c')?.cel;
     st.jumping = true;
-    const go = () => { if (S.site === st) enterRoom(k); };
+    const go = () => { if (S.site === st && S.me?.alive && !S.ended) enterRoom(k); };
     if (ci == null || !H.jumpFx?.(ci, { onMid: go, onEnd: () => { st.jumping = false; } })) { st.jumping = false; H.fade?.(); go(); }
   } else { H.fade?.(); enterRoom(k, true); }
   return true;
 }
 // 深渊计时加减（秒）
-export function gmTime(sec) { const st = H.S.site; if (st?.abyss && !st.end) { st.t0 += sec; st.warned?.clear(); } }
+export function gmTime(sec) { const st = H.S.site; if (st?.abyss && st.t0 !== null && !st.end) { st.t0 += sec; st.warned?.clear(); } }
 // 这一层的刷怪池（深渊）：[{ id, f, name }]
 export const gmPool = () => { const st = H.S.site; return st?.abyss ? st.def.pool.map((sp) => ({ id: sp.id, f: sp.f, name: sp.name || brief0(sp) })) : []; };
 const brief0 = (sp) => [...new Set(sp.g?.[0]?.[2] || [])].slice(0, 2).map(npcName).join(' / ');
@@ -486,7 +681,7 @@ export function siteBuffs(u) {
   const { S } = H;
   const st = S.site, out = new Map();
   if (!st || !u?.alive || u.warp) return out;
-  if (st.abyss && st.def.cover && WX_SLOT[st.def.cover]) {
+  if (st.abyss && st.env.length && st.def.cover && WX_SLOT[st.def.cover]) {
     const e = H.ctx.data.env?.get(st.def.weather);
     out.set(WX_SLOT[st.def.cover], (e?.desc || []).map((d) => d[EN() ? 1 : 0]));
   }
@@ -525,37 +720,114 @@ function finish(won) {
 }
 // 结算框里的额外一行
 export function siteSummary() {
+  const result = nativeSiteSummary();
+  if (!result) return '';
+  return result.summary + (result.history.length ? '<br>' + result.history.join(EN() ? '; ' : '；') : '');
+}
+export function nativeSiteSummary() {
   const st = H.S.site;
-  if (!st) return '';
-  const k = st.rooms.filter((r) => r.entered && !r.def.entry).length;
-  const lt = layerTimes(st);
-  return `到达第 ${k} 层 / 共 ${layerCount(st.def)} 层${st.bounty ? ` · 赏金 ${H.ctx.formatNumber(Math.round(st.bounty))} ISK` : ''}${lt.length ? `<br>${lt.map(layerTimeText).join(EN() ? '; ' : '；')}` : ''}`;
+  if (!st) return null;
+  const reached = st.rooms.filter((r) => r.entered && !r.def.entry).length;
+  const total = layerCount(st.def);
+  const bounty = st.bounty ? H.ctx.formatNumber(Math.round(st.bounty)) : '';
+  const progress = EN() ? `Reached pocket ${reached} of ${total}` : `到达第 ${reached} 层 / 共 ${total} 层`;
+  return {
+    name: L(st.def),
+    summary: progress + (bounty ? ` · ${EN() ? 'Bounty' : '赏金'} ${bounty} ISK` : ''),
+    history: layerTimes(st).map(layerTimeText),
+  };
 }
 // 每层计时：在这层待了多久（进层 → 离开；还在这层就算到现在），清完敌人用了多久
 const mmss = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 function layerTimes(st) {
   const now = H.S.b.t;
   return st.rooms.map((R, k) => (R.entered && !R.def.entry
-    ? { n: layerNo(st, k), t: (R.t1 || st.end || now) - R.t0, clr: R.tDone ? R.tDone - R.t0 : null, cur: k === st.room && !R.t1 }
+    ? { n: layerNo(st, k), t: (R.elapsed || 0) + (R.t1 ?? (st.end || now)) - R.t0, clr: R.clearTime ?? (R.tDone ? R.tDone - R.t0 : null), cur: k === st.room && !R.t1 }
     : null)).filter(Boolean);
 }
 const layerTimeText = (l) => `${EN() ? `Pocket ${l.n}` : `第 ${l.n} 层`} ${mmss(l.t)}${l.clr != null ? ` · ${EN() ? 'cleared in' : '清完'} ${mmss(l.clr)}` : ''}`;
+function siteStatus() {
+  const { S } = H;
+  const st = S.site;
+  if (!st?.rooms) return null;
+  const room = st.rooms[st.room];
+  const entering = st.abyss && st.t0 === null;
+  const outside = !st.abyss && Boolean(room?.entered && S.me?.alive && !S.me.warp && !inPocket(room, S.me.pos));
+  const inside = Boolean(room?.entered && !room.def.entry && !st.returning && (st.abyss ? S.sky === st.def.sky : inPocket(room, S.me?.pos)));
+  const remaining = st.abyss && inside ? Math.max(0, (st.def.time || 1200) - (S.b.t - st.t0)) : null;
+  const hostiles = inside ? [...room.waves.values()].reduce((n, w) => n + w.units.filter((u) => u.alive).length, 0) : 0;
+  const weather = inside ? st.env.map((id) => H.ctx.data.env?.get(id)).filter(Boolean).map((e) => EN() ? e.en : e.name) : [];
+  return { st, room, entering, inside, outside, remaining, hostiles, weather };
+}
+const ingressStatus = (st) => st.jumping
+  ? (EN() ? 'Entering Abyssal space' : '正在进入深渊')
+  : (EN() ? 'Overview → Training Entrance → Enter Abyss' : '在总览选择「训练入口」，点击「进入深渊」');
+
+function canUseSiteGate({ st, entering, inside, room }) {
+  const { S } = H, me = S.me;
+  if (!me?.alive || S.ended || st.end || st.jumping || st.returning) return false;
+  if (entering) {
+    const marker = S.b.cel[st.entrance];
+    return Boolean(marker && !me.warp && me.pilot?.cmd !== 'warp' && !me.cloak && gateDist(marker, me) <= GATE_RANGE);
+  }
+  if (!room || (st.abyss && !inside)) return false;
+  if (!st.abyss && (me.warp || me.cloak || me.pointed > me.t.stab || st.pend != null || !inPocket(room, me.pos))) return false;
+  const group = H.ctx.data.types.get(me.r.row.ship)?.group;
+  for (const { cel } of room.objs.values()) {
+    const marker = S.b.cel[cel], gate = marker?.site;
+    if (!gate || (gate.kind !== 'gate' && gate.kind !== 'conduit') || gateDist(marker, me) > GATE_RANGE) continue;
+    if (gate.needKey || (gate.lock && !cond(room, gate.lock)) || (gate.ships && !gate.ships.includes(group)) || gate.deny?.includes(group)) continue;
+    if (gate.exit || st.rooms[gate.to]) return true;
+  }
+  return false;
+}
+
+function siteDisplayName(st, entering, inside) {
+  if (st.abyss && !inside) {
+    if (st.jumping || st.returning) return EN() ? 'Abyssal Transit' : '深渊过场';
+    if (entering || st.end) return EN() ? 'Known Space' : '普通空间';
+  }
+  return L(st.def);
+}
+
+function siteLocation(st, entering, inside, outside) {
+  if (entering) return ingressStatus(st);
+  if (st.returning) return EN() ? 'Returning to known space' : '正在返回普通空间';
+  if (st.abyss && !inside && st.end) return EN() ? 'Returned to known space' : '已返回普通空间';
+  if (outside) return EN() ? 'Outside the complex' : '复合体外';
+  return roomName(st, st.room);
+}
+
+export function nativeSiteStatus() {
+  const state = siteStatus();
+  if (!state) return null;
+  const { st, room, entering, inside, outside, remaining, hostiles, weather } = state;
+  const total = layerCount(st.def), en = EN();
+  const ingress = entering ? ingressStatus(st) : (!outside && room?.def.entry ? (en ? 'Complex entrance' : '复合体入口') : null);
+  const totalLabel = inside || (!st.abyss && !outside) ? ` · ${en ? `${total} pockets` : `共 ${total} 层`}` : '';
+  const lines = [siteLocation(st, entering, inside, outside) + totalLabel];
+  if (weather.length) lines.push(`${en ? 'Weather' : '天气'} · ${weather.join(en ? ', ' : '、')}`);
+  if (!st.returning && hostiles) lines.push(en ? `Hostiles ${hostiles}` : `敌人 ${hostiles}`);
+  else if (inside && room.done) lines.push(en ? 'Pocket cleared' : '房间已清理');
+  return {
+    name: siteDisplayName(st, entering, inside), lines, urgent: remaining !== null && remaining < 120,
+    timer: remaining === null ? null : `${en ? 'Time remaining' : '剩余时间'} ${mmss(remaining)}`,
+    subtype: st.abyss ? 'abyss' : 'ded', destinationName: L(st.def), inside, ingress,
+    room: inside ? st.rooms.slice(0, st.room + 1).filter((r) => !r.def.entry).length : null,
+    rooms: total, weather, remainingSeconds: remaining, hostiles, canUse: canUseSiteGate(state),
+  };
+}
 // 地点窗口（客户端信息面板的「当前地点」）：房间进度、深渊计时、天气
 export function siteInfoHtml() {
-  const { S, esc } = H;
-  const st = S.site;
-  if (!st) return '';
-  const R = st.rooms[st.room];
-  const left = st.abyss ? Math.max(0, (st.def.time || 1200) - (S.b.t - st.t0)) : 0;
-  const mm = `${Math.floor(left / 60)}:${String(Math.floor(left % 60)).padStart(2, '0')}`;
-  const alive = R ? [...R.waves.values()].reduce((n, w) => n + w.units.filter((u) => u.alive).length, 0) : 0;
-  const wx = st.env.map((id) => H.ctx.data.env?.get(id)).filter(Boolean);
-  return `<div class="pl-site"><b>${esc(L(st.def))}</b>
-    <span>${esc(roomName(st, st.room))}</span><span>共 ${layerCount(st.def)} 层</span>
-    ${st.abyss ? `<span class="pl-site-t${left < 120 ? ' bad' : ''}">剩余时间 ${mm}</span>` : ''}
+  const { esc } = H, state = siteStatus();
+  if (!state) return '';
+  const { st, room, entering, inside, outside, remaining, hostiles, weather } = state;
+  return `<div class="pl-site"><b>${esc(siteDisplayName(st, entering, inside))}</b>
+    <span>${esc(siteLocation(st, entering, inside, outside))}</span>${inside || (!st.abyss && !outside) ? `<span>共 ${layerCount(st.def)} 层</span>` : ''}
+    ${remaining !== null ? `<span class="pl-site-t${remaining < 120 ? ' bad' : ''}">剩余时间 ${mmss(remaining)}</span>` : ''}
     ${(() => { const lt = layerTimes(st); return lt.length ? `<span class="pl-site-lt">${lt.map((l) => `<i${l.cur ? ' class="on"' : ''}>${layerTimeText(l)}</i>`).join('')}</span>` : ''; })()}
-    ${wx.length ? `<span>天气：${wx.map((e) => esc(window.I18N?.lang === 'en' ? e.en : e.name)).join('、')}</span>` : ''}
-    <span>${alive ? `敌人 ${alive}` : R?.done ? '房间已清理' : ''}</span></div>`;
+    ${weather.length ? `<span>天气：${weather.map(esc).join('、')}</span>` : ''}
+    <span>${hostiles ? `敌人 ${hostiles}` : inside && room?.done ? '房间已清理' : ''}</span></div>`;
 }
 // 设置页：场景卡片 + 详情
 // gm：开了作弊时传 { 场景 id: 自选刷怪 }（深渊设置页多一块「自选刷怪」）

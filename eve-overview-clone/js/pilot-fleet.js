@@ -492,10 +492,11 @@ function renderBar(el) {
   }
 }
 // 关注列表：舰船图标 16 + 名字 + 广播图标 + 三条血（结构、装甲、护盾，各 22×8）
+const watchHealth = (u, layer) => Math.max(0, Math.min(1, u.alive ? u.hp[layer] / (u.t.max[layer] || 1) : 0));
 function renderWatch(el) {
   const { esc, tr } = H, S = H.S, F = S.fleet;
   const list = F.watch.map((k) => memberOf(k)).filter((m) => m?.u);
-  const g = (u) => [2, 1, 0].map((k) => Math.max(0, Math.min(1, u.alive ? u.hp[k] / (u.t.max[k] || 1) : 0)));
+  const g = (u) => [2, 1, 0].map((k) => watchHealth(u, k));
   const key = JSON.stringify(list.map((m) => [m.key, F.mark.get(m.u.i) || '', g(m.u).map((x) => Math.round(x * 44)), m.u.i === S.sel, rankName(m.key)]));
   if (el.dataset.k === key) return;
   el.dataset.k = key;
@@ -652,6 +653,90 @@ export function fleetMenu(v) {
 }
 export const isFleetMember = (v) => isMember('u' + v.i);
 
+// 原生控件的数据来自当前模拟舰队。成员 ID 在本局内稳定，虚拟队员没有场上单位序号。
+export function nativeFleetSnapshot() {
+  if (!fleetOn()) return null;
+  const S = H.S, F = S.fleet, active = inFleet(), me = meKey();
+  const roster = members().map(({ key, u, name, ship }) => {
+    const p = posOf(key);
+    return { id: key, unitIndex: u?.i ?? null, name: name || '', shipTypeId: ship ?? null,
+      shipType: H.typeName(ship), shipGroup: H.groupName(ship), role: p.r, roleLabel: H.tr(rankName(key)),
+      wingId: p.w?.id ?? null, squadId: p.s?.id ?? null, isBoss: F.boss === key, alive: u?.alive ?? null };
+  });
+  const wings = active ? F.wings.map((w) => ({
+    id: w.id, name: H.tr(wingName(w)), commanderId: w.cmd,
+    squads: w.squads.map((s) => ({ id: s.id, name: H.tr(squadName(s, w)), commanderId: s.cmd, memberIds: [...s.mem] })),
+  })) : [];
+  const watch = active ? F.watch.map((id) => {
+    const u = unitByKey(id);
+    if (!u || !isMember(id)) return null;
+    return { memberId: id, shield: watchHealth(u, 0), armor: watchHealth(u, 1), hull: watchHealth(u, 2),
+      selected: u.i === S.sel, broadcastKind: F.mark.get(u.i) || null };
+  }).filter(Boolean) : [];
+  return {
+    inFleet: active,
+    selfId: me,
+    bossId: active ? F.boss : null,
+    commanderId: active ? F.fc : null,
+    role: active ? myRole() : null,
+    members: roster,
+    wings,
+    compositionMemberIds: active && cmdrOrBoss() ? (amBoss() ? roster.map((m) => m.id) : subs(me)) : [],
+    watch,
+    broadcasts: F.hist.map((e) => ({ time: e.t, kind: e.k, senderId: e.who, label: H.tr(e.label),
+      targetUnitIndex: e.u, targetCelestialIndex: e.cel, scope: e.scope })),
+    memberHistory: F.mem.map((e) => ({ time: e.t, label: H.tr(e.label) })),
+    settings: { scope: F.scope, formation: F.form, receive: { ...F.opt }, historyFilter: F.filter },
+  };
+}
+
+export function nativeFleetAction(action) {
+  if (!fleetOn() || !inFleet() || !action || typeof action !== 'object') return false;
+  const S = H.S, F = S.fleet;
+  switch (action.op) {
+    case 'selectMember':
+    case 'setWatched': {
+      const id = action.memberId;
+      if (typeof id !== 'string' || !F.in.includes(id)) return false;
+      const u = unitByKey(id);
+      if (!u) return false;
+      if (action.op === 'selectMember') {
+        H.pick(u.i, {});
+        return true;
+      }
+      if (u === S.me || typeof action.enabled !== 'boolean') return false;
+      watchAdd(u, action.enabled);
+      return true;
+    }
+    case 'setBroadcastScope':
+      if (typeof action.scope !== 'string' || !Object.hasOwn(SCOPE, action.scope)) return false;
+      setScope(action.scope);
+      return true;
+    case 'setFormation':
+      if (!FORMS.some(([id]) => id === action.formation)) return false;
+      setFormation(action.formation);
+      return true;
+    case 'setHistoryFilter':
+      if (!['all', 'bc', 'mem'].includes(action.filter)) return false;
+      setHistoryFilter(action.filter);
+      return true;
+    case 'broadcast': {
+      const k = action.kind;
+      if (BAR.includes(k)) return Boolean(broadcast(k));
+      if (k !== 'target' && k !== 'heal') return false;
+      const id = action.targetUnitIndex;
+      const u = Number.isInteger(id) && id >= 0 ? S.b.units[id] : null;
+      if (!u?.alive || u === S.me || (k === 'target' ? u.side === S.me.side : !isMember('u' + u.i))) return false;
+      return Boolean(broadcast(k, { u }));
+    }
+    default:
+      return false;
+  }
+}
+
+function setFormation(formation) { H.S.fleet.form = formation; renderFleet(true); }
+function setHistoryFilter(filter) { H.S.fleet.filter = filter; renderFleet(true); }
+
 // ---------- 事件（pilot.js 的点击 / 右键 / 拖放里先问这里）----------
 export function fleetClick(e) {
   const S = H.S, F = S.fleet;
@@ -661,7 +746,7 @@ export function fleetClick(e) {
   if ((x = t.closest('[data-fl-tab]'))) { F.tab = x.dataset.flTab; renderFleet(true); return true; }
   if ((x = t.closest('[data-fl-ctab]'))) { F.ctab = x.dataset.flCtab; renderFleet(true); return true; }
   if ((x = t.closest('[data-fl-formfleet]'))) { formFleet(); return true; }
-  if ((x = t.closest('[data-fl-form]'))) { F.form = x.dataset.flForm; renderFleet(true); return true; }
+  if ((x = t.closest('[data-fl-form]'))) { setFormation(x.dataset.flForm); return true; }
   if ((x = t.closest('[data-fl-bc]'))) { broadcast(x.dataset.flBc); return true; }
   if ((x = t.closest('[data-fl-scope]'))) { setScope(SCOPE_NEXT[F.scope]); return true; }
   if ((x = t.closest('[data-fl-gear]'))) { H.menu(gearMenu(), e); return true; }
@@ -683,7 +768,7 @@ export function fleetClick(e) {
 export function fleetChange(e) {
   const F = H.S.fleet;
   let x;
-  if ((x = e.target.closest?.('[data-fl-filter]'))) { F.filter = x.value; renderFleet(true); return true; }
+  if ((x = e.target.closest?.('[data-fl-filter]'))) { setHistoryFilter(x.value); return true; }
   if ((x = e.target.closest?.('[data-fl-rename]'))) {
     const id = x.dataset.flRename, name = x.value.trim().slice(0, 10) || null;
     const g = id[0] === 'w' ? findWing(Number(id.slice(1))) : findSquad(Number(id.slice(1)))?.s;
