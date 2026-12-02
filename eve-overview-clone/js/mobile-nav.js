@@ -16,8 +16,8 @@ const TABS = ECHOES ? ['market', 'fit', '*'] : ['market', 'map', 'kb', '*', 'pro
 const ROOTS = new Set(ECHOES ? ['market', 'fit'] : ['market', 'map', 'kb', 'profile']);   // 标签栏里的一级页面（个人中心的子页有自己的返回条）
 const GROUPS = [
   ['交易', ['market', 'arb', 'appraisal', 'contracts', 'courier', 'lp', 'abyss', 'bazaar']],
-  ['战斗', ['kb', 'sim', 'pilot', 'fit', 'war', 'sov', 'wh']],
-  ['工业', ['industry', 'pi']],
+  ['战斗', ['kb', 'sim', 'pilot', 'fit', 'war', 'wh']],
+  ['工业', ['industry', 'pi', 'sov']],
   ['更多', ['map', 'ai', 'plaza', 'guide', 'profile']]
 ];
 const ICON_SEARCH = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>';

@@ -7,7 +7,7 @@
 //     矿石数量按化矿批量（portion）向上取整，多出来的副产物单列。化矿率统一按设置里的百分比（建筑、改装件、技能后的实际值）。
 // 层次图：每种物品一个方块（同一物品多处用到时合并），按离产品的最远层数分列，连线表示「谁用到谁」；点方块的按钮切换买 / 造，
 //   自制的蓝图组件下面可选在哪座建筑造（industry.js 的 pfacSel）。
-let X = null;   // industry.js 传入：ctx, BP, T, tName, matPrice, ICON, F, facSel
+let X = null;   // industry.js 传入：ctx, BP, T, tName, matPrice, pxOf（制造规划里自己填的单价，没有为 null）, ICON, F, facSel
 
 const ORE_SKILLS = new Set([60377, 60378, 60379, 60380, 60381, 46152, 46153, 46154, 46155, 46156, 18025, 12189]);
 const S = { loading: null, pi: new Map(), tier: new Map(), ores: new Map(), oreOut: new Map(), depth: new Map() };   // oreOut：材料 -> 能化出它的矿石；depth：矿石的卖单分档
@@ -56,7 +56,7 @@ export function oresFor(ids) {
 // needs：材料 -> 数量；rate：化矿率（0–1）。
 // 买卖单价（材料按卖单买）时，读过交易中心卖单的矿石按实际挂单计价（setDepth）：挂单按价格分成几档，每档最多买这档的挂单量，
 //   便宜的买完再买贵的，市场上没有这么多矿就不会选它；还没读过挂单的矿石先按最低卖价、数量不限，解出来用到的矿石列在 needDepth，
-//   读完挂单后重解（industry.js）。材料按收单买时（自己挂收单）不限数量。
+//   读完挂单后重解（industry.js）。材料按收单买（自己挂收单）、按中间价、或在制造规划里自己填了单价时不限数量。
 // 每种材料还可以直接按市价买（不限数量）：矿石不够、或化矿比直接买还贵时就直接买，数量记在 direct。
 // 运费（F.oreM3，ISK/m³）：每件矿石、直接买的材料按包装体积加运费再比价（压缩矿体积小，运费高时会优先选），花费里含运费。
 // 线性规划：min Σ 价格·买入量，s.t. 每种材料化出的量 ≥ 需求，0 ≤ 每档买入量 ≤ 挂单量。解它的对偶（约束都是 ≤ 价格，初始解可行）：
@@ -87,7 +87,7 @@ export const depthTotal = (id) => S.depth.get(id)?.total ?? null;
 
 export function solveOres(needs, rate) {
   const mats = [...needs.keys()].filter((m) => needs.get(m) > 1e-9);
-  const useDepth = X.F.mat !== 'buy';
+  const useDepth = X.F.mat !== 'buy' && X.F.mat !== 'mid';   // 按卖单买才看挂单深度
   const perM3 = Math.max(0, X.F.oreM3 || 0);
   const vol = (id) => (perM3 ? X.vol(id) || 0 : 0);
   const key = rate + '|' + useDepth + '|' + depthVer + '|' + perM3 + ':' + X.volReady() + '|' + mats.map((m) => m + ':' + Math.round(needs.get(m)) + ':' + (X.matPrice(m) ?? '')).join(',') + '|' + mats.flatMap((m) => S.oreOut.get(m) || []).map((o) => X.matPrice(o) ?? '').join(',');
@@ -95,7 +95,7 @@ export function solveOres(needs, rate) {
   // 每一档：[矿石, 单价, 挂单量（Infinity = 不限）]
   const tiers = [];
   for (const o of oresFor(mats)) {
-    const d = useDepth ? S.depth.get(o) : undefined;
+    const d = useDepth && X.pxOf?.(o) == null ? S.depth.get(o) : undefined;   // 制造规划里自己填了单价的矿石按填的价
     if (d) for (const [p, v] of d.tiers) tiers.push([o, p, v]);
     else if (d === undefined || d === null) { const p = X.matPrice(o); if (p > 0) tiers.push([o, p, Infinity]); }
   }

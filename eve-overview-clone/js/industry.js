@@ -22,8 +22,8 @@
 //          × 蓝图要求的专属技能（industry-data 的 skt：T2 要求的工程学 / 物理学、高级舰船建造研究等每级 1%）× 制造植入体（BX-801/802/804）
 //   发明成功率 = 基础 × (1 + 科学技能之和/30 + 加密技能/40) × 解码器倍数；发明安装费以产品 EIV 的 2% 为基数
 import { SERVER, HUB, HUB_NAME, serverKey } from './server.js?v=s4';
-import * as Plan from './ind-plan.js?v=v22';
-import * as Chain from './ind-chain.js?v=6';
+import * as Plan from './ind-plan.js?v=v23';
+import * as Chain from './ind-chain.js?v=7';
 import * as IS from './ind-structs.js?v=6';
 import { skPage } from './skeleton.js?v=v18';
 import { exportCsv, exportBtnHtml } from './csv-export.js?v=2';
@@ -273,8 +273,18 @@ function rankScore(x) {
   const thin = x.daily >= 1 ? 1 : Math.sqrt(Math.max(0, x.daily));
   return Math.round(100 * thin * (0.4 * logN(x.ph, 5, 8.5) + 0.3 * logN(x.daily * x.unit, 6, 10) + 0.2 * Math.min(1, x.margin / 0.4) + 0.1 * stable));
 }
-const matPrice = (id) => price(id, F.mat === 'buy' ? 'buy' : 'sell');
-const matFee = () => (F.mat === 'buy' ? brokerFee() : 0);           // 挂收单买材料要付中介费
+// 买材料：交易中心卖单 / 挂收单（另付中介费）/ 买卖中间价（卖单、收单都有时取两者平均，否则按卖单）
+const MAT_OPTS = () => [['sell', HUB_NAME + '卖单'], ['buy', '挂收单'], ['mid', '中间价']];
+function mktMatPrice(id) {
+  if (F.mat !== 'mid') return price(id, F.mat === 'buy' ? 'buy' : 'sell');
+  const s = price(id, 'sell', true), b = price(id, 'buy', true);
+  return s > 0 && b > 0 ? (s + b) / 2 : price(id, 'sell');
+}
+// 制造规划里自己填了单价的材料（ind-plan.js，只在算规划时生效）：按填的价，不再加中介费
+let pxHook = null;
+const setPxHook = (fn) => { pxHook = fn; };
+const matPrice = (id) => pxHook?.(id) ?? mktMatPrice(id);
+const matFee = (id) => (F.mat === 'buy' && (id == null || pxHook?.(id) == null) ? brokerFee() : 0);   // 挂收单买材料要付中介费
 const prodPrice = (id) => (F.prod === 'buy' ? price(id, 'buy', true) : price(id, 'sell'));
 const sellFee = () => salesTax() + (F.prod === 'sell' ? brokerFee() : 0);
 
@@ -492,7 +502,7 @@ function produce(id, units, depth, sysId, sink) {
   if (kind === 'ore') {
     if (sink?.ore) sink.ore.set(id, (sink.ore.get(id) || 0) + units);
     const u = K.oreUnit?.get(id);
-    return { cost: units * (u ?? (matPrice(id) ?? 0) * (1 + matFee() / 100)), raw: new Map(), secs: 0 };
+    return { cost: units * (u ?? (matPrice(id) ?? 0) * (1 + matFee(id) / 100)), raw: new Map(), secs: 0 };
   }
   return buildCost(id, units, depth, sysId, sink);
 }
@@ -500,7 +510,7 @@ function produce(id, units, depth, sysId, sink) {
 function supply(id, need, depth, sysId, sink, parent) {
   const kind = Chain.kindOf(id);
   const make = Boolean(kind) && C.build.has(id) && depth < 12;
-  const s = make ? produce(id, need, depth, sysId, sink) : { cost: need * (matPrice(id) ?? 0) * (1 + matFee() / 100), raw: new Map([[id, need]]), secs: 0 };
+  const s = make ? produce(id, need, depth, sysId, sink) : { cost: need * (matPrice(id) ?? 0) * (1 + matFee(id) / 100), raw: new Map([[id, need]]), secs: 0 };
   if (sink?.g) Chain.addEdge(sink.g, parent, id, need, s.cost, depth, kind, make);
   return s;
 }
@@ -637,10 +647,10 @@ export async function showIndustry(hash = location.hash, restored = false) {
   await loadData();
   if (!planReady) {
     planReady = true;
-    Chain.initChain({ ctx, BP, T, tName, matPrice, ICON, F, HUB: HUB_NAME, vol: (id) => D.vols?.[id], volReady: () => Boolean(D.vols), facSel: pfacSel });
+    Chain.initChain({ ctx, BP, T, tName, matPrice, pxOf: (id) => pxHook?.(id) ?? null, ICON, F, HUB: HUB_NAME, vol: (id) => D.vols?.[id], volReady: () => Boolean(D.vols), facSel: pfacSel });
     IS.initStructs({ ctx, D, F, sysLabel, onChange: () => { renderSettings(); refresh(); } });
     Plan.initPlan({ server: SERVER.id, BP_ICON, ctx, D, F, C, BP, T, tName, invFor, job, invention, calc, matPrice, matFee, prodPrice, sellFee, loadJita, fmtTime, lvl, facilityFor, facTax, facTaxOf, SCC, ICON, selectProduct, renderTab, sysSec, secMul, myBp, impPct,
-      npcBp: (bpId) => (NPC.data ? NPC.data.bp[bpId] || null : undefined), loadNpc, IS, setFacHook, pfacOf, facKeyOf, sysLabel, saveF: save });
+      npcBp: (bpId) => (NPC.data ? NPC.data.bp[bpId] || null : undefined), loadNpc, IS, setFacHook, setPxHook, mktMatPrice, MAT_OPTS, pfacOf, facKeyOf, sysLabel, saveF: save });
   }
   await Promise.all([ensureSkills(), IS.loadRigs().catch(() => {})]);
   const m = /^#ind(?:\/(calc|rank|where|mine|plan|npc))?(?:\/(\d+))?/.exec(hash || '');
@@ -753,7 +763,7 @@ function renderSettings() {
         <div class="pi-inline"><span>建筑税</span><input type="number" class="pi-input pi-tax" min="0" max="50" step="0.1" value="${F.tax}" data-ind-num="tax"><span>%</span></div>
         <small class="pi-hint">卖出税 ${salesTax().toFixed(2)}% · 中介费 ${brokerFee().toFixed(2)}%</small></div>
       <div class="pi-field"><label>价格</label>
-        <div class="pi-inline"><span>买材料</span>${seg('mat', [['sell', HUB_NAME + '卖单'], ['buy', '挂收单']], F.mat)}</div>
+        <div class="pi-inline"><span>买材料</span>${seg('mat', MAT_OPTS(), F.mat)}</div>
         <div class="pi-inline"><span>卖产品</span>${seg('prod', [['sell', '挂卖单'], ['buy', '卖给收单']], F.prod)}</div></div>
       <div class="pi-field"><label>技能与蓝图</label>
         <div class="pi-inline"><span>技能</span>${seg('skills', [['all5', '全 5 级'], ['esi', '读取角色']], F.skills)}</div>

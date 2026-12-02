@@ -3,7 +3,7 @@
 // simulate() 一口气打完（扫描、加船估算用）。所有距离单位为米，时间为秒。
 // 机动：每艘船有位置与速度，按惯性加速（时间常数 = 灵活度 × 质量 / 10⁶，与游戏一致），最大速度受网子影响。
 //   走位官（opt.anchors）：每方可设火力走位官、后勤走位官（某一行的第一艘，阵亡后由同一行的下一艘接替）。
-//     火力走位官按本方走位方式带队（环绕 / 保持距离 / 风筝，距离取跟随舰船主力武器的理想距离，速度不超过最慢的跟随者）；
+//     火力走位官按本方走位方式带队（环绕 / 保持距离 / 风筝，距离取跟随舰船主力武器的理想距离，设了本方距离 opt.rangeA / rangeB 就用设的；速度不超过最慢的跟随者）；
 //     后勤走位官停在火力走位官后方的遥修距离内；跟随的船（行设置 row.move = dps / logi）在走位官周围保持队形。
 //   其余舰船按定位走位：输出舰按走位方式打自己的目标；拦截（有扰断 / 网子的小船）贴近环绕；后勤在本方舰队后方；
 //   电子战停在装备射程内；无人机船停在控制距离内；航母远离敌方，靠舰载机输出。同方舰船互相避让。
@@ -123,7 +123,9 @@ const ewList = (t) => [
   ...L(t, 'bubbles').map((x) => [x.m, 'bubble', x.cycle, x.range]), ...L(t, 'mjds').map((x) => [x.m, 'mjd', x.spool, x.range]),
 ].filter(([m]) => m != null && m >= 0 && m < 32);
 
-// opt: { dist (km), focus: weak|dps|spread, logi, ewar, cap, max (秒), moveA / moveB: orbit|range|kite, record, seed, value(row) → 单艘 ISK,
+// opt: { dist (km), focus: weak|dps|spread, logi, ewar, cap, max (秒), moveA / moveB: orbit|range|kite,
+//        rangeA / rangeB：本方输出舰环绕 / 保持距离 / 风筝的距离（km，0 或不填 = 按主力武器：理想距离，风筝取最远射程的 90%；不超过锁定距离），
+//        record, seed, value(row) → 单艘 ISK,
 //        anchors: { A: { dps: 行 id, logi: 行 id }, B }, support: [{ side, rows: [{ row, count }], mode: warp|cyno, ref, dist (km), dir, at (秒) }] }
 export function createBattle(sides, opt) {
   const rand = rng(opt.seed || 20261026);
@@ -559,6 +561,8 @@ export function createBattle(sides, opt) {
 
   // ---------- 机动 ----------
   const moveOf = (side) => (side === 'A' ? opt.moveA : opt.moveB);
+  // 用户设的走位距离（米）；0 = 按武器自动
+  const rangeOf = (side) => Math.max(0, Number(side === 'A' ? opt.rangeA : opt.rangeB) || 0) * 1000;
   // 走位官：设定的那一行里第一艘还在场的船
   function anchorsOf(side, alive) {
     const set = opt.anchors?.[side] || {};
@@ -596,7 +600,8 @@ export function createBattle(sides, opt) {
   function anchorDesire(a, followers, enemyCen) {
     const mode = moveOf(a.side);
     const prefs = followers.map((f) => (mode === 'kite' ? f.t.reach * 0.9 : f.t.pref)).sort((x, y) => x - y);
-    const R = prefs.length ? prefs[Math.floor(prefs.length / 2)] : a.t.pref;
+    const set = rangeOf(a.side);   // 设了距离：不超过走位官的锁定距离（太远锁不上）
+    const R = set ? Math.min(set, a.t.lockRange * a.rangeMult * 0.95) : prefs.length ? prefs[Math.floor(prefs.length / 2)] : a.t.pref;
     const slow = Math.min(a.t.vel * a.velMult, ...followers.map((f) => f.t.vel * f.velMult * 0.92));
     if (!a.target?.alive && len(sub(enemyCen, a.pos)) > GRID) return [0, 0, 0];   // 敌人都跃迁走了：原地待命
     const ref = a.target?.alive ? a.target : { pos: enemyCen, vel: [0, 0, 0], t: { radius: 0 } };
@@ -684,7 +689,7 @@ export function createBattle(sides, opt) {
     }
     if (u.role === 'drone') return steer(u, v, Math.min(lockR, u.t.pref), 'range', maxV);
     const mode = moveOf(u.side);
-    return steer(u, v, Math.min(mode === 'kite' ? u.t.reach * 0.9 : u.t.pref, lockR), mode, maxV);
+    return steer(u, v, Math.min(rangeOf(u.side) || (mode === 'kite' ? u.t.reach * 0.9 : u.t.pref), lockR), mode, maxV);
   }
   function move() {
     const t = B.t;

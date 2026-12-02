@@ -11,7 +11,7 @@
 // 「AT 赛」（sim-at.js）可选这一届联盟锦标赛已打过的比赛，双方选手各一行带进来（蓝队 A 方、红队 B 方），战场上像比赛直播一样显示两队名单与血条。
 import { commonFit } from './fit-kb.js?v=v31';
 import { IS_TQ } from './server.js?v=s4';
-import { createBattle, simulate } from './sim-engine.js?v=v44';
+import { createBattle, simulate } from './sim-engine.js?v=v45';
 import { initAt, openAt, loadAtData } from './sim-at.js?v=v1';
 import { bindUnit, buildUnit, pilotUnit, forcedOff, BURSTS, BURST_MULT, mean } from './sim-unit.js?v=v11';
 import * as NE from './native-engine.js?v=v3';
@@ -27,6 +27,10 @@ const DURATIONS = [[120, '2 分钟'], [300, '5 分钟'], [600, '10 分钟'], [90
 const FOCUS = [['weak', '最脆优先'], ['dps', '输出优先'], ['spread', '分散']];
 const MOVES = [['orbit', '环绕'], ['range', '保持距离'], ['kite', '风筝']];
 const MOVE_TIP = { orbit: '在主力武器的理想距离上高速环绕目标（横向速度大，难被打中）', range: '停在主力武器的理想距离对射，横向速度小（舰队对射常用）', kite: '在最远射程环绕，敌人贴近就拉开距离' };
+// 每方走位的距离（km）：留空 = 按主力武器自动；超过锁定距离时按锁定距离（sim-engine.js opt.rangeA / rangeB）
+const RANGE_LABEL = { orbit: '环绕距离', range: '保持距离', kite: '风筝距离' };
+const rangeKm = (v) => { const n = Math.round(Number(v) * 10) / 10; return n > 0 ? Math.min(300, n) : 0; };
+const rangeInput = (x) => `<label class="sim-opt sim-range" title="离目标多远（千米）&#10;留空 = 自动：环绕、保持距离按主力武器的理想距离，风筝按最远射程的 90%&#10;超过锁定距离时按锁定距离"><span data-sim-range-label="${x}">${RANGE_LABEL[S.opt['move' + x]] || RANGE_LABEL.orbit}</span><input type="number" class="pi-input" min="0" max="300" step="0.5" inputmode="decimal" placeholder="自动" value="${S.opt['range' + x] || ''}" data-sim-range="${x}" aria-label="${x} 方距离（千米）"><span>km</span></label>`;
 // 常见打法：一键设置交战距离、目标机动与分阶段
 const SCENES = [
   ['brawl', '近身缠斗', { dist: 10, moveA: 'orbit', moveB: 'orbit' }, '10 km 开局 · 双方环绕'],
@@ -42,7 +46,7 @@ const AUTO = new Set(['battle', 'kb']);
 
 const S = {
   sides: { A: [], B: [] },
-  opt: { dist: 30, moveA: 'orbit', moveB: 'orbit', focus: 'weak', logi: true, ewar: true, cap: true, prop: false, max: 1800, score: 'isk' },
+  opt: { dist: 30, moveA: 'orbit', moveB: 'orbit', rangeA: 0, rangeB: 0, focus: 'weak', logi: true, ewar: true, cap: true, prop: false, max: 1800, score: 'isk' },
   sideOpt: { A: sideDefaults(), B: sideDefaults() },   // 每方：技能（max / esi）、超载、指挥脉冲
   support: { A: [], B: [] },  // 每方预设的支援舰队 [{ id, name, rows, mode, ref, dist, dir, at }]
   esiSkills: null,            // 已绑定角色的技能 { name, levels }
@@ -84,6 +88,7 @@ function loadState(st) {
   for (const k of ['trans', 'phase', 'dist2', 'at']) delete S.opt[k];
   if (!DISTANCES.includes(S.opt.dist)) S.opt.dist = DISTANCES.reduce((a, b) => (Math.abs(b - S.opt.dist) < Math.abs(a - S.opt.dist) ? b : a));
   for (const k of ['moveA', 'moveB']) if (!MOVES.some(([v]) => v === S.opt[k])) S.opt[k] = 'orbit';
+  for (const k of ['rangeA', 'rangeB']) S.opt[k] = rangeKm(S.opt[k]);
   for (const s of SIDES) S.sideOpt[s] = { ...sideDefaults(), ...(st.side?.[s] || {}) };
   if (!ctx.hasEsi?.()) for (const s of SIDES) S.sideOpt[s].skills = 'max';
   for (const s of SIDES) S.sides[s] = loadRows(st.sides?.[s]);
@@ -467,12 +472,14 @@ const simOpt = (extra = {}) => ({ ...S.opt, anchors: anchors(), value: S.prices 
 // ---------- 战场（3D 实时）----------
 // 设置一改就重新布阵（不开打）；「开战」后按所选速度实时推进，3D 视图读引擎的逐帧记录；打完显示结果，之后可拖动时间轴回放。
 // 战斗中：增援（本方舰船或搜索其他船型，落在本方出发点）、点一艘船让对面点名集火（整方一起打，打死后恢复自动选目标）。
-// 3D 画质：自动（网页默认：先按高画质画，持续卡顿就自动降到低画质）/ 高 / 低；桌面版默认高画质并自动加载 3D
+// 3D 画面和驾驶模拟一样：游戏星空（随机一个区域的星云）、游戏特效贴图、高画质档的泛光 / 环境光遮蔽 / 动态反射 / 船体灯光（sim-3d.js opt.post）。
+// 画质：低（默认，网页版和桌面版都是）/ 高 / 自动（先按高画质画，持续卡顿就自动降到低画质）；桌面版自动加载 3D
 const DESKTOP = Boolean(window.__EVE_DESKTOP__);
 const Q_KEY = 'eve-sim-quality';
 const QUALITY = [['auto', '自动'], ['high', '高'], ['low', '低']];
 const BT = { b: null, view: null, host: null, t: 0, playing: false, speed: 2, sel: -1, raf: 0, last: 0, hud: 0, reinf: null, edit: null, finishing: false, want3d: DESKTOP, names: true,
-  quality: DESKTOP ? 'high' : 'auto', director: false };
+  quality: 'low', director: false };
+const SKIES = ['a01', 'c01', 'g01', 'm01'];   // 和驾驶模拟同一套游戏星空（艾玛、加达里、盖伦特、米玛塔尔）
 const SPEEDS = [1, 2, 5, 10];
 let plotX = null;   // 走势图的时间 → 横坐标（回放位置线用）
 const shipName = (id) => ctx.data.types.get(id)?.name || '';
@@ -524,7 +531,7 @@ function renderBattle() {
         <div class="sim-bt-seek"><input type="range" min="0" max="0" step="0.5" value="0" data-bt-seek aria-label="战斗时间"><span id="simBtTime"></span></div>
         <button type="button" class="btn btn-ghost btn-sm" data-bt-finish title="不看过程，直接算到结束">直接出结果</button>
         <button type="button" class="btn btn-ghost btn-sm" data-bt-restart title="回到开局（手动进场的支援与点名清空）">重新开始</button>
-        <label class="sim-bt-q" title="自动：画面卡顿时自动降低画质（低画质不画星云、按 1 倍像素渲染）"><span>画质</span><select class="plain-select" data-bt-quality>${QUALITY.map(([v, l]) => `<option value="${v}"${BT.quality === v ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+        <label class="sim-bt-q" title="低：不开泛光、环境光遮蔽、动态反射和船体灯光，按 1 倍像素渲染&#10;高：和驾驶模拟一样全开&#10;自动：先按高画质画，画面卡顿时自动降到低画质"><span>画质</span><select class="plain-select" data-bt-quality>${QUALITY.map(([v, l]) => `<option value="${v}"${BT.quality === v ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
         ${NE.supported() ? `<button type="button" class="btn btn-ghost btn-sm${NE.running() ? ' on' : ''}" data-bt-native title="用 CCP 开源的游戏引擎（trinity）另开一个窗口画同一场战斗，镜头和这里同步（实验功能，第一次使用要下载约 120 MB）">${NE.running() ? '关闭原生引擎' : '原生引擎'}</button>` : ''}
       </div>
       <div class="sim-bt-reinf"><button type="button" class="btn btn-ghost btn-sm" data-bt-reinf="A">A 方舰队支援</button><button type="button" class="btn btn-ghost btn-sm" data-bt-reinf="B">B 方舰队支援</button></div>
@@ -563,7 +570,7 @@ function mountView(host) {
       nameOf: unitName,
       onDirector: (on) => { BT.director = on; syncTool('dir', on); },
       onQuality: () => ctx.showToast('3D 画面较卡，已自动降低画质（可在「画质」里改回）', 'info', 4000)
-    }, { quality: BT.quality });
+    }, { quality: BT.quality, skybox: `assets/eveui/sky/${SKIES[Math.floor(Math.random() * SKIES.length)]}/`, fx: 'assets/eveui/fx/', post: true });
     if (!BT.view) { host.querySelector('.sim-3d-fail').hidden = false; loadBar(1, 1); return; }
     BT.view.setRecord(BT.b.rec);
     BT.view.setLabels(BT.names);
@@ -1408,7 +1415,7 @@ function render() {
       <div class="sim-opt-row">
         <span class="sim-opt-label">交战</span>
         <label class="sim-opt" title="开局时两队相隔的距离，之后按各自的走位接近或拉开"><span>开局距离</span><select class="pi-input" data-sim-opt-select="dist">${distOpts(S.opt.dist)}</select></label>
-        ${SIDES.map((x) => `<label class="sim-opt"><span>${x} 方走位</span><select class="pi-input" data-sim-move="${x}" title="${MOVES.map(([v, l]) => l + '：' + MOVE_TIP[v]).join('&#10;')}">${MOVES.map(([v, l]) => `<option value="${v}"${S.opt['move' + x] === v ? ' selected' : ''}>${l}</option>`).join('')}</select></label>`).join('')}
+        ${SIDES.map((x) => `<div class="sim-opt-pair"><label class="sim-opt"><span>${x} 方走位</span><select class="pi-input" data-sim-move="${x}" title="${MOVES.map(([v, l]) => l + '：' + MOVE_TIP[v]).join('&#10;')}">${MOVES.map(([v, l]) => `<option value="${v}"${S.opt['move' + x] === v ? ' selected' : ''}>${l}</option>`).join('')}</select></label>${rangeInput(x)}</div>`).join('')}
       </div>
       <div class="sim-opt-row">
         <span class="sim-opt-label">规则</span>
@@ -1956,7 +1963,13 @@ function onChange(e) {
     changed();
     return;
   }
-  if (t.dataset.simMove) { S.opt['move' + t.dataset.simMove] = t.value; save(); schedule(0); return; }
+  if (t.dataset.simMove) {
+    S.opt['move' + t.dataset.simMove] = t.value;
+    const lab = root?.querySelector(`[data-sim-range-label="${t.dataset.simMove}"]`);
+    if (lab) lab.textContent = RANGE_LABEL[t.value];
+    save(); schedule(0); return;
+  }
+  if (t.dataset.simRange) { const k = 'range' + t.dataset.simRange; S.opt[k] = rangeKm(t.value); t.value = S.opt[k] || ''; save(); schedule(0); return; }
   if (t.dataset.simOptSelect) { S.opt[t.dataset.simOptSelect] = Number(t.value); save(); schedule(0); return; }
   if (t.dataset.simOptNum) { S.opt[t.dataset.simOptNum] = Math.max(5, Math.min(S.opt.max - 5, Math.round(Number(t.value) / 5) * 5 || 30)); t.value = S.opt[t.dataset.simOptNum]; save(); schedule(0); return; }
   if (t.dataset.simSideSkills) { S.sideOpt[t.dataset.simSideSkills].skills = t.value; save(); if (t.value === 'esi' && !S.esiSkills) ensureEsiSkills(); else reprepare([t.dataset.simSideSkills]); return; }

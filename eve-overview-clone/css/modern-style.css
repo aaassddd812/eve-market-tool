@@ -6214,6 +6214,14 @@ td .hc-sub { display: inline; margin-left: 6px; }
 .ind-stock-loc { flex-wrap: wrap; gap: 8px 16px; }
 .pi-table td.warn { color: var(--warning); }
 .ind-shop-to { font-size: 0.75rem; color: var(--text-muted); max-width: 220px; }
+/* 购物清单单价：表头切换市场价种类，格子里改成自己的价格就是自定义价格 */
+.ind-shop-px { align-self: center; }
+.ind-shop-px > span:first-child { width: auto; }
+.ind-shop-px .segmented { flex: none; }
+.ind-px { white-space: nowrap; }
+.ind-px .ind-px-in { width: 112px; }
+.ind-px-in.is-own { color: var(--accent-primary); font-weight: 600; }
+.ind-px-reset { margin-right: 8px; font-size: 0.75rem; }
 .ind-gantt-axis { position: relative; height: 18px; font-size: 0.6875rem; color: var(--text-muted); }
 .ind-gantt-axis span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
 .ind-gantt-axis span:first-child { transform: none; }
@@ -6920,6 +6928,10 @@ td .sov-auto-tag { margin-left: 4px; }
 .sim-opt .pi-input { width: auto; height: 32px; background: var(--bg-secondary); }
 .sim-opt .segmented button { padding: 0 10px; }
 .sim-opt small { color: var(--text-muted); }
+/* 走位距离：数字框 + km（fit-sim.js rangeInput）；和本方走位包成一组，换行时一起换 */
+.sim-opt-pair { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-width: 0; max-width: 100%; }
+.sim-range .pi-input { width: 76px; text-align: right; font-variant-numeric: tabular-nums; }
+.sim-range > span:first-child { min-width: 4.5em; }
 .sim-opts .pi-check { background: var(--bg-secondary); }
 .sim-sides { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .sim-side { --side: var(--br-a); display: flex; flex-direction: column; gap: 10px; min-width: 0; padding: 14px 16px; border-radius: var(--radius-lg); background: linear-gradient(180deg, color-mix(in srgb, var(--side) 8%, var(--bg-tertiary)), var(--bg-tertiary) 90px); }
@@ -7518,9 +7530,26 @@ td .sov-auto-tag { margin-left: 4px; }
 .contact-value { flex: 1; min-width: 0; font-size: 1rem; font-weight: 650; font-variant-numeric: tabular-nums; color: var(--text-primary); overflow-wrap: anywhere; }
 .contact-item .btn { flex: none; height: 30px; }
 .contact-note { font-size: 0.75rem; color: var(--text-muted); }
-/* 个性化设置弹窗：每项一张圆角卡片，勾选框 + 名称，整行可点 */
-.modal-content.prefs-content { max-width: 520px; }
-.prefs-body { display: flex; flex-direction: column; gap: 10px; }
+/* 个性化设置弹窗：左边分类（.prefs-nav），右边这一类的设置（.prefs-pane，单独滚动，弹窗高度固定、切分类不跳）；
+   每项一张圆角卡片，勾选框 + 名称，整行可点。手机上弹窗全屏，分类改成顶上一排横向滚动 */
+.modal-content.prefs-content { max-width: 800px; }
+@media (min-width: 769px) { .modal-content.prefs-content { height: min(640px, 90vh); } }
+.prefs-body { display: grid; grid-template-columns: 180px minmax(0, 1fr); padding: 0; overflow: hidden; }
+.prefs-nav { display: flex; flex-direction: column; gap: 2px; min-height: 0; padding: 14px 10px; background: var(--bg-primary); overflow-y: auto; }
+.prefs-tab { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 38px; padding: 6px 12px; border-radius: var(--radius-md); font-size: 0.875rem; color: var(--text-secondary); text-align: left; }
+.prefs-tab svg { flex: none; width: 17px; height: 17px; }
+.prefs-tab span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.prefs-tab:hover { background: var(--bg-hover); color: var(--text-primary); }
+.prefs-tab.active { background: var(--accent-soft); color: var(--accent-primary); font-weight: 600; }
+.prefs-pane { display: flex; flex-direction: column; gap: 10px; min-width: 0; min-height: 0; padding: 20px; overflow-y: auto; }
+.prefs-pane > .ml-section { margin-top: 0; }
+@media (max-width: 768px) {
+  .prefs-body { display: flex; flex-direction: column; }
+  .prefs-nav { flex: none; flex-direction: row; gap: 6px; padding: 10px 16px; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+  .prefs-nav::-webkit-scrollbar { display: none; }
+  .prefs-tab { flex: none; width: auto; min-height: 34px; padding: 0 14px; }
+  .prefs-pane { flex: 1 1 auto; padding: 16px; }
+}
 .prefs-row { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-radius: var(--radius-md); background: var(--bg-tertiary); cursor: pointer; }
 .prefs-row:hover { background: var(--bg-hover); }
 .prefs-row input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--accent-primary); cursor: pointer; }

@@ -2,13 +2,13 @@ import { skCards, skRows, skToolbar, skTitle, skPage, skPilot } from './skeleton
 import * as CS from './cloud-sync.js?v=2';
 import * as TF from './trade-fees.js?v=v7';
 import { initHubCompare, renderHubCompare, refreshHubCompare, loadVolumes, loadHubs } from './hub-compare.js?v=v16';
-import { initHubRank, showHubRank, refreshHubRank, prefetchHubRank } from './hub-rank.js?v=v46';
+import { initHubRank, showHubRank, refreshHubRank, prefetchHubRank } from './hub-rank.js?v=v47';
 import * as SM from './struct-markets.js?v=v8';
 import { initAlertCenter, openAlertCenter, setTabState } from './alert-center.js?v=v23';
 import * as AH from './alert-host.js?v=v8';
 import * as AP from './alert-push.js?v=v15';
 import * as BN from './back-nav.js?v=v1';
-import { initMobileNav, syncMobileNav } from './mobile-nav.js?v=v8';
+import { initMobileNav, syncMobileNav } from './mobile-nav.js?v=v9';
 import { initMobileProfile, profileEntered } from './mobile-profile.js?v=v1';
 import * as ST from './standings.js?v=v6';
 import * as FF from './float-feed.js?v=v11';
@@ -341,7 +341,10 @@ async function fetchESIPaged(endpoint, options = {}) {
       fetchESI(`${endpoint}${sep}page=${i + 2}`, options)));
     results.push(...rest);
   }
-  return results.flat();
+  // ESI 的 Expires：这份数据下次更新的时间（市场订单约 5 分钟一次），挂在结果上给要跟着刷新的页面用（倒卖排行）
+  const out = results.flat(), exp = Date.parse(first.headers.get('Expires') || '');
+  if (exp) Object.defineProperty(out, 'expires', { value: exp });
+  return out;
 }
 
 // ===== 服务器状态 =====
@@ -467,8 +470,8 @@ function initNavigation() {
 // 哪些留在外面、什么顺序可在「个性化设置 → 菜单布局」里拖动调整，记在本机（MENU_KEY）。
 // 下拉悬停即展开（离开稍等再收），点按钮也能开关，Esc / 点外面关闭。面板用 fixed 定位，不被导航栏的横向滚动裁掉。
 // 按钮是原来的元素搬进去的，点击、高亮逻辑不变；手机底栏仍从 .header-nav 里读按钮。
-const NAV_MAIN = ['market', 'arb', 'map', 'kb', 'pilot', 'fit', 'appraisal', 'plaza', 'ai', 'profile'];
-const NAV_MORE = [['交易', ['arb', 'appraisal', 'contracts', 'courier', 'lp', 'abyss', 'bazaar']], ['生产', ['industry', 'pi']], ['宇宙与战斗', ['sim', 'pilot', 'war', 'sov', 'wh']], ['其他', ['plaza', 'guide']]];
+const NAV_MAIN = ['market', 'arb', 'map', 'kb', 'fit', 'appraisal', 'plaza', 'ai', 'profile'];
+const NAV_MORE = [['交易', ['arb', 'appraisal', 'contracts', 'courier', 'lp', 'abyss', 'bazaar']], ['生产', ['industry', 'pi', 'sov']], ['宇宙与战斗', ['sim', 'pilot', 'war', 'wh']], ['其他', ['plaza', 'guide']]];
 // 可调整的小按钮：id → 名称（菜单里显示）；api 是 .api-link
 const ACT_ITEMS = [['cartBtn', '购物车'], ['killAlertBtn', '预警'], ['contactBtn', '联系'], ['desktopDlBtn', '下载'], ['langToggle', '语言'], ['themeToggle', '切换主题'], ['prefsBtn', '个性化设置'], ['shortcutHelpBtn', '快捷键'], ['api', '开放 API 文档']];
 const ACT_TOP = ['cartBtn', 'killAlertBtn', 'contactBtn', 'desktopDlBtn'];
@@ -592,6 +595,9 @@ function initNavMore(header, nav) {
   const last = [...actions.children].filter((c) => [...MENU.acts.values()].includes(c) || c.classList.contains('server-switch') || c.classList.contains('char-switch')).pop();
   last.after(more);
   hoverMenu(more, more.firstElementChild, more.querySelector('.hm-panel'), DESK_RAIL ? 'up' : 'right');
+  // 驾驶模拟改成默认收在「更多工具」里：调过布局的（存的顶栏列表里还有它）也挪进去一次，之后再拖出来就按自己的
+  const l = menuLayout();
+  if (Array.isArray(l.nav) && !l.pilotIn) store.setJSON(MENU_KEY, { ...l, nav: l.nav.filter((k) => k !== 'pilot'), pilotIn: 1 });
   applyMenuLayout();
 }
 
@@ -1085,7 +1091,7 @@ async function getHubSellOrders(ids) {
 // 制造：首次进入时加载
 let industryLoading = null;
 function loadIndustryModule() {
-  if (!industryLoading) industryLoading = import('./industry.js?v=v83').then((m) => {
+  if (!industryLoading) industryLoading = import('./industry.js?v=v84').then((m) => {
     m.initIndustry({ addToCart, allChars,
       esc, formatISK, formatNumber, formatPrice, showToast, copyText, store, fetchESI,
       getHubPrices: getJitaPrices, getLiveHubPrices, getHubSellOrders, getCharacterSkills, getCharacterImplants, esiAuthFetch, esiAuthFetchPaged, ensureEsiToken,
@@ -1292,7 +1298,7 @@ async function openPi() {
 // 模拟装配：模块与数据（约 450 KB 压缩后）首屏后空闲时预加载，或首次进入时加载
 let fittingLoading = null;
 function loadFittingModule() {
-  if (!fittingLoading) fittingLoading = import('./fitting.js?v=v363').then((m) => {
+  if (!fittingLoading) fittingLoading = import('./fitting.js?v=v364').then((m) => {
     m.initFitting({ addToCart,
       esc, formatNumber, formatISK, showToast, copyText, store, debounce, getMarketPriceMap, getInsurance, valuation, fetchESI,
       getCharacterSkills, getCharacterImplants, getCurrentShip, esiFetch: esiAuthFetch, getEsiToken: ensureEsiToken,
@@ -2608,7 +2614,12 @@ function marketCached(key, make, force) {
   while (marketCache.size > MARKET_CACHE_MAX) marketCache.delete(marketCache.keys().next().value);
   return promise;
 }
-const regionOrders = (typeId, regionId, force = false) => marketCached(`o:${regionId}:${typeId}`, () => fetchESIPaged(`/markets/${regionId}/orders/?order_type=all&type_id=${typeId}`), force);
+// 读到新订单时通知订阅方（倒卖排行：市场中心、交易中心比价读到的新订单直接拿去更新排行，不用等它自己核对）
+const ordersListeners = new Set();
+const regionOrders = (typeId, regionId, force = false) => marketCached(`o:${regionId}:${typeId}`, () => fetchESIPaged(`/markets/${regionId}/orders/?order_type=all&type_id=${typeId}`).then((list) => {
+  for (const fn of ordersListeners) { try { fn(Number(typeId), Number(regionId), list); } catch { /* 订阅方出错不影响行情 */ } }
+  return list;
+}), force);
 // 部分物品没有历史数据会返回 404
 const regionHistory = (typeId, regionId, force = false) => marketCached(`h:${regionId}:${typeId}`, () => fetchESI(`/markets/${regionId}/history/?type_id=${typeId}`).catch(() => []), force);
 function regionMarket(typeId, regionId, { force = false } = {}) {
@@ -3671,7 +3682,7 @@ function initContentTabs() {
   initItemPopups();
   initHubCompare({ structs, regionOrders, regionHistory, dropMarket: dropMarketCache, regions: REGIONS, isGlobal: (t) => GLOBAL_MARKET_TYPES.has(Number(t)), fetchESI, fetchESIPaged, esc, formatISK, formatPrice, formatNumber, TF,
     skeleton: () => skTitle(10) + skRows(5) + skTitle(10) + skRows(8), openRank: () => openArb() });
-  initHubRank({ myOrders: getMyOrders, structs, quote: SM.structQuote, regionOrders, esiUrl, showToast, regionList: regionListAll, findSystem: findSystemByName, server: SERVER.id, regions: REGIONS, isGlobal: (t) => GLOBAL_MARKET_TYPES.has(Number(t)), esc, formatISK, formatPrice, formatNumber, TF,
+  initHubRank({ myOrders: getMyOrders, structs, quote: SM.structQuote, regionOrders, onOrders: (fn) => ordersListeners.add(fn), esiUrl, showToast, regionList: regionListAll, findSystem: findSystemByName, server: SERVER.id, regions: REGIONS, isGlobal: (t) => GLOBAL_MARKET_TYPES.has(Number(t)), esc, formatISK, formatPrice, formatNumber, TF,
     typeName: (id) => state.typeIndex.get(id)?.type.name || 'Type ' + id,
     category: (id) => { const e = state.typeIndex.get(id); const g = e && state.categories.get(rootGroupId(e.groupId)); return g ? { id: g.id, name: g.name } : null; },
     isShip: (id) => { const e = state.typeIndex.get(id); return Boolean(e && rootGroupId(e.groupId) === SHIP_ROOT_GROUP); },
@@ -3913,8 +3924,8 @@ function toggleContact(show = $('contactModal').hidden) {
 const RAIL_GROUPS = [
   ['common', '常用', ['market', 'appraisal', 'fit', 'map', 'kb', 'plaza', 'ai']],
   ['trade', '交易', ['arb', 'contracts', 'courier', 'lp', 'abyss', 'bazaar']],
-  ['make', '生产', ['industry', 'pi']],
-  ['space', '宇宙与战斗', ['sim', 'pilot', 'war', 'sov', 'wh']]
+  ['make', '生产', ['industry', 'pi', 'sov']],
+  ['space', '宇宙与战斗', ['sim', 'pilot', 'war', 'wh']]
 ];
 // 桌面版左侧菜单：入口分组、每组可折叠（记在本机）；底部「收起 / 展开」整栏只留图标。返回同步当前页高亮的函数
 const RAIL_NARROW = 1100;
@@ -4075,13 +4086,38 @@ function applyPrefs(p = store.getJSON('eve-prefs', {})) {
     window.dispatchEvent(new Event('kb-price'));   // 击杀记录页等按新口径重新读取
   }
 }
+// 个性化设置分左右两栏：左边分类，右边是这一类的设置。分类里一项都没有时（手机网页版没有「菜单」）不显示；
+// 上次看的分类记在本机（PREFS_CAT_KEY），下次打开还在那里
+const PREF_CATS = [
+  ['general', '通用', '<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>', ['iskShort', 'kbPrice', 'mapZoom']],
+  ['look', '外观', '<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/>', ['skin', 'treeLines', 'treeIcons']],
+  ['menu', '菜单', '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>', ['deskNav']],
+  ['sound', '提示音', '<path d="M11 5 6 9H2v6h4l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/>', []]
+];
+const PREFS_CAT_KEY = 'eve-prefs-cat';
+let prefsCat = store.get(PREFS_CAT_KEY, 'general');
 function renderPrefs() {
   const p = store.getJSON('eve-prefs', {});
-  $('prefsBody').innerHTML = PREFS.filter(([, , , , show]) => !show || show()).map(([key, title, vals, dflt]) => `<label class="prefs-row">
+  const row = ([key, title, vals, dflt]) => `<label class="prefs-row">
       <input type="checkbox" data-pref="${key}"${(p[key] ? p[key] === vals[1] : dflt) ? ' checked' : ''}>
       <b class="prefs-title">${key === 'kbPrice' && SERVER.id !== 'tq' ? title.replaceAll('吉他', '交易中心') : title}</b>
-    </label>`).join('') + SND.settingsHtml() + sideWidthHtml() + menuLayoutHtml();
+    </label>`;
+  const extra = { look: sideWidthHtml(), menu: menuLayoutHtml(), sound: SND.settingsHtml() };
+  const listed = PREF_CATS.flatMap(([, , , keys]) => keys);
+  const cats = PREF_CATS.map(([id, name, icon, keys]) => {
+    if (id === 'general') keys = [...keys, ...PREFS.map(([key]) => key).filter((k) => !listed.includes(k))];   // 没分到类的放「通用」
+    const rows = keys.map((k) => PREFS.find(([key]) => key === k)).filter((x) => x && (!x[4] || x[4]()));
+    return { id, name, icon, html: rows.map(row).join('') + (extra[id] || '') };
+  }).filter((c) => c.html);
+  const cur = cats.find((c) => c.id === prefsCat) || cats[0];
+  $('prefsBody').innerHTML = `<nav class="prefs-nav" role="tablist" aria-label="设置分类">${cats.map((c) => `<button type="button" role="tab" class="prefs-tab${c === cur ? ' active' : ''}" data-prefs-cat="${c.id}" aria-selected="${c === cur}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${c.icon}</svg><span>${c.name}</span></button>`).join('')}</nav>
+    <div class="prefs-pane" role="tabpanel">${cur.html}</div>`;
   SND.fillFiles($('prefsBody'));
+}
+function showPrefsCat(id) {
+  prefsCat = id;
+  store.set(PREFS_CAT_KEY, id);
+  renderPrefs();
 }
 // 「提示音」一节单独重画（选声音、选文件、恢复默认后）
 function redrawSound() {
@@ -4100,12 +4136,12 @@ function togglePrefs(show = $('prefsModal').hidden) {
   $('prefsModal').hidden = !show;
   if (show) renderPrefs();
 }
-// 各提醒设置里「换声音、调音量」：关掉预警弹窗，打开个性化设置并滚到「提示音」
+// 各提醒设置里「换声音、调音量」：关掉预警弹窗，打开个性化设置的「提示音」分类
 function openSoundPrefs() {
   const ac = $('alertCenter');
   if (ac) ac.hidden = true;
+  prefsCat = 'sound';
   togglePrefs(true);
-  requestAnimationFrame(() => $('prefsSound')?.scrollIntoView({ block: 'start', behavior: 'smooth' }));
 }
 // 弹窗固定大小：打开期间内容变化（切标签、加载完成、展开）时只变高不变矮，免得弹窗忽大忽小；关闭后复原。
 // 大弹窗在 CSS 里直接固定了高度；手机上弹窗是全屏，不处理
@@ -4140,6 +4176,8 @@ function initPrefs() {
   $('prefsBtn').addEventListener('click', () => togglePrefs(true));
   $('prefsModal').addEventListener('click', (e) => {
     if (e.target.closest('.modal-backdrop, [data-close-prefs]')) togglePrefs(false);
+    const cat = e.target.closest('[data-prefs-cat]');
+    if (cat) { showPrefsCat(cat.dataset.prefsCat); $('prefsBody').querySelector('.prefs-pane').scrollTop = 0; return; }
     if (e.target.closest('[data-side-reset]')) { SR.resetSideWidths(); renderPrefs(); showToast('所有侧栏已恢复默认宽度', 'success'); }
     if (e.target.closest('#prefsSound')) SND.onEvent(e, $('prefsSound'), showToast, redrawSound).then((re) => re && redrawSound());
   });
