@@ -5,10 +5,12 @@
 //   /api/kb/bazaar/cbg/detail?id=：角色详情（技能等级、钱包、安全等级、所在空间站、军团历史、舰船与装配、展示的物品、对全部 NPC 势力的声望）。
 // 技能分析与宁静服共用 bazaar-skills.js（藏宝阁只给技能等级，技能点按等级推算）；声望卡片也共用（BS.standingsHtml）。
 // 资产分析：钱包 ISK + 展示的舰船（船体 + 装配）+ 展示的物品，按吉他最低卖价 / 最高收价 / 中间价折算（藏宝阁自带的估价全是 0，不用）。
+//   交易中心没有行情的（无畏、旗舰等）可以自己填单价（按物品记在本机，所有角色通用）；填了「1 元 = 多少 ISK」就把 ISK + 资产折成人民币，
+//   并算出扣掉这部分之后每百万技能点的价格。
 // 地址栏：#bazaar · #bazaar/c/<藏宝阁订单号>
 import { HUB_NAME, eveImage } from './server.js?v=s4';
 import { skPage } from './skeleton.js?v=v18';
-import * as BS from './bazaar-skills.js?v=15';
+import * as BS from './bazaar-skills.js?v=16';
 
 let ctx;
 const $ = (id) => document.getElementById(id);
@@ -28,15 +30,22 @@ const C = {
   items: [], at: 0, loading: false, error: '',
   sn: 0, detail: new Map(),   // 订单号 -> Promise<详情>
   ana: null,                  // { id, tab, c, r, err }
-  need: []                    // 技能要求筛选条件（bazaar-skills.js 的 needHtml / meets）
+  need: [],                   // 技能要求筛选条件（bazaar-skills.js 的 needHtml / meets）
+  stand: [],                  // 声望筛选：[{ id 势力ID, min 最低声望, n 势力名 }]，全部满足才显示
+  cprice: {},                 // 自己填的单价：物品 ID -> ISK
+  rate: 0,                    // 1 元 = 多少 ISK（0 = 没填）
+  cur: null                   // 正在看的角色：{ d, A }，改单价 / 比价时重画资产
 };
 // 技能要求筛选用的数据：装配数据 + 各角色技能等级（/api/kb/bazaar/cbg/skillset，后台每 10 分钟补齐）
-const NEED = { data: null, sets: null, pending: 0, at: 0, loading: null, err: false };
+const NEED = { data: null, sets: null, stand: null, pending: 0, at: 0, loading: null, err: false };
+const filtering = () => C.need.length > 0 || C.stand.length > 0;
 function loadNeed() {
-  if (!C.need.length || NEED.loading || NEED.err || (NEED.sets && Date.now() - NEED.at < 120e3 && !NEED.pending)) return NEED.loading;
+  if (!filtering() || NEED.loading || NEED.err || (NEED.sets && Date.now() - NEED.at < 120e3 && !NEED.pending)) return NEED.loading;
   NEED.loading = Promise.all([ctx.fitData(), api('/skillset')]).then(([fd, r]) => {
     NEED.data = fd.data;
     NEED.sets = new Map(Object.entries(r.items).map(([k, [, , , sk]]) => [Number(k), BS.parseSkills(sk)]));
+    // 声望：「势力ID:声望,…」（旧版服务器没有这一项）
+    NEED.stand = new Map(Object.entries(r.items).map(([k, [, , , , st]]) => [Number(k), new Map(String(st || '').split(',').filter(Boolean).map((x) => x.split(':').map(Number)))]));
     NEED.pending = r.pending || 0;
     NEED.at = Date.now();
   }).catch((e) => { NEED.err = true; ctx.showToast('技能数据读取失败：' + e.message, 'error'); }).finally(() => { NEED.loading = null; if (C.view === 'list') refreshList(); });
@@ -45,8 +54,12 @@ function loadNeed() {
 
 function load() {
   try { Object.assign(C, JSON.parse(ctx.store.get(STORE_KEY) || '{}')); } catch { /* 忽略 */ }
+  if (!C.cprice || typeof C.cprice !== 'object') C.cprice = {};
+  if (!Array.isArray(C.stand)) C.stand = [];
+  C.rate = Number(C.rate) > 0 ? Number(C.rate) : 0;
+  C.cur = null;
 }
-function save() { ctx.store.set(STORE_KEY, JSON.stringify({ status: C.status, order: C.order, spMin: C.spMin, spMax: C.spMax, need: C.need })); }
+function save() { ctx.store.set(STORE_KEY, JSON.stringify({ status: C.status, order: C.order, spMin: C.spMin, spMax: C.spMax, need: C.need, stand: C.stand, cprice: C.cprice, rate: C.rate })); }
 
 export function initCbg(context) { ctx = context; load(); BS.setHelpers({ esc: ctx.esc, formatNumber: ctx.formatNumber }); }
 
@@ -105,6 +118,21 @@ const EN_UI = /^en/i.test(document.documentElement.lang);
 // 剩余时间原样是「11天17时」：英文界面换成「11d 17h」，并且不让逐词翻译拆开
 const leftText = (s) => `<span translate="no">${esc(EN_UI ? (s || '').replace(/(\d+)\s*天/g, '$1d ').replace(/(\d+)\s*(小时|时)/g, '$1h ').replace(/(\d+)\s*分/g, '$1m').trim() : s)}</span>`;
 const ratioOf = (t) => (t.price != null && t.sp ? t.price / (t.sp / 1e6) : null);   // 每百万技能点多少元
+// 自己填的金额：「5亿」「3000万」「500m」「2.5b」「1,000,000」都认，没写单位按 ISK；空 = 0，认不出返回 null
+const ISK_UNIT = { '': 1, k: 1e3, m: 1e6, b: 1e9, t: 1e12, '千': 1e3, '万': 1e4, '亿': 1e8 };
+function parseIskAmount(text) {
+  const t = String(text || '').replace(/[,，\s]/g, '').replace(/isk$/i, '').toLowerCase();
+  if (!t) return 0;
+  const m = /^(\d+(?:\.\d+)?)([kmbt千万亿]?)$/.exec(t);
+  return m ? Math.round(Number(m[1]) * ISK_UNIT[m[2]]) : null;
+}
+// 填回输入框的写法：中文用亿 / 万，英文用 B / M / K
+function iskAmount(v) {
+  if (!v) return '';
+  const units = EN_UI ? [[1e12, 'T'], [1e9, 'B'], [1e6, 'M'], [1e3, 'K']] : [[1e8, '亿'], [1e4, '万']];
+  const [n, u] = units.find(([x]) => v >= x) || [1, ''];
+  return +(v / n).toFixed(2) + u;
+}
 // 剩余时间「11天17时」「7时31分」-> 分钟
 function leftMin(s) {
   if (!s) return Infinity;
@@ -120,7 +148,8 @@ function filtered() {
   const list = C.items.filter((t) => (C.status === 'all' || t.status === C.status)
     && (lo == null || (t.sp ?? 0) >= lo) && (hi == null || (t.sp ?? 0) <= hi)
     && (!q || (t.name || '').toLowerCase().includes(q))
-    && (!C.need.length || (NEED.sets?.has(t.id) && BS.meets(NEED.data, NEED.sets.get(t.id), C.need))));
+    && (!C.need.length || (NEED.sets?.has(t.id) && BS.meets(NEED.data, NEED.sets.get(t.id), C.need)))
+    && (!C.stand.length || (NEED.stand?.has(t.id) && C.stand.every((r) => (NEED.stand.get(t.id).get(r.id) || 0) >= r.min))));
   const [k, d] = C.order.split(':');
   const val = (t) => (k === 'ratio' ? ratioOf(t) : k === 'left' ? leftMin(t.left) : t[k]);
   const sign = d === 'asc' ? 1 : -1;
@@ -130,6 +159,25 @@ function filtered() {
     return (x - y) * sign;
   });
 }
+// 声望筛选：选势力和最低声望，可以加几条（都满足才显示）；数据来自藏宝阁角色快照里对全部 NPC 势力的声望
+let FACTIONS = null;   // [[势力ID, 名称], …]
+const STAND_MINS = [-4.99, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+const standLabel = (v) => (v < 0 ? '> -5' : '≥ ' + v);
+function standFilterHtml() {
+  if (!FACTIONS) {
+    ctx.npcNames?.().then((N) => { FACTIONS = [...(N.factions || [])].sort((a, b) => String(a[1]).localeCompare(String(b[1]), 'zh-CN')); renderSide(); }).catch(() => { FACTIONS = []; });
+    FACTIONS = [];
+  }
+  return `<div class="ind-side-section bz-side-form bz-need">
+    <h4>势力声望${C.stand.length ? '<button class="link-btn" data-cbg-stand-clear>清空</button>' : ''}</h4>
+    ${C.stand.length ? `<div class="bz-chips">${C.stand.map((r, i) => `<span class="bz-chip">${esc(r.n)} ${standLabel(r.min)}<button type="button" data-cbg-stand-del="${i}" aria-label="移除" title="移除">×</button></span>`).join('')}</div>` : ''}
+    <div class="bz-need-skill"><select class="input" data-cbg-stand-f aria-label="势力">${FACTIONS.map(([id, n]) => `<option value="${id}">${esc(n)}</option>`).join('')}</select>
+      <select class="input" data-cbg-stand-v aria-label="最低声望">${STAND_MINS.map((v) => `<option value="${v}"${v === 5 ? ' selected' : ''}>${standLabel(v)}</option>`).join('')}</select>
+      <button type="button" class="btn btn-sm" data-cbg-stand-add title="只看对这个势力的声望达到的角色">添加</button></div>
+  </div>`;
+}
+function setStand(list) { C.stand = list; save(); if (C.view !== 'list') go('#bazaar'); else { loadNeed(); refreshList(); } }
+
 function renderSide() {
   const counts = { all: C.items.length };
   for (const t of C.items) counts[t.status] = (counts[t.status] || 0) + 1;
@@ -143,6 +191,7 @@ function renderSide() {
       <div class="bz-range"><input class="input" type="number" min="0" step="any" data-cbg-sp="spMin" value="${esc(C.spMin)}" placeholder="最低"><i>~</i><input class="input" type="number" min="0" step="any" data-cbg-sp="spMax" value="${esc(C.spMax)}" placeholder="最高"></div>
     </div>
     ${BS.needHtml(C.need, C.need.length ? (NEED.sets ? `已读取 ${NEED.sets.size} 个角色的技能${NEED.pending ? `，还有 ${NEED.pending} 个正在后台读取` : ''}` : '正在读取技能数据…') : '按藏宝阁里各角色的技能等级判断')}
+    ${standFilterHtml()}
     <div class="ind-side-section bz-tips">
       <h4>交易须知</h4>
       <ul>
@@ -168,7 +217,7 @@ function listPage() {
 function listHtml() {
   if (C.error && !C.items.length) return `<div class="empty-state"><p>读取失败：${esc(C.error)}</p><button class="btn btn-sm" data-cbg-retry>重试</button></div>`;
   if (!C.items.length && C.loading) return skPage({ rows: 10 });
-  if (C.need.length && !NEED.sets) return NEED.err ? '<div class="empty-state"><p>技能数据读取失败</p><button class="btn btn-sm" data-cbg-retry>重试</button></div>' : '<div class="empty-state"><p>正在读取各角色的技能数据…</p></div>';
+  if (filtering() && !NEED.sets) return NEED.err ? '<div class="empty-state"><p>技能数据读取失败</p><button class="btn btn-sm" data-cbg-retry>重试</button></div>' : '<div class="empty-state"><p>正在读取各角色的技能数据…</p></div>';
   const list = filtered();
   return `<div class="bz-count text-muted">显示 ${list.length} / ${C.items.length} 个角色${C.loading ? ' · 刷新中…' : ''}</div>
     ${list.length ? `<div class="bz-list">${list.map(rowHtml).join('')}</div>` : '<div class="empty-state"><p>没有符合条件的角色，可以放宽筛选</p></div>'}
@@ -228,6 +277,7 @@ async function openDetail(sn) {
   valueHtml(d).then((html) => { const v = $('cbgValue'); if (v && C.sn === sn) v.innerHTML = '<h4>估价</h4>' + html; });
   loadAssets(d).then((A) => {
     if (C.sn !== sn || C.view !== 'detail') return;
+    C.cur = { d, A };
     $('cbgAssets').outerHTML = assetsHtml(d, A);
     $('cbgShips') && ($('cbgShips').outerHTML = shipsHtml(d, A));
     $('cbgItems') && ($('cbgItems').outerHTML = itemsHtml(d, A));
@@ -294,9 +344,14 @@ async function loadAssets(d) {
   let P = { get: () => null };
   if (ids.length) P = await ctx.hubPrices(ids).catch(() => P);
   // 中间价：（最低卖价 + 最高收价）÷ 2；只有一边有单时用那一边
-  const unit = (id) => {
+  const market = (id) => {
     const p = P.get(Number(id)) || {};
     return { sell: p.sell ?? null, buy: p.buy ?? null, mid: p.sell != null && p.buy != null ? (p.sell + p.buy) / 2 : p.sell ?? p.buy ?? null };
+  };
+  // 自己填了单价的按填的算（卖单 / 买单 / 中间价都用它）
+  const unit = (id) => {
+    const c = C.cprice[id];
+    return c > 0 ? { sell: c, buy: c, mid: c, custom: true } : market(id);
   };
   const sum = (list) => {
     const r = { sell: 0, buy: 0, mid: 0, n: 0, miss: 0 };
@@ -308,7 +363,7 @@ async function loadAssets(d) {
     }
     return r;
   };
-  return { hub: HUB_NAME, unit, sum };
+  return { hub: HUB_NAME, market, unit, sum };
 }
 // 上面三块：ISK + 资产按吉他卖单 / 中间价 / 买单的合计（附每 1 元）；中间一条按中间价的占比；下面钱包、舰船、物品三行，金额和上面三块对齐
 function assetsHtml(d, A) {
@@ -335,7 +390,36 @@ function assetsHtml(d, A) {
       <div class="bz-av-total"><b>ISK + 资产</b><span>按${esc(A.hub)}价格折算</span></div>${tiles}
       ${bar ? `<div class="bz-av-bar">${bar}</div>` : ''}
       ${rows}
-    </div></div>`;
+    </div>${rateHtml(d, total.mid)}${customHtml(d, A)}</div>`;
+}
+// 1 元 = 多少 ISK：ISK + 资产（中间价）折成人民币，扣掉后每百万技能点多少元
+const netRatio = (d, iskTotal) => (C.rate && d.price != null && d.total_sp ? (d.price - iskTotal / C.rate) / (d.total_sp / 1e6) : null);
+function rateHtml(d, iskTotal) {
+  const rmb = C.rate ? iskTotal / C.rate : null, net = netRatio(d, iskTotal);
+  return `<div class="bz-av-rate">
+    <label><span>1 元 =</span><input type="text" class="pi-input" data-cbg-rate value="${esc(iskAmount(C.rate))}" placeholder="例如 5000万" autocomplete="off" aria-label="1 元等于多少 ISK"><span>ISK</span></label>
+    ${rmb != null ? `<span>ISK + 资产（中间价）折合 <b>${yuan(rmb)}</b></span>` : ''}
+    ${net != null ? `<span>扣掉资产后 <b class="bz-ratio">${net.toFixed(1)} 元/百万SP</b></span>` : ''}</div>`;
+}
+// 交易中心没有行情的物品（和自己填过单价的）：可以自己填单价
+function customHtml(d, A) {
+  const all = new Map();
+  const add = (id, name, n) => { if (!id) return; const x = all.get(id) || { name, n: 0 }; x.n += n; all.set(id, x); };
+  for (const s of d.ships || []) { add(s.type, s.name, 1); for (const [k] of SLOTS) for (const [id, name] of s.slots?.[k] || []) add(id, name, 1); }
+  for (const [id, name, n] of d.items || []) add(id, name, n || 1);
+  const list = [...all].filter(([id]) => A.market(id).mid == null || C.cprice[id] > 0);
+  if (!list.length) return '';
+  return `<div class="bz-av-cp"><h4>没有行情的物品：自己填单价</h4>
+    ${list.map(([id, x]) => `<label class="bz-av-cp-row"><img src="https://images.evetech.net/types/${id}/icon?size=32" alt="" width="20" height="20" loading="lazy">
+      <span>${esc(x.name)}${x.n > 1 ? ` ×${ctx.formatNumber(x.n)}` : ''}</span>
+      <input type="text" class="pi-input" data-cbg-cp="${id}" value="${esc(iskAmount(C.cprice[id]))}" placeholder="单价 ISK" autocomplete="off" aria-label="单价 ISK"></label>`).join('')}</div>`;
+}
+function redrawAssets() {
+  const cur = C.cur;
+  if (!cur || C.view !== 'detail' || C.sn !== cur.d.id) return;
+  $('cbgAssets') && ($('cbgAssets').outerHTML = assetsHtml(cur.d, cur.A));
+  $('cbgShips') && ($('cbgShips').outerHTML = shipsHtml(cur.d, cur.A));
+  $('cbgItems') && ($('cbgItems').outerHTML = itemsHtml(cur.d, cur.A));
 }
 function itemsHtml(d, A) {
   if (!d.items?.length) return '';
@@ -422,11 +506,29 @@ function bind() {
     if (train && C.ana) { BS.setTrainShip(Number(train.dataset.bzTrain)); C.ana.tab = 'train'; renderAna(); return; }
     if (t.closest('[data-cbg-retry]')) { NEED.err = false; NEED.at = 0; loadNeed(); fetchList(false); return; }
     if (t.closest('[data-cbg-clear]')) { C.q = ''; $('bazaarSearch').value = ''; render(); return; }
+    const sd = t.closest('[data-cbg-stand-del]');
+    if (sd) { setStand(C.stand.filter((_, i) => i !== Number(sd.dataset.cbgStandDel))); return; }
+    if (t.closest('[data-cbg-stand-clear]')) { setStand([]); return; }
+    if (t.closest('[data-cbg-stand-add]')) {
+      const box = t.closest('.bz-need-skill');
+      const f = box.querySelector('[data-cbg-stand-f]'), id = Number(f.value), min = Number(box.querySelector('[data-cbg-stand-v]').value);
+      if (!id) return;
+      setStand([...C.stand.filter((r) => r.id !== id), { id, min, n: f.selectedOptions[0]?.textContent || '#' + id }]);
+      return;
+    }
     if (t.closest('[data-cbg-back]')) { if (C.fromList) { C.fromList = false; history.back(); } else go('#bazaar'); }
   });
   view.addEventListener('change', (e) => {
     const t = e.target;
     if (t.matches('[data-cbg-order]')) { C.order = t.value; save(); if (C.view !== 'list') go('#bazaar'); else render(); return; }
-    if (t.matches('[data-cbg-sp]')) { C[t.dataset.cbgSp] = t.value; save(); if (C.view === 'list') refreshList(); }
+    if (t.matches('[data-cbg-sp]')) { C[t.dataset.cbgSp] = t.value; save(); if (C.view === 'list') refreshList(); return; }
+    if (t.matches('[data-cbg-rate], [data-cbg-cp]')) {
+      const v = parseIskAmount(t.value);
+      if (v == null) { ctx.showToast('金额认不出来：可以写 5亿、3000万、500m、2.5b', 'error'); return; }
+      if (t.matches('[data-cbg-rate]')) C.rate = v;
+      else if (v > 0) C.cprice[t.dataset.cbgCp] = v;
+      else Reflect.deleteProperty(C.cprice, t.dataset.cbgCp);
+      save(); redrawAssets();
+    }
   });
 }

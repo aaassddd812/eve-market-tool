@@ -77,6 +77,7 @@ export function initLp(context) {
   if (F.tDir !== 'asc' && F.tDir !== 'desc') F.tDir = T_SORT_DIR[F.tSort];
   if (F.tab === 'trade' && !TRADE_URL) F.tab = 'store';
   for (const k of ['sellPct', 'buyPct']) F[k] = PCTS.includes(Number(F[k])) ? Number(F[k]) : 0;
+  if (!VOL_MINS.some(([v]) => v === F.volMin)) F.volMin = '';
   // 个人中心切换角色：「我的 LP」重新读取
   window.addEventListener('eve-account-change', () => { S.mine = null; S.mineError = null; });
 }
@@ -539,16 +540,25 @@ function filterBar(qKey, extra = '') {
       <div class="search-box lp-search"><svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
         <input type="search" data-lp-q="${qKey}" placeholder="筛选兑换品" value="${ctx.esc(S[qKey])}" spellcheck="false" aria-label="筛选兑换品"></div>
       <div class="pi-inline"><span>类型</span>${seg('kind', [['all', '全部'], ['item', '物品'], ['bp', '蓝图']], F.kind)}</div>
+      <div class="pi-inline"><span>日均成交</span><select class="pi-input" data-lp-vol-min aria-label="按交易中心日均成交筛选">${VOL_MINS.map(([v, l]) => `<option value="${v}"${F.volMin === v ? ' selected' : ''}>${l}</option>`).join('')}</select></div>
       ${extra}
     </div>`;
 }
 
 const kindOk = (o) => F.kind === 'all' || (F.kind === 'bp' ? !!o.bp : !o.bp);
+// 按交易中心日均成交筛掉冷门兑换品（成交量件数或成交额）；交易中心快照还没读到时先不筛
+const VOL_MINS = [['', '不限'], ['n:1', '日均 ≥ 1 件'], ['n:10', '日均 ≥ 10 件'], ['n:100', '日均 ≥ 100 件'],
+  ['isk:1e7', '日均成交额 ≥ 1000 万'], ['isk:1e8', '日均成交额 ≥ 1 亿'], ['isk:1e9', '日均成交额 ≥ 10 亿']];
+function volOk(o) {
+  if (!F.volMin || !S.mkt) return true;
+  const [k, min] = F.volMin.split(':'), v = volOf(o);
+  return (k === 'isk' ? v.isk : v.daily) >= Number(min);
+}
 
 // ---------- LP 商店 ----------
 function storeRows() {
   const ids = D.data.stores[F.corp] || [];
-  return sortRows(ids.map(offer).filter((o) => kindOk(o) && matchQ(o, S.q)).map((o) => ({ o, v: valueOf(o) })));
+  return sortRows(ids.map(offer).filter((o) => kindOk(o) && volOk(o) && matchQ(o, S.q)).map((o) => ({ o, v: valueOf(o) })));
 }
 
 function renderStore(body) {
@@ -581,7 +591,7 @@ function rankRows() {
   const list = [];
   for (const id of Object.keys(D.data.offers)) {
     const o = offer(id);
-    if (!o.lp || !kindOk(o) || !matchQ(o, S.rankQ)) continue;
+    if (!o.lp || !kindOk(o) || !volOk(o) || !matchQ(o, S.rankQ)) continue;
     if (fac && !(D.corpsByOffer.get(o.id) || []).some((c) => D.corpById.get(c)?.faction === fac)) continue;
     list.push({ o, v: valueOf(o) });
   }
@@ -1109,6 +1119,7 @@ function onClick(e) {
 function onChange(e) {
   if (e.target.matches('[data-lp-times]')) { setTimes(e.target.dataset.lpTimes, Number(e.target.value), e.target); return; }
   if (e.target.matches('[data-lp-faction]')) { F.faction = e.target.value; save(); refreshBody(); return; }
+  if (e.target.matches('[data-lp-vol-min]')) { F.volMin = e.target.value; save(); loadMkt(); refreshBody(); return; }
   if (e.target.matches('[data-lp-tax]')) {
     const v = Number(e.target.value);
     F.tax = Number.isFinite(v) ? Math.min(30, Math.max(0, v)) : 0;

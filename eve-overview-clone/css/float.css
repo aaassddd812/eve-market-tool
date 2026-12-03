@@ -108,6 +108,14 @@ html.fl-passing .fl-btn[data-fl-pass] { background: var(--accent); color: #fff; 
 .fl-two .fl-badge { min-width: 48px; text-align: center; }
 .fl-two .fl-when { grid-column: 3; grid-row: 1; justify-self: end; white-space: nowrap; margin-top: 2px; }
 .fl-two .fl-sub { grid-column: 2; min-width: 0; overflow-wrap: anywhere; color: var(--text-2); }
+/* 击杀预警第二行受害者名字前的声望小标（主页面 standings.js 生成，颜色同主页面；中立不标） */
+.st-badge { display: inline-block; width: 13px; height: 13px; margin-right: 4px; font-style: normal; vertical-align: -2px; }
+.st-badge svg { display: block; width: 100%; height: 100%; }
+.st-corp { color: #16a34a; }
+.st-alliance, .st-excellent { color: #1d4ed8; }
+.st-good { color: #3b82f6; }
+.st-bad { color: #f97316; }
+.st-terrible { color: #dc2626; }
 .fl-isk { font-weight: 600; font-variant-numeric: tabular-nums; }
 /* 日志预警里认出的人名：点了看他的击杀记录 */
 .fl-pilot { color: var(--accent); cursor: pointer; text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--accent) 45%, transparent); text-underline-offset: 2px; }

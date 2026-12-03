@@ -44,8 +44,35 @@ if (bc) {
     $('fdTitle').textContent = m.title || '详情';
     document.title = (m.title || '详情') + ' · EVE';
     $('fdBody').innerHTML = m.html || '';
+    foldSections($('fdBody').querySelector('.kb-float'));
     $('fdBody').scrollTop = 0;
   };
+}
+
+// 人物详情的各节（生涯统计、最近 30 天、活跃时间、历史军团、舰船）点标题可以收起，方便直接看下面的击杀记录；
+// 收起的按小节名记在本机，下次打开谁都还是收起的（和主窗口人物页的折叠分开记）。标题带 data-nofold 的不折叠
+const FOLD_KEY = 'eve-float-fold';
+function foldedSet() { try { return new Set(JSON.parse(localStorage.getItem(FOLD_KEY) || '[]')); } catch { return new Set(); } }
+function foldSections(box) {
+  if (!box) return;
+  const closed = foldedSet();
+  for (const h of [...box.querySelectorAll(':scope > h4.info-section-title:not([data-nofold])')]) {
+    const key = (h.firstChild?.textContent || h.textContent).trim();
+    const det = document.createElement('details');
+    det.className = 'kb-fold' + (h.classList.contains('section-gap') ? ' section-gap' : '');
+    det.open = !closed.has(key);
+    const sum = document.createElement('summary');
+    h.before(det);
+    h.classList.remove('section-gap');
+    sum.append(h);
+    det.append(sum);
+    while (det.nextSibling && !(det.nextSibling.nodeType === 1 && det.nextSibling.matches('h4.info-section-title, details.kb-fold'))) det.append(det.nextSibling);
+    det.addEventListener('toggle', () => {
+      const set = foldedSet();
+      if (det.open) set.delete(key); else set.add(key);
+      try { localStorage.setItem(FOLD_KEY, JSON.stringify([...set])); } catch { /* 隐私模式 */ }
+    });
+  }
 }
 
 // 交给主窗口：桌面版把主窗口切到前面

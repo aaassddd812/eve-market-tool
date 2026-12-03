@@ -1479,8 +1479,10 @@ export async function charDetail(id) {
   const P = entityParts('character', id, d);
   return {
     title: d.info.name || d.stats.name || partyName(id),
-    html: `<div class="kb-float">${P.head}${P.lifetime}${P.recent}${P.activity}${P.corpHistory}${P.ships}
-      <h4 class="info-section-title section-gap">最近击杀记录</h4>${feedTable(feed.kills, { me: { key: 'character_id', id } })}</div>`
+    // 各节标题在悬浮窗里可以点了折叠（float-detail.js），最近击杀记录不折叠
+    html: `<div class="kb-float">${P.head}${P.lifetime}${P.recent}${P.activity}${P.corpHistory}
+      ${/kb-mini-panel/.test(P.ships) ? `<h4 class="info-section-title section-gap">舰船<small>（最近 30 天）</small></h4>${P.ships}` : ''}
+      <h4 class="info-section-title section-gap" data-nofold>最近击杀记录</h4>${feedTable(feed.kills, { me: { key: 'character_id', id } })}</div>`
   };
 }
 

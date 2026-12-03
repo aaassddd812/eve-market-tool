@@ -113,7 +113,7 @@ function killRow(a, isNew) {
   // 旧版主页面推来的只有整句（zh / en）
   const head = a.sub ? `<b translate="no">${esc(a.place)}</b>${a.near ? `<span translate="no">${esc(EN ? ` (${a.near.en})` : `（${a.near.zh}）`)}</span>` : ''}${a.ship ? ` · <span translate="no">${esc(a.ship)}</span>` : ''}${a.val ? ` · <b class="fl-isk" translate="no">${esc(a.val)}</b>` : ''}`
     : `<span translate="no">${esc(EN ? a.en : a.zh)}</span>`;
-  const sub = [a.sub ? `<span translate="no">${esc(L(a.sub))}</span>` : a.value ? `<b translate="no">${esc(a.value)}</b>` : '', a.muted ? '<span>离线未提醒</span>' : ''].filter(Boolean).join(' · ');
+  const sub = [a.sub ? `${a.vb || ''}<span translate="no">${esc(L(a.sub))}</span>` : a.value ? `<b translate="no">${esc(a.value)}</b>` : '', a.muted ? '<span>离线未提醒</span>' : ''].filter(Boolean).join(' · ');
   return `<li class="fl-kill fl-two${a.tone ? ' ' + a.tone : ''}${isNew ? ' new' : ''}${a.open ? ' click' : ''}"${a.open ? ` data-fl-kill="${a.id}"` : ''}>
     <span class="fl-badge">${esc(a.badge)}</span>
     <span class="fl-main">${head}</span>

@@ -111,7 +111,7 @@ const floatItem = (a) => ({
   place: a.systemName || '', ship: a.hourly ? '' : a.ship || '', val: a.value ? ctx.formatISK(a.value) : '',
   // 标签不是跳数的（高价值、人物关注、星域）跳数写在星系后面
   near: (a.big || a.watch || a.region) && a.jumps != null ? { zh: a.jumps === 0 ? '本星系' : a.jumps + ' 跳', en: jumpsEn(a.jumps) } : null,
-  sub: floatSub(a),
+  sub: floatSub(a), vb: a.vEnt && !a.hourly ? ST.badge(a.vEnt) : '',   // vb：受害者声望小标（蓝加 / 红减，中立不标）
   who: a.victim || '', hist: a.hist ? floatHist(a.hist, a.id) : null
 });
 // 第二行：「Zu Tsang 被 12 人击杀（敌对 3）」；人物关注写关注的是谁；星域监控、高价值播报前面带星域

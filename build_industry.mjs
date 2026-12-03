@@ -64,7 +64,7 @@ const res = {};
 const bpByProduct = new Map();
 const inventionRaw = [];
 await eachLine("blueprints", (o) => {
-  const bpid = bpid ?? o._key;   // 新版 SDE（3698585 起）去掉了 blueprintTypeID，只留 _key
+  const bpid = o.blueprintTypeID ?? o._key;   // 新版 SDE（3698585 起）去掉了 blueprintTypeID，只留 _key
   const bpType = types.get(bpid);
   if (!bpType || bpType.published === false) return;
   for (const [act, code] of [["manufacturing", "m"], ["reaction", "r"]]) {
@@ -88,6 +88,7 @@ await eachLine("blueprints", (o) => {
 // 发明：T1 蓝图 -> T2 蓝图
 const inv = {};
 for (const o of inventionRaw) {
+  const bpid = o.blueprintTypeID ?? o._key;
   const a = o.activities.invention;
   for (const p of a.products) {
     if (!bpByProduct.has(p.typeID)) continue;

@@ -37,7 +37,7 @@
   GET /api/kb/bazaar/cbg                      晨曦：网易藏宝阁在售与公示期角色（缓存 10 分钟）
   GET /api/kb/bazaar/cbg/detail?id=           藏宝阁角色详情：技能、钱包、安全等级、军团历史、舰船与装配、展示的物品、对各 NPC 势力的声望
   GET /api/kb/bazaar/skillset                 宁静：索引里各帖技能展示角色的技能等级（列表按「能开什么船 / 技能几级」筛选）
-  GET /api/kb/bazaar/cbg/skillset             晨曦：藏宝阁各角色的技能等级（后台每 10 分钟补齐）
+  GET /api/kb/bazaar/cbg/skillset             晨曦：藏宝阁各角色的技能等级与对 NPC 势力的声望（后台每 10 分钟补齐）
   GET /api/kb/bazaar/sale?server=infinity     曙光：玩家自挂的在售角色（POST /api/kb/bazaar/sale/save|delete 带 ESI 令牌挂售 / 下架）
   GET /api/kb/bazaar/sale/detail?server=&id=  自挂角色详情（服务器从 ESI 读取的技能、钱包等快照）
   GET /api/kb/bazaar/sale/skillset?server=    自挂角色的技能等级
@@ -3587,7 +3587,7 @@ class Cbg:
     def __init__(self):
         self.cache = {}
         self.lock = threading.Lock()
-        self.skills = {}   # 订单号 -> [角色ID, 角色名, 总技能点, "技能ID:等级,…"]（列表按技能要求筛选用）
+        self.skills = {}   # 订单号 -> [角色ID, 角色名, 总技能点, "技能ID:等级,…", "势力ID:声望,…"]（列表按技能要求、声望筛选用）
         self.ids = []      # 最近一次列表里的订单号
 
     def start(self):
@@ -3678,8 +3678,11 @@ class Cbg:
         slot = lambda s, k: [[x.get("itemTypeId"), x.get("itemTypeName")] for x in s.get(k) or []]
         total = (d.get("totalAllocatedSkillPoint") or 0) + (d.get("totalUnallocatedSkillPoint") or 0)
         sk = ",".join(f"{x['skillTypeId']}:{x.get('level') or 0}" for g in d.get("learnedSkills") or [] for x in g.get("skills") or [] if x.get("skillTypeId"))
+        # 对 NPC 势力的声望（不为 0 的）：「势力ID:声望,…」，列表按声望筛选用
+        st = ",".join(f"{x['factionId']}:{round(float(x.get('standing') or 0), 2)}" for x in d.get("allNpcFactionStandings") or []
+                      if x.get("factionId") and float(x.get("standing") or 0))
         with self.lock:
-            self.skills[sn] = [d.get("characterId"), d.get("characterName"), total, sk]
+            self.skills[sn] = [d.get("characterId"), d.get("characterName"), total, sk, st]
         return {"id": sn, "url": f"{CBG}/cbg/query.py?act=detail&serverid=1&game_ordersn={sn}", "source": "网易藏宝阁",
                 "name": d.get("characterName"), "character_id": d.get("characterId"), "price": float(price.group(1)) if price else None,
                 "status": dd.get("状态"), "left": dd.get("出售剩余时间") or dd.get("公示剩余时间"), "seller": dd.get("卖家"),

@@ -345,10 +345,8 @@ async function loadParts(kind) {
   if (fails >= 3 && run === P.run) P.stop.add(kind);
   if (run === P.run) { P.busy = ''; if (live()) renderBody(); }
 }
-// ESI 合同 -> 和公开合同同样的一行
-function esiRow(c) {
-  const { formatISK } = ctx;
-  const [st, label] = esiStatus(c);
+// ESI 合同的价格与估值（列表和排序共用）：value 为 undefined = 物品还在读
+function esiCalc(c) {
   const got = P.got.get(c.contract_id);
   const items = got?.items?.map((i) => [i.type_id, i.quantity, i.is_included, i.is_blueprint_copy]);
   const val = (list) => list.reduce((s, [t, q, , bpc]) => s + (bpc ? 0 : unitPrice(t) * q), 0);
@@ -357,9 +355,6 @@ function esiRow(c) {
   const main = given.reduce((best, i) => (!best || unitPrice(i[0]) * i[1] > unitPrice(best[0]) * best[1] ? i : best), null)?.[0];
   const top = got?.bids?.length ? Math.max(...got.bids.map((b) => b.amount)) : 0;
   const price = c.type === 'courier' ? c.reward : c.type === 'auction' ? top || c.price : c.price || c.reward;
-  const priceSub = c.type === 'courier' ? '抵押 ' + formatISK(c.collateral)
-    : c.type === 'auction' ? (top ? `${got.bids.length} 次出价` : '起拍价') + (c.buyout ? ' · 一口价 ' + formatISK(c.buyout) : '')
-      : !c.price && c.reward ? '收购报酬' : '';
   // 估值：提供物品；只索取物品（收购合同）时为索取物品的估值。undefined = 还在读
   const priced = P.price && items;
   let value, valueSub = '';
@@ -371,6 +366,16 @@ function esiRow(c) {
     else if (want.length) { value = val(want); valueSub = '索取物品'; }
     else value = 0;
   }
+  return { got, items, given, main, top, price, value, valueSub };
+}
+// ESI 合同 -> 和公开合同同样的一行
+function esiRow(c, d = esiCalc(c)) {
+  const { formatISK } = ctx;
+  const [st, label] = esiStatus(c);
+  const { got, items, given, main, top, price, value, valueSub } = d;
+  const priceSub = c.type === 'courier' ? '抵押 ' + formatISK(c.collateral)
+    : c.type === 'auction' ? (top ? `${got.bids.length} 次出价` : '起拍价') + (c.buyout ? ' · 一口价 ' + formatISK(c.buyout) : '')
+      : !c.price && c.reward ? '收购报酬' : '';
   const end = c.type === 'courier' && c.end_location_id && c.end_location_id !== c.start_location_id ? c.end_location_id : null;
   return rowHtml({ type: c.type, title: c.title, volume: c.volume, items, main_type: main, n_items: given.length }, {
     attr: `data-ct-esi="${c.contract_id}"`, price, priceSub, value, valueSub,
@@ -381,9 +386,23 @@ function esiRow(c) {
     time: `<span>${esc(ago(c.date_issued))}</span><span class="cell-sub">${c.status === 'outstanding' ? esc(left(c.date_expired)) : esc(fmtTime(c.date_completed || c.date_accepted || c.date_expired))}</span>`
   });
 }
+// 我的合同也能按物品筛选、排序（和公开合同同样的选项；没有值的排在最后）。物品在后台逐份读，读到一批筛一批
 function esiRows(list) {
   const q = S.q.toLowerCase();
-  return list.filter((c) => (!S.type || c.type === S.type) && (!q || (c.title || '').toLowerCase().includes(q))).map(esiRow).join('');
+  const ids = S.itemIds && new Set(S.itemIds);
+  const hasItem = (c) => P.got.get(c.contract_id)?.items?.some((i) => i.is_included && ids.has(i.type_id));
+  const rows = list.filter((c) => (!S.type || c.type === S.type) && (!q || (c.title || '').toLowerCase().includes(q)) && (!ids || hasItem(c)))
+    .map((c) => ({ c, d: esiCalc(c) }));
+  const sort = S.sort || 'issued';
+  const key = ({ c, d }) => {
+    const v = sort === 'issued' ? Date.parse(c.date_issued) : sort === 'expires' ? Date.parse(c.date_expired)
+      : sort === 'price' ? d.price : sort === 'value' ? d.value || null : d.value && d.price ? d.price / d.value : null;
+    return Number.isFinite(v) ? v : null;
+  };
+  const dir = S.order === 'asc' ? 1 : -1;
+  rows.forEach((r) => { r.k = key(r); });
+  rows.sort((a, b) => (a.k == null) - (b.k == null) || (a.k == null ? 0 : (a.k - b.k) * dir) || b.c.contract_id - a.c.contract_id);
+  return rows.map(({ c, d }) => esiRow(c, d)).join('');
 }
 
 // ---------------- 页面
@@ -473,16 +492,16 @@ function renderFilters() {
   const box = $('ctFilters');
   if (!box) return;
   const pub = isPublic();
-  const sorts = SORTS[S.tab === 'open' ? 'open' : 'ended'];
+  const sorts = SORTS[S.tab === 'open' || !pub ? 'open' : 'ended'];
   box.innerHTML = `
     <label class="select-wrap"><select data-ct-type aria-label="合同类型"><option value="">全部类型</option>${['item_exchange', 'auction', 'courier'].map((t) => `<option value="${t}"${S.type === t ? ' selected' : ''}>${TYPE_ZH[t]}</option>`).join('')}</select></label>
-    ${pub ? `${regionPicker()}
+    ${pub ? regionPicker() : ''}
     <div class="search-box ct-search"><svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
-      <input type="search" data-ct-item placeholder="物品名称" value="${esc(S.item)}" autocomplete="off" aria-label="按物品筛选"></div>` : ''}
+      <input type="search" data-ct-item placeholder="物品名称" value="${esc(S.item)}" autocomplete="off" aria-label="按物品筛选"></div>
     <div class="search-box ct-search"><svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
       <input type="search" data-ct-q placeholder="合同标题" value="${esc(S.q)}" autocomplete="off" aria-label="按合同标题筛选"></div>
-    ${pub ? `<label class="select-wrap"><select data-ct-sort aria-label="排序">${sorts.map(([k, l]) => `<option value="${k}"${(S.sort || sorts[0][0]) === k ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
-    <button type="button" class="btn btn-ghost ct-order" data-ct-order title="${S.order === 'asc' ? '从小到大' : '从大到小'}">${S.order === 'asc' ? '↑' : '↓'}</button>` : ''}
+    <label class="select-wrap"><select data-ct-sort aria-label="排序">${sorts.map(([k, l]) => `<option value="${k}"${(S.sort || sorts[0][0]) === k ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
+    <button type="button" class="btn btn-ghost ct-order" data-ct-order title="${S.order === 'asc' ? '从小到大' : '从大到小'}">${S.order === 'asc' ? '↑' : '↓'}</button>
     <span class="toolbar-spacer"></span>
     <button type="button" class="btn btn-ghost" data-ct-reload>刷新</button>`;
   if (S.rpOpen) placePop();
@@ -521,7 +540,9 @@ function renderBody() {
     : S.tab === 'corp' ? '<p class="text-muted ct-note">仅 30 天内的合同与进行中的快递</p>'
       : '<p class="text-muted ct-note">仅 30 天内的合同</p>';
   const rows = esiRows(st.list);
-  box.innerHTML = note + (rows ? `<div class="table-scroll"><table class="pc-mini-table ct-table">${tableHead(false)}<tbody>${rows}</tbody></table></div>` : '<p class="text-muted">没有合同</p>');
+  const none = S.itemIds && !S.itemIds.length ? `没有找到名称包含「${esc(S.item)}」的物品`
+    : S.itemIds && P.busy === S.tab ? '正在读取合同物品…' : S.itemIds || S.q || S.type ? '没有符合条件的合同' : '没有合同';
+  box.innerHTML = note + (rows ? `<div class="table-scroll"><table class="pc-mini-table ct-table">${tableHead(false)}<tbody>${rows}</tbody></table></div>` : `<p class="text-muted">${none}</p>`);
   // 后台读物品算估值（已在读这一页就不重复开始）
   const stale = P.region && P.region !== ctx.valuation.region().id;
   if (P.busy !== S.tab && !P.stop.has(S.tab) && (stale || st.list.some((c) => partsOk(c) && !P.got.has(c.contract_id)))) loadParts(S.tab);
@@ -709,13 +730,13 @@ export async function showContracts() {
     if (tab && !tab.disabled) {
       const was = isPublic();
       S.tab = tab.dataset.ctTab;
-      if (isPublic() && (!was || S.sort)) S.sort = '';
+      if (isPublic() !== was || (isPublic() && S.sort)) S.sort = '';   // 公开合同各页的排序项不同；我的合同三页共用
       save(); renderTabs(); renderFilters();
       if (isPublic()) loadPublic(); else renderBody();
       return;
     }
     if (e.target.closest('[data-ct-more]')) { loadPublic(true); return; }
-    if (e.target.closest('[data-ct-order]')) { S.order = S.order === 'asc' ? 'desc' : 'asc'; renderFilters(); loadPublic(); return; }
+    if (e.target.closest('[data-ct-order]')) { S.order = S.order === 'asc' ? 'desc' : 'asc'; renderFilters(); if (isPublic()) loadPublic(); else renderBody(); return; }
     if (e.target.closest('[data-ct-reload]')) {
       if (isPublic()) { loadPublic(); return; }
       // 刷新：之前读失败的物品也重新读
@@ -743,7 +764,7 @@ export async function showContracts() {
   main.addEventListener('change', (e) => {
     const t = e.target;
     if (t.matches('[data-ct-type]')) { S.type = t.value; save(); if (isPublic()) loadPublic(); else renderBody(); }
-    else if (t.matches('[data-ct-sort]')) { S.sort = t.value; loadPublic(); }
+    else if (t.matches('[data-ct-sort]')) { S.sort = t.value; if (isPublic()) loadPublic(); else renderBody(); }
   });
   let timer = 0;
   main.addEventListener('input', (e) => {
@@ -755,7 +776,7 @@ export async function showContracts() {
       if (t.matches('[data-ct-q]')) { S.q = t.value.trim(); if (isPublic()) loadPublic(); else renderBody(); return; }
       S.item = t.value.trim();
       S.itemIds = await matchItems(S.item);
-      loadPublic();
+      if (isPublic()) loadPublic(); else renderBody();
     }, 350);
   });
   // 点星域选择框以外的地方收起

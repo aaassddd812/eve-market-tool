@@ -534,9 +534,33 @@ export function meets(data, have, reqs) {
   });
 }
 const PRESETS = [[30, '泰坦'], [659, '超级航母'], [485, '无畏舰'], [547, '航空母舰'], [1538, '战力辅助舰'], [898, '黑隐特勤舰'], [900, '掠夺舰'], [883, '旗舰级工业舰'], [941, '工业指挥舰'], [543, '采掘者']];
+// ---------- 技能要求方案 ----------
+// 可以存几套技能要求（比如方案 1 泰坦、方案 2 长须鲸），点一下切换，当前方案的条件就是列表的筛选条件；
+// 方案存在本机，宁静论坛、晨曦藏宝阁、自挂角色共用。各页面自己记的条件 = 当前方案的条件（显示时以页面的为准）
+const PLAN_KEY = 'eve-bazaar-plans-v1';
+const PLANS = (() => {
+  try {
+    const p = JSON.parse(localStorage.getItem(PLAN_KEY) || 'null');
+    if (p && Array.isArray(p.list) && p.list.length) return { cur: Math.min(Math.max(0, Number(p.cur) || 0), p.list.length - 1), list: p.list.map((x) => (Array.isArray(x) ? x : [])) };
+  } catch { /* 读不到就从一个方案开始 */ }
+  return { cur: 0, list: [[]] };
+})();
+const PLAN_MAX = 8;
+function savePlans() { try { localStorage.setItem(PLAN_KEY, JSON.stringify(PLANS)); } catch { /* 隐私模式 */ } }
+function syncPlan(reqs) {
+  if (JSON.stringify(PLANS.list[PLANS.cur]) === JSON.stringify(reqs)) return;
+  PLANS.list[PLANS.cur] = reqs;
+  savePlans();
+}
+const plansHtml = () => `<div class="bz-chips bz-need-plans">${PLANS.list.map((p, i) => `<button type="button" class="bz-chip is-btn${i === PLANS.cur ? ' on' : ''}" data-bz-plan="${i}" aria-pressed="${i === PLANS.cur}">方案 ${i + 1}${p.length ? ` <small>${p.length}</small>` : ''}</button>`).join('')}
+  ${PLANS.list.length < PLAN_MAX ? '<button type="button" class="bz-chip is-btn" data-bz-plan-add title="新建一套技能要求">＋ 新方案</button>' : ''}
+  ${PLANS.list.length > 1 ? '<button type="button" class="link-btn" data-bz-plan-del>删除这个方案</button>' : ''}</div>`;
+
 export function needHtml(reqs, note) {
+  syncPlan(reqs);
   return `<div class="ind-side-section bz-side-form bz-need">
       <h4>技能要求${reqs.length ? `<button class="link-btn" data-bz-need-clear>清空</button>` : ''}</h4>
+      ${plansHtml()}
       ${reqs.length ? `<div class="bz-chips">${reqs.map((r, i) => `<span class="bz-chip${r.not ? ' is-not' : ''}">${esc(r.n)}<button type="button" data-bz-need-del="${i}" aria-label="移除" title="移除">×</button></span>`).join('')}</div>` : ''}
       <input class="input" list="bzNeedList" data-bz-need placeholder="能开的船 / 能用的装备 / 船级" autocomplete="off" aria-label="能开的船或能用的装备"><datalist id="bzNeedList"></datalist>
       <div class="bz-need-skill"><input class="input" list="bzNeedSkills" data-bz-need-skill placeholder="技能名" autocomplete="off" aria-label="技能"><datalist id="bzNeedSkills"></datalist>
@@ -549,7 +573,8 @@ export function needHtml(reqs, note) {
 }
 // 侧边栏筛选控件的事件：opts = { get() 当前条件, set(条件), data() Promise<装配数据> }
 export function bindNeed(root, opts) {
-  const add = (r) => { if (!opts.get().some((x) => x.k === r.k && x.id === r.id)) opts.set([...opts.get(), r]); else if (r.k === 'skill') opts.set(opts.get().map((x) => (x.k === 'skill' && x.id === r.id ? r : x))); };
+  const set = (reqs) => { syncPlan(reqs); opts.set(reqs); };
+  const add = (r) => { if (!opts.get().some((x) => x.k === r.k && x.id === r.id)) set([...opts.get(), r]); else if (r.k === 'skill') set(opts.get().map((x) => (x.k === 'skill' && x.id === r.id ? r : x))); };
   root.addEventListener('input', async (e) => {
     const el = e.target;
     if (!el.matches('[data-bz-need]')) return;
@@ -592,8 +617,13 @@ export function bindNeed(root, opts) {
   root.addEventListener('click', async (e) => {
     const t = e.target;
     const del = t.closest('[data-bz-need-del]');
-    if (del) { opts.set(opts.get().filter((_, i) => i !== Number(del.dataset.bzNeedDel))); return; }
-    if (t.closest('[data-bz-need-clear]')) { opts.set([]); return; }
+    if (del) { set(opts.get().filter((_, i) => i !== Number(del.dataset.bzNeedDel))); return; }
+    if (t.closest('[data-bz-need-clear]')) { set([]); return; }
+    // 方案：切换 / 新建（空的）/ 删除当前
+    const plan = t.closest('[data-bz-plan]');
+    if (plan) { syncPlan(opts.get()); PLANS.cur = Number(plan.dataset.bzPlan); savePlans(); opts.set(PLANS.list[PLANS.cur] || []); return; }
+    if (t.closest('[data-bz-plan-add]')) { syncPlan(opts.get()); PLANS.list.push([]); PLANS.cur = PLANS.list.length - 1; savePlans(); opts.set([]); return; }
+    if (t.closest('[data-bz-plan-del]') && PLANS.list.length > 1) { PLANS.list.splice(PLANS.cur, 1); PLANS.cur = Math.max(0, PLANS.cur - 1); savePlans(); opts.set(PLANS.list[PLANS.cur]); return; }
     const pre = t.closest('[data-bz-need-group]');
     if (pre) { add({ k: 'group', id: Number(pre.dataset.bzNeedGroup), n: '能开任一' + pre.textContent }); return; }
     if (!t.closest('[data-bz-need-add]')) return;

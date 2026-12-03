@@ -109,7 +109,16 @@ async function open(st, data) {
 }
 
 async function call(op, body) {
-  const r = await fetch('/api/kb/sync/' + op, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), keepalive: op === 'push' });
+  const text = JSON.stringify(body);
+  // keepalive 让关页面时的上传也能发完，但浏览器限制 keepalive 请求体最多 64KB，超过直接报 Failed to fetch、请求根本不发；
+  // 所以只有小的上传带 keepalive，大的照常发（关页面时可能发不完，下次打开再同步）
+  const keepalive = op === 'push' && new Blob([text]).size < 48 * 1024;
+  let r;
+  try {
+    r = await fetch('/api/kb/sync/' + op, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: text, keepalive });
+  } catch {
+    throw new Error('连不上服务器，请检查网络后再试');
+  }
   const d = await r.json().catch(() => ({}));
   if (!r.ok) { const e = new Error(d.error || 'HTTP ' + r.status); e.status = r.status; throw e; }
   return d;

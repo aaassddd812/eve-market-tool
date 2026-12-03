@@ -4,7 +4,7 @@
 // 绑定 ESI 后可读取 / 保存游戏内的装配（esi-fittings.read_fittings.v1 / write_fittings.v1）。
 // 智能装配（fit-auto.js）按目标与约束自动搜索装配；击杀记录装配（fit-kb.js）列出这艘船最近阵亡时的常见装配。
 // 手游模式（js/game.js）：同一个页面，数据和计算换成手游的（fit-echoes.js，对外和 fit-engine.js 一样），端游才有的功能（弹药、植入体、ESI、EFT、价格、突变、圆盘……）不显示。
-import * as FE_PC from './fit-engine.js?v=v49';
+import * as FE_PC from './fit-engine.js?v=v51';
 import * as MU from './fit-mutate.js?v=v4';
 import { initAutoFit, openAutoFit, openImplantAdvisor, counterFit, cancelCounterFit, aiAutoFit } from './fit-auto.js?v=v35';
 import { initKbFits, openKbFits, openPlazaFits, commonFit } from './fit-kb.js?v=v31';
@@ -36,7 +36,7 @@ const SETTINGS_KEY = K('eve-fit-settings');
 const CLOUD_KEY = 'eve-fit-cloud-' + SERVER.id;   // 曙光云计算：放进「云」的舰船
 const CLOUD_BW = 100;
 const ENV_KEY = 'eve-fit-env';   // 选中的天象（虫洞、风暴、泰坦天象发生器等）
-const FLEET_KEY = 'eve-fit-fleet';   // 舰队里别人给的指挥脉冲波加成 [[弹药, 强度]]
+const FLEET_KEY = 'eve-fit-fleet';   // 舰队里别人给的指挥脉冲波加成 [[弹药, 来源：'ship:船ID[:工业核心ID]' / 'basic'，见 fit-engine fleetBoost]]
 const DRAFTS_KEY = K('eve-fit-drafts');   // 每艘船上次没保存的装配（舰船 -> 装配），最多留 30 艘
 
 const TABS = [
@@ -1938,19 +1938,31 @@ function addEnv(id) {
   saveEnv([...FE.getEnv().filter((x) => { const o = F.data.env.get(x); return o && (!one || ENV_ONE[o.cat] !== one); }), id]);
 }
 
-// 舰队加成：舰队里别人开的指挥脉冲波（满技能；强度可选指挥舰 / 全部舰船里最强（旗舰）/ 普通船，前两档带心灵链接）
-// 本船自己开着、装了弹药的脉冲波也对自己生效；同一种加成只取最强的
-const FLEET_MODES = [['cs', '指挥舰'], ['max', '最强'], ['basic', '普通船']];
-const FLEET_MODE_TIP = { cs: '指挥舰 + 心灵链接，满技能（采矿、远征按能给的最强舰船）', max: '全部舰船里最强（多为旗舰）+ 心灵链接，满技能', basic: '没有舰船加成、不带心灵链接，满技能' };
+// 舰队加成：舰队里别人开的指挥脉冲波（满技能）。每行选给加成的船：按船级分组列出能给这种加成的舰船，能装工业核心的另列「船 + 核心」，
+// 都带同类最好的心灵链接（名字写在加成名下面）；「普通船」是没有舰船加成、不带心灵链接的。本船自己开着、装了弹药的脉冲波也对自己生效；同一种加成只取最强的
+function fleetSrcSelect(c, i, cur) {
+  // 来源已按强弱排好：船级、船都按各自最强的一项排，同一艘船的几项（开不同核心 / 不开）挨在一起
+  const groups = new Map();
+  for (const b of FE.fleetSources(F.data, c)) {
+    const g = type(b.ship)?.group;
+    if (!groups.has(g)) groups.set(g, new Map());
+    const ships = groups.get(g);
+    if (!ships.has(b.ship)) ships.set(b.ship, []);
+    ships.get(b.ship).push(b);
+  }
+  const opt = (v, label) => `<option value="${v}"${v === cur ? ' selected' : ''}>${app.esc(label)}</option>`;
+  return `<select class="plain-select fit-fleet-src" data-fit-fleet-src="${i}" aria-label="给加成的船">${[...groups].map(([g, ships]) => `<optgroup label="${app.esc(F.data.groups.get(g)?.name || '')}">${[...ships.values()].flat()
+    .map((b) => opt(b.src, [type(b.ship)?.name, b.core && type(b.core)?.name].filter(Boolean).join(' + '))).join('')}</optgroup>`).join('')}${opt('basic', '普通船')}</select>`;
+}
 function fleetHtml() {
   if (!F.data.dbuffs?.size) return '';
   const list = FE.getFleet();
   const own = F.fit.slots.high.filter((m) => m && m.charge && m.state === 'active' && type(m.type)?.group === FE.BURST_GROUP).length;
-  const rows = list.map(([c, mode], i) => {
-    const b = FE.fleetBoost(F.data, c, mode);
-    const by = b ? [type(b.ship)?.name, b.link && type(b.link)?.name].filter(Boolean).join(' + ') : '';
-    return `<div class="fit-slot fit-cloud-row fit-env-row"><img src="${IMG(c)}" alt="" width="28" height="28" loading="lazy"><span class="fit-slot-name">${app.esc(type(c)?.name || '')}${by ? `<small title="按这艘船给的加成计算">${app.esc(by)}</small>` : ''}</span>
-    <div class="segmented fit-fleet-mode" role="group" aria-label="加成强度">${FLEET_MODES.map(([k, l]) => `<button type="button" data-fit-fleet-mode="${i}" data-v="${k}" class="${mode === k ? 'active' : ''}" title="${FLEET_MODE_TIP[k]}">${l}</button>`).join('')}</div>
+  const rows = list.map(([c, src], i) => {
+    const b = FE.fleetBoost(F.data, c, src);
+    const link = b?.link && type(b.link)?.name;
+    return `<div class="fit-slot fit-cloud-row fit-env-row"><img src="${IMG(c)}" alt="" width="28" height="28" loading="lazy"><span class="fit-slot-name">${app.esc(type(c)?.name || '')}${link ? `<small title="给加成的船带的心灵链接" translate="no">${app.esc(link)}</small>` : ''}</span>
+    ${fleetSrcSelect(c, i, b?.src || 'basic')}
     <span class="fit-cloud-skills fit-env-desc" translate="no">${FE.buffText(F.data, b?.buffs || []).map((d) => `<span>${app.esc(d)}</span>`).join('')}</span>
     <button class="fit-remove" data-fit-fleet-remove="${i}" aria-label="移除">×</button></div>`;
   }).join('');
@@ -2781,7 +2793,6 @@ async function onMainClick(e) {
   }
   if ((x = el('[data-fit-drone-remove]'))) { F.fit.drones.splice(Number(x.dataset.fitDroneRemove), 1); recompute(); return; }
   if ((x = el('[data-fit-fleet-remove]'))) { saveFleet(FE.getFleet().filter((_, i) => i !== Number(x.dataset.fitFleetRemove))); return; }
-  if ((x = el('[data-fit-fleet-mode]'))) { saveFleet(FE.getFleet().map((f, i) => (i === Number(x.dataset.fitFleetMode) ? [f[0], x.dataset.v] : f))); return; }
   if ((x = el('[data-fit-env-remove]'))) { saveEnv(FE.getEnv().filter((id) => id !== Number(x.dataset.fitEnvRemove))); return; }
   if ((x = el('[data-fit-env-more]'))) { envOpen.add(Number(x.dataset.fitEnvMore)); recompute(); return; }
   if ((x = el('[data-fit-cloud-remove]'))) { saveCloud(FE.cloudInfo(F.data, F.fit.ship).map((c) => c.ship.id).filter((id) => id !== Number(x.dataset.fitCloudRemove))); return; }
@@ -2833,7 +2844,9 @@ function onMainChange(e) {
     }
   }
   const fleet = e.target.closest('[data-fit-fleet-add]');
-  if (fleet && fleet.value) { saveFleet([...FE.getFleet(), [Number(fleet.value), 'cs']]); return; }
+  if (fleet && fleet.value) { const c = Number(fleet.value); saveFleet([...FE.getFleet(), [c, FE.defaultFleetSource(F.data, c)]]); return; }
+  const fsrc = e.target.closest('[data-fit-fleet-src]');
+  if (fsrc) { saveFleet(FE.getFleet().map((f, i) => (i === Number(fsrc.dataset.fitFleetSrc) ? [f[0], fsrc.value] : f))); return; }
   const env = e.target.closest('[data-fit-env-add]');
   if (env && env.value) { addEnv(Number(env.value)); return; }
   const cloud = e.target.closest('[data-fit-cloud-add]');

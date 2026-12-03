@@ -7835,8 +7835,8 @@ td .sov-auto-tag { margin-left: 4px; }
 .fit-env-state.is-on { color: var(--success); }
 .fit-env-desc { padding-left: 0; }
 .fit-env-desc .link-btn { font-size: 0.6875rem; }
-.fit-fleet-mode { margin-left: auto; }
-.fit-fleet-mode button { padding: 3px 8px; font-size: 0.75rem; }
+.fit-fleet-src { margin-left: auto; width: 270px; max-width: 55%; height: 30px; padding: 0 28px 0 10px; font-size: 0.75rem; text-overflow: ellipsis; }   /* 舰队加成：给加成的船 */
+.fit-slot [data-fit-fleet-add] { min-width: 220px; }
 .fit-slots h4 span.is-over { color: var(--danger); }
 
 /* ===== 角色交易 ===== */
@@ -7971,6 +7971,8 @@ td .sov-auto-tag { margin-left: 4px; }
 .bz-chip b { font-weight: 600; color: var(--accent-primary); font-variant-numeric: tabular-nums; }
 .bz-chip.is-btn { cursor: pointer; font: inherit; font-size: 0.75rem; }
 .bz-chip.is-btn:hover { border-color: var(--border-accent); }
+.bz-need-plans { margin-bottom: 8px; align-items: center; }
+.bz-chip.is-btn.on { background: var(--accent-soft); color: var(--accent-primary); font-weight: 600; }
 .bz-bar { display: grid; grid-template-columns: 96px minmax(0, 1fr) 52px; align-items: center; gap: 8px; margin-bottom: 4px; font-size: 0.75rem; color: var(--text-secondary); }
 .bz-bar span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bz-bar i { height: 8px; border-radius: 4px; background: var(--bg-tertiary); overflow: hidden; }
@@ -8047,6 +8049,15 @@ td .sov-auto-tag { margin-left: 4px; }
   .bz-av-name { grid-column: 1 / -1; padding-bottom: 2px; }
   .bz-av-row > b { padding-top: 0; border-top: 0; padding-right: 8px; font-size: 0.8125rem; }
 }
+.bz-av-rate { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-top: 12px; padding: 10px 12px; border-radius: var(--radius-md); background: var(--bg-tertiary); font-size: 0.8125rem; }
+.bz-av-rate label { display: inline-flex; align-items: center; gap: 6px; }
+.bz-av-rate input { width: 110px; }
+.bz-av-rate b { font-variant-numeric: tabular-nums; }
+.bz-av-cp { margin-top: 12px; }
+.bz-av-cp h4 { margin: 0 0 6px; font-size: 0.8125rem; font-weight: 600; color: var(--text-secondary); }
+.bz-av-cp-row { display: flex; align-items: center; gap: 8px; padding: 4px 0; font-size: 0.8125rem; }
+.bz-av-cp-row > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.bz-av-cp-row input { width: 120px; flex: none; }
 .bz-cbg-val { margin-left: auto; font-size: 0.8125rem; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--text-secondary); white-space: nowrap; }
 .bz-cbg-loc { margin: -4px 0 8px 38px; font-size: 0.75rem; color: var(--text-muted); }
 .bz-cbg-items { margin: 0; padding: 0; list-style: none; }
@@ -8080,6 +8091,8 @@ td .sov-auto-tag { margin-left: 4px; }
 .bz-need-skill { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
 .bz-need-skill [data-bz-need-skill] { flex: 1 1 100%; min-width: 0; }   /* 技能名占一整行，下面一行是等级、添加、排除 */
 .bz-need-skill select { width: 58px; flex: none; }
+.bz-need-skill select[data-cbg-stand-f] { flex: 1 1 100%; width: auto; min-width: 0; }   /* 势力名占一整行 */
+.bz-need-skill select[data-cbg-stand-v] { width: 72px; }
 .bz-need-skill .btn { flex: 1; }
 .bz-need-presets { margin-top: 4px; }
 .bz-need-presets .bz-chip { font-size: 0.75rem; }

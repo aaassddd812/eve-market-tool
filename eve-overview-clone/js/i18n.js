@@ -3,13 +3,13 @@
 // 英文模式：
 //   1. 游戏名称：拦截站内静态数据文件（JSON），把与官方中文名完全相同的字符串换成官方英文名（i18n/names-en.json，build_names_en.py 由 CCP SDE 生成），
 //      物品目录、星图等用到的名称在内存里就是英文，搜索也能输英文名；ESI 请求改为英文（Accept-Language / language 参数）。
-//   2. 界面文字：页面上的中文文本、title / placeholder / aria-label、画布上绘制的文字、alert / confirm 按 i18n/en-ui.json 翻译
+//   2. 界面文字：页面上的中文文本、title / placeholder / aria-label / 下拉框分组名、画布上绘制的文字、alert / confirm 按 i18n/en-ui.json 翻译
 //      （exact 整句；patterns 为带 {0} 占位符的句式；都没有时按已知词条逐段替换）。带 translate="no" 或 .notranslate 的元素不翻译。
 // 中文模式下本脚本只做语言判断，不加载任何词典。
 (function () {
   'use strict';
   var KEY = 'eve-lang';
-  var VER = '410';
+  var VER = '411';
   var CN_TZ = /^Asia\/(Shanghai|Chongqing|Chungking|Harbin|Urumqi|Kashgar|Hong_Kong|Macau|Macao|Taipei)$/;
 
   function store(k, v) { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (e) { return null; } }
@@ -258,7 +258,7 @@
   };
 
   // ---------- 页面文字 ----------
-  var ATTRS = ['title', 'placeholder', 'aria-label', 'alt', 'data-tip'];
+  var ATTRS = ['title', 'placeholder', 'aria-label', 'alt', 'data-tip', 'label'];   // label：下拉框分组名（optgroup）
   var SKIP = { SCRIPT: 1, STYLE: 1, TEXTAREA: 1, CODE: 1, PRE: 1, NOSCRIPT: 1 };
   function skipEl(el) {
     for (var e = el; e && e.nodeType === 1; e = e.parentNode) {

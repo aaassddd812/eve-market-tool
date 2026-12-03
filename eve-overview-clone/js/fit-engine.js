@@ -310,43 +310,76 @@ const BUFF_ATTRS = [[2468, 2469], [2470, 2471], [2472, 2473], [2536, 2537]];
 const BUFF_EFFECTS = new Set(['moduleBonusWarfareLinkArmor', 'moduleBonusWarfareLinkShield', 'moduleBonusWarfareLinkInfo', 'moduleBonusWarfareLinkSkirmish',
   'moduleBonusWarfareLinkMining', 'moduleBonusWarfareLinkExpedition', 'moduleTitanEffectGenerator']);
 const buffsOf = (m) => BUFF_ATTRS.map(([i, v]) => [Math.round(m.attr(i)), m.attr(v)]).filter(([id, v]) => id && v);
-let FLEET = [];   // [[弹药, 'max' 全部舰船里最强 + 心灵链接 | 'cs' 指挥舰 + 心灵链接 | 'basic' 无舰船加成、无心灵链接]]
+// 来源：'ship:<舰船ID>' 或 'ship:<舰船ID>:<工业核心ID>'（这艘船 + 同类最好的心灵链接，满技能）；'basic' 普通船（无舰船加成、无心灵链接）。
+// 旧存档的 'cs'（指挥舰，给不了的按不开核心的船里最强）/ 'max'（全部里最强）照旧能算，界面上显示成对应的具体船
+let FLEET = [];   // [[弹药, 来源]]
 export function setFleet(list) { FLEET = list || []; }
 export const getFleet = () => FLEET;
 const boostCache = new WeakMap();
-// 别人给的加成：按满技能，在能给这种加成的舰船里取最强的（或不带加成的普通船），装上同类最好的脉冲波和弹药算出数值
 export const COMMAND_SHIP = 540;
-export function fleetBoost(data, chargeId, mode = 'cs') {
+const BASIC_SHIP_GROUP = 419;   // 普通船：不带加成的战列巡洋舰
+const powerOf = (buffs) => buffs.reduce((t, [, v]) => t + Math.abs(v), 0);
+function boostCtx(data, chargeId) {
   if (!boostCache.has(data)) boostCache.set(data, new Map());
-  const cache = boostCache.get(data), key = chargeId + mode;
-  if (cache.has(key)) return cache.get(key);
+  const cache = boostCache.get(data);
+  if (cache.has(chargeId)) return cache.get(chargeId);
   const charge = data.types.get(chargeId);
-  let best = null;
+  let ctx = null;
   if (charge && data.dbuffs?.size) {
     const bursts = [...data.types.values()].filter((t) => t.group === BURST_GROUP && t.market && AT.chargeGroups.some((a) => t.attrs.get(a) === charge.group));
     const burst = bursts.find((t) => t.meta === 2) || bursts[0];
-    const skills = new Set(burst?.skills.map(([id]) => id));
-    // 会提高这类脉冲波数值的舰船 / 植入体：效果里对需要该技能的物品修改加成数值
-    const boosts = (t) => t.effects.some((e) => data.effects.get(e)?.mods.some(([f, , mod, , , extra]) => f === 3 && skills.has(extra) && mod === 2469));
-    const all = [...data.types.values()].filter((t) => t.market);
-    const strong = all.filter((t) => t.category === CAT.ship && boosts(t));
-    // 指挥舰给不了的（采矿、远征）退回全部舰船里最强的
-    const cs = strong.filter((t) => t.group === COMMAND_SHIP);
-    const ships = mode === 'basic' ? [all.find((t) => t.category === CAT.ship && t.group === 419 && !boosts(t))] : mode === 'cs' && cs.length ? cs : strong;
-    const links = mode === 'basic' ? [null] : [null, ...all.filter((t) => t.category === CAT.implant && boosts(t))];
-    for (const ship of ships.filter(Boolean)) {
-      for (const link of links) {
-        const calc = computeFit(data, { ship: ship.id, slots: { high: [{ type: burst.id, state: 'active', charge: chargeId }] }, implants: link ? [link.id] : [] }, 'max', { alone: true });
-        const m = calc?.modules[0];
-        if (!m) continue;
-        const buffs = buffsOf(m);
-        const power = buffs.reduce((t, [, v]) => t + Math.abs(v), 0);
-        if (!best || power > best.power) best = { power, buffs, ship: ship.id, link: link?.id || 0, burst: burst.id };
-      }
+    if (burst) {
+      const skills = new Set(burst.skills.map(([id]) => id));
+      // 会提高这类脉冲波数值的舰船 / 植入体 / 工业核心：效果里对需要该技能的物品修改加成数值
+      const boosts = (t) => t.effects.some((e) => data.effects.get(e)?.mods.some(([f, , mod, , , extra]) => f === 3 && skills.has(extra) && mod === 2469));
+      const all = [...data.types.values()].filter((t) => t.market);
+      ctx = { burst, links: [null, ...all.filter((t) => t.category === CAT.implant && boosts(t))], basic: all.find((t) => t.category === CAT.ship && t.group === BASIC_SHIP_GROUP && !boosts(t)),
+        ships: all.filter((t) => t.category === CAT.ship && boosts(t)), cores: all.filter((t) => t.category === CAT.module && t.slot && t.group !== BURST_GROUP && boosts(t)), memo: new Map() };
     }
   }
-  cache.set(key, best);
+  cache.set(chargeId, ctx);
+  return ctx;
+}
+// 某艘船（可带工业核心）开这种脉冲波：心灵链接取最好的；noLink 时不带
+function boostWith(data, chargeId, ctx, ship, core, noLink) {
+  const key = `${ship.id}:${core?.id || 0}:${noLink ? 0 : 1}`;
+  if (ctx.memo.has(key)) return ctx.memo.get(key);
+  let best = null;
+  for (const link of noLink ? [null] : ctx.links) {
+    const high = [{ type: ctx.burst.id, state: 'active', charge: chargeId }];
+    if (core) high.push({ type: core.id, state: 'active', charge: null });
+    const m = computeFit(data, { ship: ship.id, slots: { high }, implants: link ? [link.id] : [] }, 'max', { alone: true })?.modules[0];
+    if (!m) continue;
+    const buffs = buffsOf(m), power = powerOf(buffs);
+    if (!best || power > best.power) best = { power, buffs, ship: ship.id, link: link?.id || 0, core: core?.id || 0, burst: ctx.burst.id, src: core ? `ship:${ship.id}:${core.id}` : `ship:${ship.id}` };
+  }
+  ctx.memo.set(key, best);
   return best;
+}
+// 给界面用：能给这种加成的舰船（及能装的工业核心）逐个算出数值，强的在前
+export function fleetSources(data, chargeId) {
+  const ctx = boostCtx(data, chargeId);
+  if (!ctx) return [];
+  if (!ctx.sources) {
+    ctx.sources = ctx.ships.flatMap((ship) => [null, ...ctx.cores.filter((c) => !cannotFit(data, ship, c))].map((core) => boostWith(data, chargeId, ctx, ship, core)))
+      .filter(Boolean).sort((a, b) => b.power - a.power);
+  }
+  return ctx.sources;
+}
+// 新加一行时默认的来源：有指挥舰加成的用最强的指挥舰，否则用不开核心的船里最强的
+export function defaultFleetSource(data, chargeId) {
+  const list = fleetSources(data, chargeId);
+  return (list.find((b) => data.types.get(b.ship)?.group === COMMAND_SHIP) || list.find((b) => !b.core) || list[0])?.src || 'basic';
+}
+export function fleetBoost(data, chargeId, src = 'cs') {
+  const ctx = boostCtx(data, chargeId);
+  if (!ctx) return null;
+  if (src === 'basic') { const b = ctx.basic && boostWith(data, chargeId, ctx, ctx.basic, null, true); return b && { ...b, src: 'basic' }; }
+  if (src === 'max') return fleetSources(data, chargeId)[0] || null;
+  if (src === 'cs') { const s = defaultFleetSource(data, chargeId); return s === 'basic' ? null : fleetBoost(data, chargeId, s); }
+  const [, shipId, coreId] = String(src).split(':').map(Number);
+  const ship = data.types.get(shipId), core = coreId ? data.types.get(coreId) : null;
+  return ship ? boostWith(data, chargeId, ctx, ship, core) : null;
 }
 // 给界面用：每种加成的名称与数值（抗性类按抗性的变化写正负）
 export function buffText(data, buffs) {

@@ -160,7 +160,9 @@ def build_dbuffs(z):
 # 效果信标（虫洞、风暴、入侵）按类型自身的 dogma 效果（数值取信标属性）；泰坦天象发生器与星系范围效果（systemWideEffects）按 dbuff 定义（数值随 dbuff 给出）
 WH_STAR = {'Pulsar': ['脉冲星', 'Pulsar'], 'Black Hole': ['黑洞', 'Black Hole'], 'Cataclysmic Variable': ['激变变星', 'Cataclysmic Variable'],
            'Magnetar': ['磁星', 'Magnetar'], 'Red Giant': ['红巨星', 'Red Giant'], 'Wolf Rayet': ['沃尔夫-拉叶星', 'Wolf-Rayet']}
-ENV_SPACE = {52247: 'space', 52248: 'space', 52249: 'space', 74002: 'space', 54215: 'event'}
+ENV_SPACE = {52247: 'space', 52248: 'space', 52249: 'space', 74002: 'space', 54215: 'event',
+             # 四大帝国的星际观测站（可摧毁的效果信标，未发布）：护盾值、停滞缠绕光束强度、采矿循环时间等，每家不同
+             54330: 'space', 54331: 'space', 54332: 'space', 54333: 'space'}
 ENV_NAMES = {   # SDE 里没有正式名称（DO NOT TRANSLATE）的，两条合成一项
     'pochven': (['波赫文', 'Pochven'], 'space', [87164, 92460]),
     'minor': (['三神裔小胜星系', 'Triglavian Minor Victory'], 'space', [87177, 92459]),

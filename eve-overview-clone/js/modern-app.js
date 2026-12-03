@@ -1,5 +1,5 @@
 import { skCards, skRows, skToolbar, skTitle, skPage, skPilot } from './skeleton.js?v=v18';
-import * as CS from './cloud-sync.js?v=2';
+import * as CS from './cloud-sync.js?v=3';
 import * as TF from './trade-fees.js?v=v7';
 import { initHubCompare, renderHubCompare, refreshHubCompare, loadVolumes, loadHubs } from './hub-compare.js?v=v16';
 import { initHubRank, showHubRank, refreshHubRank, prefetchHubRank } from './hub-rank.js?v=v48';
@@ -976,7 +976,7 @@ async function openPlaza() {
 // AI 助手：首次进入时加载；工具在浏览器里执行（装配引擎、击杀记录接口、ESI）
 let aiLoading = null;
 function loadAiModule() {
-  if (!aiLoading) aiLoading = import('./ai.js?v=v26').then((m) => {
+  if (!aiLoading) aiLoading = import('./ai.js?v=v27').then((m) => {
     m.initAi({
       esc, formatISK, formatNumber, showToast, copyText, store, server: SERVER, fetchESI, esiAuthFetch, esiAuthFetchPaged, resolveTypeNames, resolveNames,
       hasEsiToken: () => Boolean((state.esiToken || readEsiToken())?.access_token),
@@ -1029,7 +1029,7 @@ function loadAbyssModule() {
 // 角色交易（宁静服：官方论坛 Character Bazaar）：首次进入时加载
 let bazaarLoading = null;
 function loadBazaarModule() {
-  if (!bazaarLoading) bazaarLoading = import('./bazaar.js?v=v25').then((m) => {
+  if (!bazaarLoading) bazaarLoading = import('./bazaar.js?v=v26').then((m) => {
     m.initBazaar({ esc, formatNumber, formatISK, iskFull: isIskFull, showToast, fetchESI, store, getLivePrices: getLiveHubPrices, fitData: () => loadFittingModule().then((f) => f.fitData()), closeDrawer: () => { if (MOBILE_QUERY.matches) closeDrawer(); },
       // 曙光服角色挂售：已绑定的角色与各自的令牌
       copyText, accountToken, openEsiBind: () => { switchView('profile'); openEsiModal(); },
@@ -1190,7 +1190,7 @@ async function openIndustry(restored = false) {
 // LP 商店：首次进入时加载
 let lpLoading = null;
 function loadLpModule() {
-  if (!lpLoading) lpLoading = import('./lp-store.js?v=v25').then((m) => {
+  if (!lpLoading) lpLoading = import('./lp-store.js?v=v26').then((m) => {
     m.initLp({ addToCart, industry: loadIndustryModule,
       esc, formatISK, formatNumber, showToast, copyText, store, fetchESI, getMarketPriceMap, esiAuthFetch, ensureEsiToken,
       getHubPrices: getJitaPrices, getLiveHubPrices,
@@ -1272,7 +1272,7 @@ async function openCourier() {
 // 合同（公开合同存档 + 我的个人 / 军团 / 联盟合同）：首次进入时加载
 let contractsLoading = null;
 function loadContractsModule() {
-  if (!contractsLoading) contractsLoading = import('./contracts.js?v=v15').then((m) => {
+  if (!contractsLoading) contractsLoading = import('./contracts.js?v=v16').then((m) => {
     m.initContracts({
       esc, formatISK, formatPrice, formatNumber, fetchESI, resolveTypeNames, resolveNames, officialName, locationName, loadNpcNames, typeName,
       valuation, valuationCard, store, game: gameActions, regions: REGIONS, marketRegions: () => state.marketRegions, loadMarketRegions,
@@ -1369,7 +1369,7 @@ async function openPi() {
 // 模拟装配：模块与数据（约 450 KB 压缩后）首屏后空闲时预加载，或首次进入时加载
 let fittingLoading = null;
 function loadFittingModule() {
-  if (!fittingLoading) fittingLoading = import('./fitting.js?v=v371').then((m) => {
+  if (!fittingLoading) fittingLoading = import('./fitting.js?v=v373').then((m) => {
     m.initFitting({ addToCart,
       esc, formatNumber, formatISK, showToast, copyText, store, debounce, getMarketPriceMap, getInsurance, valuation, fetchESI,
       getCharacterSkills, getCharacterImplants, getCurrentShip, esiFetch: esiAuthFetch, getEsiToken: ensureEsiToken,
@@ -1545,7 +1545,7 @@ function openKbPage(restored = false) {
 
 let kbPageLoading = null;
 function loadKbPageModule() {
-  if (!kbPageLoading) kbPageLoading = import('./kb-page.js?v=v127').then((m) => {
+  if (!kbPageLoading) kbPageLoading = import('./kb-page.js?v=v128').then((m) => {
     m.initKbPage({
       esiUrl, esc, formatISK, formatNumber, officialName, loadNpcNames, resolveNames, resolveTypeNames,
       fetchESI, debounce, showToast, copyText, loadKillboard, openMapSystem,
@@ -7975,7 +7975,7 @@ function typeByName(name) {
   return state.typeByNameMap.get(key) || null;
 }
 function openCartModal() {
-  if (!cartModule) cartModule = Promise.all([import('./cart.js?v=v5'), loadVolumes().then((v) => { cartVolumes = v || {}; })]).then(([m]) => {
+  if (!cartModule) cartModule = Promise.all([import('./cart.js?v=v6'), loadVolumes().then((v) => { cartVolumes = v || {}; })]).then(([m]) => {
     m.initCart({
       esc, formatISK, formatNumber, showToast, copyText, store, valuation, typeByName, readCart, writeCart, addToCart, esiUrl, favStar: favStarHtml,
       typeById: (id) => state.typeIndex.get(Number(id))?.type || null,
@@ -8058,7 +8058,7 @@ function initIntelButton() {
 const KILL_ALERT_KEY = serverKey('eve-kill-alert-v1');
 let killAlertModule = null;
 function loadKillAlert() {
-  if (!killAlertModule) killAlertModule = import('./kill-alert.js?v=v49').then((m) => {
+  if (!killAlertModule) killAlertModule = import('./kill-alert.js?v=v50').then((m) => {
     m.initKillAlert({
       esc, formatISK, showToast, esiAuthFetch, gateGraph, bfsJumps, resolveTypeNames, resolveNames, officialName, eveImage,
       tokenInfo: () => state.esiToken || readEsiToken(),

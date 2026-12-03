@@ -3,6 +3,7 @@
 //   每行「物品名<Tab>数量」，在游戏市场窗口左下角「批量购买」→「从剪贴板导入」即可。游戏按客户端语言识别物品名，
 //   中文客户端用中文名，英文客户端用英文名（中文界面下也可复制英文名，名称由 ESI /universe/names/ 取官方英文名）。
 // 购物记录：复制清单时自动存一份（最多 30 份），可以重新载入或合并。数据只存在本浏览器（每个服务器分开）。
+// 扣掉库存：粘贴手上已有的物品（游戏里复制的仓库 / 物品列表），购物车里每种减去已有的数量，够了的移出，剩下的就是还要买的；扣之前的清单存进购物记录。
 // 添加物品的逻辑在 modern-app.js（addToCart），这里只负责弹窗。
 
 let ctx;   // esc, formatISK, formatNumber, showToast, copyText, store, valuation, typeById, typeByName, eveTypeIcon, openItem, cartKey, readCart, writeCart, esiUrl, isEn
@@ -88,7 +89,7 @@ async function resolveUnknown(unknown) {
   return { out, rest };
 }
 
-const S = { total: 0, prices: null, showHistory: false, showPaste: false };
+const S = { total: 0, prices: null, showHistory: false, showPaste: false, showStock: false };
 
 async function loadPrices() {
   const list = items();
@@ -122,10 +123,13 @@ function render(fetchPrices = true) {
     <div class="cart-bar">
       ${ctx.valuation.select('data-cart-src')}
       <button class="btn btn-ghost" data-cart-paste-toggle>${S.showPaste ? '收起粘贴' : '粘贴清单'}</button>
+      ${list.length ? `<button class="btn btn-ghost" data-cart-stock-toggle>${S.showStock ? '收起库存' : '扣掉库存'}</button>` : ''}
       <button class="btn btn-ghost" data-cart-history-toggle>购物记录${cart.history.length ? `（${cart.history.length}）` : ''}</button>
     </div>
     ${S.showPaste ? `<div class="cart-paste"><textarea class="cr-input" rows="5" data-cart-paste placeholder="每行：物品名 数量"></textarea>
       <button class="btn btn-primary" data-cart-paste-add>加入购物车</button></div>` : ''}
+    ${S.showStock && list.length ? `<div class="cart-paste"><textarea class="cr-input" rows="5" data-cart-stock placeholder="粘贴已有的物品（游戏里复制的仓库 / 物品列表），每行：物品名 数量"></textarea>
+      <button class="btn btn-primary" data-cart-stock-apply>按库存扣减</button></div>` : ''}
     ${S.showHistory ? historyHtml(cart) : ''}
     ${list.length ? `<div class="table-scroll"><table class="data-table cart-table"><thead><tr><th>物品</th><th class="num">数量</th><th class="num">单价（最低卖）</th><th class="num">小计</th><th class="num">按最高收</th><th></th></tr></thead>
       <tbody>${rows}</tbody></table></div>
@@ -148,7 +152,7 @@ function historyHtml(cart) {
   if (!cart.history.length) return '<div class="cart-history"><p class="text-muted">还没有购物记录</p></div>';
   return `<div class="cart-history"><ul>${cart.history.map((h, i) => `<li>
       <span><b>${new Date(h.at).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}</b>
-      ${h.items.length} 种物品${h.total ? ' · ' + ctx.formatISK(h.total) + ' ISK' : ''}<small>${esc(h.items.slice(0, 3).map((x) => x.name).join('、'))}${h.items.length > 3 ? ' 等' : ''}</small></span>
+      ${h.items.length} 种物品${h.total ? ' · ' + ctx.formatISK(h.total) + ' ISK' : ''}${h.note ? ' · ' + esc(h.note) : ''}<small>${esc(h.items.slice(0, 3).map((x) => x.name).join('、'))}${h.items.length > 3 ? ' 等' : ''}</small></span>
       <button class="btn btn-ghost" data-cart-load="${i}">载入</button><button class="btn btn-ghost" data-cart-merge="${i}">合并</button>
       <button class="ka-close" data-cart-hdel="${i}" title="删除记录" aria-label="删除记录">×</button></li>`).join('')}</ul></div>`;
 }
@@ -196,6 +200,28 @@ async function onClick(e) {
   if (t('[data-cart-clear]')) { if (confirm('清空购物车？')) setItems([]); return; }
   if (t('[data-cart-paste-toggle]')) { S.showPaste = !S.showPaste; render(false); return; }
   if (t('[data-cart-history-toggle]')) { S.showHistory = !S.showHistory; render(false); return; }
+  if (t('[data-cart-stock-toggle]')) { S.showStock = !S.showStock; render(false); return; }
+  if (t('[data-cart-stock-apply]')) {
+    const parsed = parsePaste(modal.querySelector('[data-cart-stock]').value);
+    const extra = await resolveUnknown(parsed.unknown);
+    const have = new Map();
+    for (const x of parsed.out.concat(extra.out)) have.set(x.id, (have.get(x.id) || 0) + x.qty);
+    if (!have.size) { ctx.showToast('没有认出物品' + (extra.rest.length ? '：' + extra.rest.slice(0, 3).join('、') : ''), 'error', 4000); return; }
+    saveHistory('扣库存前');
+    let done = 0, less = 0;
+    const left = [];
+    for (const x of items()) {
+      const h = have.get(x.id) || 0;
+      if (!h) { left.push(x); continue; }
+      if (h >= x.qty) { done++; continue; }
+      less++;
+      left.push({ ...x, qty: x.qty - h });
+    }
+    setItems(left);
+    S.showStock = false;
+    ctx.showToast(`已扣掉库存：${done} 种够了已移出，${less} 种减少了数量` + (extra.rest.length ? `，${extra.rest.length} 行无法识别：${extra.rest.slice(0, 3).join('、')}` : ''), extra.rest.length ? 'info' : 'success', 5000);
+    return;
+  }
   if (t('[data-cart-paste-add]')) {
     const parsed = parsePaste(modal.querySelector('[data-cart-paste]').value);
     const extra = await resolveUnknown(parsed.unknown);
