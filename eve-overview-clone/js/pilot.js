@@ -9,21 +9,21 @@
 //   Ctrl + D = 战术视图（距离网格、武器射程、竖线，默认打开）。
 // 起飞后先显示加载画面（游戏的转圈贴图 + 进度条），等舰船模型、星空、特效贴图、界面贴图都加载完才开始计时；
 // 特效用游戏的粒子 / 爆炸序列 / 光束贴图（sim-fx.js opt.tex）；鼠标指针用游戏的指针贴图（css .pl-stage）。
-import { createBattle, GRID, AU as AU_M } from './sim-engine.js?v=v52';
+import { createBattle, GRID, AU as AU_M } from './sim-engine.js?v=v53';
 import { loadShipIndex } from './sim-ships.js?v=v20';
 import { warpShake } from './sim-warp.js?v=6';
 import { makeRules, applyRackSnap, MATCH_CAPS, MATCH_BRACKETS, bracketOf, celOf, matchSky } from './pilot-rules.js?v=v12';
-import { bindUnit, pilotUnit } from './sim-unit.js?v=v11';
+import { bindUnit, pilotUnit } from './sim-unit.js?v=v12';
 import { buildMatch, stepMatch } from './match-sim.js?v=v12';
 import { MT, matchConnect, matchClose, matchSend, fetchPresets, fetchPreset } from './pilot-match.js?v=v5';
 import { initTutor, tutListHtml, tutSpec, tutBegin, tutTick, tutEnd, tutStop } from './pilot-tutor.js?v=v20';
 import * as FL from './pilot-fleet.js?v=8';
 import * as SC from './pilot-scan.js?v=11';
-import * as ST from './pilot-site.js?v=33';
+import * as ST from './pilot-site.js?v=34';
 import * as CG from './pilot-cargo.js?v=5';
 import * as OS from './pilot-ovset.js?v=4';
 import * as NE from './native-engine.js?v=v14';
-import { flightAssetPlan, nativeFlightManifest } from './pilot-preflight.js?v=2';
+import { flightAssetPlan, nativeFlightManifest } from './pilot-preflight.js?v=3';
 
 let ctx = null;
 let root = null;

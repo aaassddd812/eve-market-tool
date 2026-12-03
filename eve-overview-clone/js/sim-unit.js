@@ -234,6 +234,8 @@ function unitTemplate(row) {
   }).filter((x) => x.n > 0 && x.volley > 0);
   const fighters = calc.drones.filter((x) => x.type.category === 87 && x.active > 0).map(fighterOf).filter(Boolean);
   // 一直开着的装备（抗性、推进器、损控等）：没被上面归类的已开启装备
+  // 开着的推进器（微型跃迁推进器 / 加力燃烧器）在装备栏里的序号：微型跃迁推进器被扰频时电脑船关掉它（sim-engine）
+  const propM = calc.modules.filter((m) => (FE.STATE_RANK[m.state] || 0) >= 2 && m.type.attrs.has(FE.AT.speedBoostFactor) && m.type.attrs.has(FE.AT.massAddition)).map((m) => idx.get(m)).find((i) => i != null && i < 32) ?? -1;
   let alwaysOn = 0;
   for (const m of calc.modules) if ((FE.STATE_RANK[m.state] || 0) >= 2 && !used.has(m) && idx.get(m) < 32) alwaysOn |= 1 << idx.get(m);
   // 走位用的距离：主力武器（输出占比最大的一类）的理想距离与最远射程
@@ -263,8 +265,8 @@ function unitTemplate(row) {
     lockRange: stats.targeting.range, sensor: stats.targeting.sensor, sensorIdx: Math.max(0, SENSOR_TYPES.indexOf(stats.targeting.sensorType)),
     local: [d.reps.shield, d.reps.armor, d.reps.hull], localReps, regenC: d.shield.hp, regenTau: d.shield.hp && stats.defense.passiveRegen ? 2.5 * d.shield.hp / stats.defense.passiveRegen : 0,
     cap: { max: cap.capacity, tau: cap.recharge, use: Math.max(0, cap.usage), other: Math.max(0, cap.usage - gunCap - repCap + injAvg), otherNoInj: Math.max(0, cap.usage - gunCap + injAvg),
-      want: Math.max(0, ...localReps.map((x) => x.cap), ...remote.map((x) => x.cap), ...guns.map((g) => g.capNeed || 0)) },   // 最贵的一次激活：电容低于它时注入器不管溢不溢出都注
-    injectors, remote, webs, paints, neuts, noses, damps, ecms, smarts, bursts, tds, gds, rcaps, rsbs, rtcs, mjds, bubbles, cloaks, fields, dictors, ehp: d.ehp, rack, alwaysOn,
+      want: Math.max(0, ...rack.filter((x) => (FE.STATE_RANK[x.state] || 0) >= 2).map((x) => x.cap || 0), ...guns.map((g) => g.capNeed || 0)) },   // 最贵的一次激活：电容低于它时注入器不管溢不溢出都注
+    injectors, remote, webs, paints, neuts, noses, damps, ecms, smarts, bursts, tds, gds, rcaps, rsbs, rtcs, mjds, bubbles, cloaks, fields, dictors, ehp: d.ehp, rack, alwaysOn, propM,
     // 速度 / 惯性 / 信号半径 / 炮塔跟踪上，装备（和舰队加成）参与叠加惩罚的百分比加成：深渊气云、塔的加成要和它们排进同一条链
     pen: { vel: FE.penFracs(ship, FE.AT.maxVelocity), agi: FE.penFracs(ship, 70), sig: FE.penFracs(ship, 552),
       track: FE.penFracs(stats.weapons.map((w) => w.module).find((m) => m.attr(FE.AT.trackingSpeed) > 0), FE.AT.trackingSpeed) }
@@ -320,6 +322,27 @@ export function buildUnit(fit0, { skills = 'max', heat = false, bursts = [] } = 
   const stats = calc ? FE.fitStats(calc) : null;
   const row = { fit: fit0, calc, stats };
   return { calc, stats, unit: stats ? applyBursts(unitTemplate(row), bursts) : null };
+}
+// 战场模拟的电脑船：variant(装备栏序号[]) = 这几件主动装备关着时的属性（按组合缓存）。引擎按周期扣电，
+// 电容不够开不了的抗性、推进器、感应增强等换成关着的属性（sim-engine 电脑船的装备周期）；mwd = 推进器是微型跃迁推进器（被扰频时关掉）
+export function battleUnit(fit, o = {}) {
+  const r = buildUnit(fit, o);
+  if (!r.unit) return r;
+  const base = { ...O }, rack = r.unit.rack, cache = new Map();
+  const variant = (list) => {
+    const keys = [...new Set(list)].filter((i) => rack[i]).sort((a, b) => a - b);
+    if (!keys.length) return r.unit;
+    const k = keys.join(',');
+    if (!cache.has(k)) {
+      const keep = O;
+      O = { ...base, offKeys: new Set([...(base.offKeys || []), ...keys.map((i) => rack[i].key)]) };
+      try { cache.set(k, buildUnit(fit, o).unit || r.unit); } finally { O = keep; }
+    }
+    return cache.get(k);
+  };
+  const pm = r.unit.propM;
+  const mwd = pm >= 0 && (ctx.data.types.get(rack[pm].type)?.attrs.get(ctx.FE.AT.signatureRadiusBonus) || 0) > 0;
+  return { ...r, variant, mwd };
 }
 // 驾驶用（驾驶模拟里自己的船、匹配服务器里每个玩家）：装配里「在线」的主动装备也算进来，开不开由玩家决定。
 // 返回 { calc, stats, unit, off, prop, variant, mwd }：unit = 推进器开启时的属性，off = 推进器关闭，prop = 推进器在装备栏里的序号（没有为 -1）；

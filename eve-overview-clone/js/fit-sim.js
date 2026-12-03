@@ -11,9 +11,9 @@
 // 「AT 赛」（sim-at.js）可选这一届联盟锦标赛已打过的比赛，双方选手各一行带进来（蓝队 A 方、红队 B 方），战场上像比赛直播一样显示两队名单与血条。
 import { commonFit } from './fit-kb.js?v=v31';
 import { IS_TQ } from './server.js?v=s4';
-import { createBattle, simulate } from './sim-engine.js?v=v52';
+import { createBattle, simulate } from './sim-engine.js?v=v53';
 import { initAt, openAt, loadAtData } from './sim-at.js?v=v1';
-import { bindUnit, buildUnit, pilotUnit, forcedOff, BURSTS, BURST_MULT, mean } from './sim-unit.js?v=v11';
+import { bindUnit, battleUnit, pilotUnit, forcedOff, BURSTS, BURST_MULT, mean } from './sim-unit.js?v=v12';
 import * as NE from './native-engine.js?v=v14';
 
 let ctx;   // data, FE, getFit, savedFits, parseEft, normalize, esc, formatNumber, formatISK, showToast, store, hasEsi, esiFits, openInFitting
@@ -253,10 +253,13 @@ function prepare(row, side = sideOf(row)) {
   const so = S.sideOpt[side] || sideDefaults();
   const skills = so.skills === 'esi' && S.esiSkills ? S.esiSkills.levels : 'max';
   bindUnit(ctx, S.opt);
-  const r = buildUnit(row.fit, { skills, heat: so.heat, bursts: so.bursts });
+  const r = battleUnit(row.fit, { skills, heat: so.heat, bursts: so.bursts });
   row.calc = r.calc;
   row.stats = r.stats;
   row.unit = r.unit;
+  // 装备开关组合的属性：引擎里电容不够开不了的装备换成关着的属性（抗性、速度、信号半径…），微型跃迁推进器被扰频时关掉
+  row.variant = r.variant || null;
+  row.mwd = Boolean(r.mwd);
 }
 // 某一方选了「按角色技能」：读一次角色技能，读到后重新计算
 function ensureEsiSkills() {
@@ -2617,8 +2620,9 @@ export async function pilotRow(ship, fit = null, label = '', prep = null, o = {}
   bindUnit(ctx, S.opt);
   const r = pilotUnit(row.fit, { skills, heat: so.heat, bursts: so.bursts, self: !!o.self, base: S.opt });
   Object.assign(row, { fit: r.fit, calc: r.calc, stats: r.stats, unit: r.unit });
-  // 微型跃迁推进器：被扰频时要关掉；电脑船换成 off 的属性（sim-engine）
-  if (r.mwd) row.unitOff = r.off;
+  // 装备开关组合的属性：电脑船电容不够开不了的装备换成关着的属性、微型跃迁推进器被扰频时关掉（sim-engine）
+  row.variant = r.variant;
+  row.mwd = Boolean(r.mwd);
   // 装备提示用：这件装备（槽位:序号）超载（ov）、装着这种弹药、这个舰船模式时整套装配的属性（同一份技能；按组合缓存）
   const ovCache = new Map();
   const ovCalc = (key, charge, mode = r.mode, ov = true) => {

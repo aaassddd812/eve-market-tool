@@ -11,7 +11,7 @@
 //   最后一个房间的起源导管把你送回普通空间 = 完成。
 import { SITES } from './pilot-sites.js?v=7';
 import { npcUnit } from './sim-npc.js?v=7';
-import { GRID } from './sim-engine.js?v=v52';
+import { GRID } from './sim-engine.js?v=v53';
 
 let H = null;   // 钩子：{ S, ctx, esc, tr, log(text, kind), msg(text), finish(won, text), FE }
 export function initSite(hooks) { H = hooks; }

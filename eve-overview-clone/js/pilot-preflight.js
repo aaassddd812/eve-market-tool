@@ -1,4 +1,4 @@
-import { ewList } from './sim-engine.js?v=v52';
+import { ewList } from './sim-engine.js?v=v53';
 
 const WRECK_SIZE = { frigate: 's', rookie: 's', shuttle: 's', capsule: 's', miningfrigate: 's',
   destroyer: 'm', cruiser: 'm', industrial: 'm', miningbarge: 'm' };

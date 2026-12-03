@@ -7,6 +7,8 @@
 //     后勤走位官停在火力走位官后方的遥修距离内；跟随的船（行设置 row.move = dps / logi）在走位官周围保持队形。
 //   其余舰船按定位走位：输出舰按走位方式打自己的目标；拦截（有扰断 / 网子的小船）贴近环绕；后勤在本方舰队后方；
 //   电子战停在装备射程内；无人机船停在控制距离内；航母远离敌方，靠舰载机输出。同方舰船互相避让。
+// 选目标：按集火方式（最脆优先 / 输出优先 / 分散）选，每 15 艘共用一个集火目标；电脑船（不含 NPC）先挑打得到的，
+//   目标一直在射程外又追不上（对面更快、射程更远在拉开打）超过 RETARGET 秒、而身边有打得到的敌人时改打打得到的。
 // 炮台：每个射击周期按真实角速度（相对速度的横向分量 / 中心距离）、表面距离掷骰：
 //   命中率 = 0.5^((角速度 × 40000 / (跟踪速度 × 目标信号))² + (max(0, 距离 − 最佳射程) / 失准范围)²)，
 //   命中时伤害倍数 = 随机数 + 0.49，随机数 < 0.01 为三倍致命一击（与游戏相同）。
@@ -17,7 +19,10 @@
 //   岗哨无人机不动。舰载机按中队飞到目标、在环绕距离上攻击，伤害按导弹公式（爆炸半径 / 速度，衰减系数 = ln 衰减因子 / ln 衰减灵敏度），
 //   超出最佳射程按失准范围衰减；导弹技能同样计算（不计弹药次数）。无人机、舰载机不会被击落。
 // 弹药：打完一个弹夹要装填（装填时间按装备属性）；频率晶体不需要装填。武器每次开火扣电容，电容不够就等。
-// 电容：本地维修、遥修在每个周期开头扣电容，不够就等；电容注入器逐次注入（不会溢出时就注），其余装备按平均耗电扣。
+// 电容：和驾驶模拟里玩家的船一样，每件装备在自己的周期开头扣电容，扣不起这一轮就开不了（这一轮照样跑完才停）：
+//   抗性、推进器、感应增强等换成关着时的属性（被毁电后掉抗、减速），电子战、立体炸弹等这一轮不生效，本地维修、遥修等着；
+//   电脑船电容够了自动再开。电容注入器逐次注入（不会溢出时就注）。微型跃迁推进器被扰频时马上关掉。
+//   没有装备开关组合（row.variant）的 NPC 等仍按平均耗电扣。
 // 维修按周期结算：本地护盾维修在周期开始时生效，装甲 / 结构维修与遥修在周期结束时生效；中和、吸电在周期开始时生效。
 // 网子、标记、阻尼、ECM、中和、吸电、遥修都按两船实际距离与衰减范围算，同类效果有叠加惩罚。
 // 伤害依次扣护盾、装甲、结构，每层按四种伤害的抗性分别计算。
@@ -40,6 +45,7 @@
 const DT = 0.5;            // 一步的时长
 const SUB = 2;             // 机动每步再细分的次数
 const SQUAD = 15;          // 集火时每 15 艘船共用一个目标
+const RETARGET = 10;       // 电脑船的目标在射程外、又追不上超过这么多秒，身边有打得到的敌人就换目标
 const SIDES = ['A', 'B'];
 const LOGI_BACK = 3000;    // 后勤在本方舰队后方的距离
 const LOGI_LOCKS = 4;      // 后勤同时锁定的队友数
@@ -536,8 +542,36 @@ export function createBattle(sides, opt) {
       for (const u of attackers) if (u.target !== primary[side]) { u.target = primary[side]; setLock(u, u.target); }
       return;
     }
+    // 最脆优先 / 输出优先；同等时先打近的（离本方舰队中心）。用到时才排
+    let ranked = null;
+    const rank = () => {
+      if (ranked) return ranked;
+      const cen = centroid(attackers);
+      return (ranked = enemies.slice().sort(opt.focus === 'dps'
+        ? (a, b) => b.t.dps - a.t.dps || curEhp(a) - curEhp(b)
+        : (a, b) => curEhp(a) * (1 + len(sub(a.pos, cen)) / 200000) - curEhp(b) * (1 + len(sub(b.pos, cen)) / 200000)));
+    };
+    // 打得到的敌人（电脑船，NPC 不管）：在主力武器最远射程内（无人机按控制距离，舰载机不限），且不超过锁定距离
+    const reachOf = (u) => Math.min(u.t.lockRange * u.rangeMult, Math.max(u.t.reach, u.t.drones.length ? u.t.drones[0].control || 0 : 0, u.t.fighters?.length ? Infinity : 0));
+    const inReach = (u, v) => surf(u, v) <= reachOf(u);
+    const pickInReach = (u, except = null) => {
+      if (opt.focus !== 'spread') return rank().find((x) => x !== except && inReach(u, x)) || null;
+      const list = enemies.filter((x) => x !== except && inReach(u, x));
+      return list.length ? list[Math.floor(rand() * list.length)] : null;
+    };
+    // 目标一直在射程外、也没在拉近（对面更快、射程更远，在拉开距离打）：追了 RETARGET 秒还这样，身边又有打得到的敌人，就改打打得到的
+    for (const u of attackers) {
+      const v = u.target;
+      if (u.t.npc || u.role === 'tackle' || !v?.alive || v.isDrone || !enemies.includes(v)) { u.far = null; continue; }
+      const d = surf(u, v);
+      if (d <= reachOf(u)) { u.far = null; continue; }
+      if (!u.far || d < u.far.d * 0.8) { u.far = { t: B.t, d, next: 0 }; continue; }   // 刚出射程，或还在拉近：从现在重新计时
+      if (B.t - u.far.t < RETARGET || B.t < u.far.next) continue;
+      const x = pickInReach(u, v);
+      if (x) { u.target = x; setLock(u, x); u.far = null; } else u.far.next = B.t + 2;
+    }
     if (opt.focus === 'spread') {
-      for (const u of attackers) if (!u.target?.alive) { u.target = enemies[Math.floor(rand() * enemies.length)]; setLock(u, u.target); }
+      for (const u of attackers) if (!u.target?.alive) { u.target = (!u.t.npc && pickInReach(u)) || enemies[Math.floor(rand() * enemies.length)]; setLock(u, u.target); }
       return;
     }
     // 拦截船：优先抓离自己最近的
@@ -561,18 +595,18 @@ export function createBattle(sides, opt) {
       if (!need.length) return;
     }
     const k = Math.max(1, Math.ceil(attackers.length / SQUAD));
-    // 最脆优先 / 输出优先；同等时先打近的（离本方舰队中心）
-    const cen = centroid(attackers);
-    const ranked = enemies.slice().sort(opt.focus === 'dps'
-      ? (a, b) => b.t.dps - a.t.dps || curEhp(a) - curEhp(b)
-      : (a, b) => curEhp(a) * (1 + len(sub(a.pos, cen)) / 200000) - curEhp(b) * (1 + len(sub(b.pos, cen)) / 200000));
-    const primaries = ranked.slice(0, k);
+    const primaries = rank().slice(0, k);
     const load = new Map(primaries.map((x) => [x, 0]));
     for (const u of attackers) if (u.target?.alive && load.has(u.target)) load.set(u.target, load.get(u.target) + 1);
     for (const u of need) {
-      let best = primaries[0];
-      for (const x of primaries) if (load.get(x) < load.get(best)) best = x;
-      load.set(best, load.get(best) + 1);
+      // 电脑船先挑打得到的：集火目标里打得到的（人少的那个），没有就按顺序第一个打得到的；都打不到才按集火目标平均分
+      let best = null;
+      if (!u.t.npc) {
+        for (const x of primaries) if (inReach(u, x) && (!best || load.get(x) < load.get(best))) best = x;
+        best ||= pickInReach(u);
+      }
+      if (!best) { best = primaries[0]; for (const x of primaries) if (load.get(x) < load.get(best)) best = x; }
+      load.set(best, (load.get(best) || 0) + 1);
       u.target = best;
       setLock(u, best);
     }
@@ -1078,6 +1112,52 @@ export function createBattle(sides, opt) {
       P.started.add(i);
     }
   };
+  // ---------- 电脑船的装备周期 ----------
+  // 和驾驶模拟里玩家的船（pilotCycles）一样：每件耗电的主动装备在自己的周期开头扣一次电，扣不起这一轮就开不了——
+  // 自身装备（抗性、推进器、感应增强、跟踪电脑等）换成关着时的属性（row.variant），电子战、立体炸弹等这一轮不生效；
+  // 停只在周期开头停（这一轮照样跑完）。电脑船电容够了自动再开（玩家要自己点）。微型跃迁推进器被扰频时马上关、开不起来。
+  // 武器、本地维修、遥修、电容注入器各自逐周期扣电（装填也各自算）；没有 row.variant 的（NPC 等）仍按平均耗电扣。
+  const MC_KEYS = ['webs', 'points', 'paints', 'damps', 'ecms', 'neuts', 'noses', 'tds', 'gds', 'rcaps', 'rsbs', 'rtcs', 'smarts', 'bursts', 'bubbles', 'fields'];
+  const mcLists = new WeakMap();
+  // 要按周期扣电的装备：自身一直开着的（alwaysOn）+ 电子战等；[{ k 装备栏序号, cap, cycle, self }]
+  const mcList = (tpl) => {
+    let l = mcLists.get(tpl);
+    if (l) return l;
+    const self = new Set();
+    for (let k = 0; k < 32; k++) if ((tpl.alwaysOn || 0) & (1 << k)) self.add(k);
+    const other = new Set(MC_KEYS.flatMap((key) => L(tpl, key).map((x) => x.m)).filter((m) => m != null && m >= 0 && m < 32 && !self.has(m)));
+    l = [...self, ...other].filter((k) => (tpl.rack?.[k]?.cap || 0) > 0 && tpl.rack[k].cycle > 0).map((k) => ({ k, cap: tpl.rack[k].cap, cycle: tpl.rack[k].cycle, self: self.has(k) }));
+    l.self = self;
+    mcLists.set(tpl, l);
+    return l;
+  };
+  const managed = (u) => !u.pilot && !u.isDrone && typeof u.r?.row?.variant === 'function' && !u.t.npc;
+  const mcOf = (u) => u.mc || (u.mc = { next: new Map(), off: new Set() });
+  // 这件装备这一步开着没有：玩家看自己开没开；电脑船看这一轮有没有扣得起电
+  const modOn = (u, m) => (u.pilot ? u.pilot.on.has(m) : !u.mc?.off.has(m));
+  function mcCycles(u, t) {
+    const row = u.r.row, mc = mcOf(u), prev = u.prevAct || 0, pm = row.unit.propM ?? -1;
+    for (const x of mcList(row.unit)) {
+      const k = x.k, waiting = mc.off.has(k);
+      if (k === pm && row.mwd && u.scram) { mc.off.add(k); mc.next.set(k, t + DT); continue; }   // 还被扰频着：开不起来，不扣电
+      // 自身装备一直要开；电子战等上一步在用（或在等电容）才跑周期，没在用不扣电
+      if (!x.self && !waiting && !(prev & (1 << k))) continue;
+      if (t < (mc.next.get(k) ?? 0)) continue;
+      if (u.cap >= x.cap) { u.cap -= x.cap; mc.off.delete(k); mc.next.set(k, nextCycle(mc.next.get(k) ?? t, t, x.cycle)); if (x.self) fired(u, k); }
+      else { mc.off.add(k); mc.next.set(k, t); capLow(u); }
+    }
+  }
+  // 按关着的自身装备换属性（血量 / 电容不超过新的上限）
+  function mcApply(u) {
+    const row = u.r.row, self = mcList(row.unit).self;
+    const off = [...u.mc.off].filter((k) => self.has(k) || k === row.unit.propM).sort((a, b) => a - b);
+    const want = off.length ? row.variant(off) || row.unit : row.unit;
+    if (u.t === want) return;
+    u.t = want;
+    syncState(u);
+    for (let l = 0; l < 3; l++) u.hp[l] = Math.min(u.hp[l], u.t.max[l]);
+    u.cap = Math.min(u.cap, u.t.cap.max);
+  }
   // 范围装备没有目标：电脑船只在范围内有敌船、没有本方舰船时才开（游戏里立体炸弹 / ECM 脉冲敌我都打；
   // NPC 什么时候开在服务器上，客户端没有依据——这是本模拟器自己的策略）
   // 范围按船心距离量（客户端 EMPWave.py：ballpark.DistanceBetween，球心距，不扣两船半径）
@@ -1100,7 +1180,7 @@ export function createBattle(sides, opt) {
         let go;
         if (u.pilot) { if (!u.pilot.on.has(x.m)) return; bit(u, x.m); go = u.pilot.started?.has(x.m); }
         else {
-          if (u.ratio < 0.5 || (!aoeWanted(u, x.range) && t >= st.next)) return;
+          if (u.ratio < 0.5 || !modOn(u, x.m) || (!aoeWanted(u, x.range) && t >= st.next)) return;
           bit(u, x.m);
           go = t >= st.next;
           if (go) st.next = nextCycle(st.next, t, x.cycle);
@@ -1127,7 +1207,7 @@ export function createBattle(sides, opt) {
         if (isBomb) for (let k = missiles.length - 1; k >= 0; k--) { const mm = missiles[k]; if (mm.u !== u && len(sub(mm.pos, u.pos)) <= x.range) { if (mm.rec) mm.rec.t1 = t; missiles.splice(k, 1); } }
       });
       for (const x of L(u.t, 'bubbles')) {
-        if (u.pilot ? !u.pilot.on.has(x.m) : u.ratio < 0.5 || !aoeWanted(u, x.range * 1.5)) continue;
+        if (u.pilot ? !u.pilot.on.has(x.m) : u.ratio < 0.5 || !modOn(u, x.m) || !aoeWanted(u, x.range * 1.5)) continue;
         bit(u, x.m);
         for (const v of units) if (ready(v) && v !== u && center(u, v) <= x.range) v.pointed += x.str;
       }
@@ -1277,7 +1357,7 @@ export function createBattle(sides, opt) {
           if (!P.started?.has(x.m) || u.fieldEnd[j] > t) return;
           if (!v?.alive || v.cloak) return;
         } else {
-          if (t < u.fieldEnd[j] || !v?.alive || v.cloak || !engaged(u, v) || center(u, v) > x.reach || u.ratio <= 0.5) return;
+          if (t < u.fieldEnd[j] || !v?.alive || v.cloak || !engaged(u, v) || center(u, v) > x.reach || u.ratio <= 0.5 || !modOn(u, x.m)) return;
           if (units.some((w) => w.alive && w.side === u.side && !w.isDrone && w !== u && center(v, w) <= x.radius)) return;
           bit(u, x.m);
         }
@@ -1355,7 +1435,7 @@ export function createBattle(sides, opt) {
     for (const s of support) if (!s.fired && s.at != null && t >= s.at) { s.fired = true; B.deploy(s.side, s); }
     cynoStep();
     const alive = units.filter((u) => ready(u) && !u.isDrone);
-    for (const u of units) { u.act = 0; u.fire = 0; }
+    for (const u of units) { u.prevAct = u.act; u.act = 0; u.fire = 0; }
     // 电容：回充，再付非武器装备的耗电（武器开火、中和 / 吸电时单独扣）
     for (const u of alive) {
       tally[u.side].unitSec += DT;
@@ -1386,7 +1466,9 @@ export function createBattle(sides, opt) {
       // 玩家驾驶的船：不按整套装配的平均耗电扣，而是每件开着的装备在自己每个周期开头扣一次（和客户端一样）；
       // 电容不够 → 这件装备停下；不带失准的指向性装备（扰频 / 扰断等）目标超出最远距离 → 周期结束时停下
       if (u.pilot) { pilotCycles(u, t); u.ratio = 1; continue; }
-      // 电脑船：其余装备（抗性、推进器、电子战等）按平均耗电扣；本地维修、遥修在各自周期开头另扣（不够就等）
+      // 电脑船（有装备开关组合的）：和玩家的船一样每件装备在自己的周期开头扣电，扣不起的这一轮关着（见 mcCycles）
+      if (managed(u)) { mcCycles(u, t); mcApply(u); u.ratio = 1; continue; }
+      // 其余电脑船（NPC 等）：本地维修、遥修以外的装备按平均耗电扣
       const use = c.other * DT;
       if (use <= 0) { u.ratio = 1; continue; }
       if (u.cap >= use) { u.cap -= use; u.ratio = 1; } else { u.ratio = Math.max(0, u.cap) / use; u.cap = 0; capLow(u); }
@@ -1405,7 +1487,7 @@ export function createBattle(sides, opt) {
     const put = (m, v, x) => (m.get(v) || m.set(v, []).get(v)).push(x);
     pilotLocks(alive);
     // 玩家开着的装备才运转
-    const on = (u, x) => !u.pilot || u.pilot.on.has(x.m);
+    const on = (u, x) => modOn(u, x.m);
     // NPC 旧式实体效果（sim-npc.js 的 chance）：每个周期开头按几率决定这个周期生不生效
     const lucky = (u, x) => {
       if (x.chance == null) return true;
@@ -1472,12 +1554,13 @@ export function createBattle(sides, opt) {
     fieldApply(t, put, putW, webs, paints, dScan, dRange);
     assistStep(alive, t, on, putW, put, bScan, bRange);
     mjdStep(alive, t);
-    // 被扰频的电脑船：装的是微型跃迁推进器的换成推进器关着的属性（玩家的船由驾驶模拟自己关）
+    // 电脑船被扰频：微型跃迁推进器马上关掉，换成关着的属性；扰频解除后重新开、重新扣电（玩家的船由驾驶模拟自己关）
     for (const u of alive) {
-      const off = u.r.row.unitOff;
-      if (!off || u.pilot) continue;
-      const want = u.scram ? off : u.r.row.unit;
-      if (u.t !== want) { u.t = want; syncState(u); }
+      if (!managed(u)) continue;
+      const mc = mcOf(u), pm = u.r.row.unit.propM ?? -1;
+      if (!capOn) mc.off.clear();
+      if (pm >= 0 && u.r.row.mwd && u.scram) { mc.off.add(pm); mc.next.set(pm, t + DT); }
+      mcApply(u);
     }
     for (const u of alive) { u.velMult = 1; u.sigMult = 1; u.scanMult = 1; u.rangeMult = 1; u.optMult = u.fallMult = u.trackMult = u.mvelMult = u.flightMult = u.erMult = u.evMult = 1; }
     for (const [v, l] of webs) v.velMult = stack(l, true);
