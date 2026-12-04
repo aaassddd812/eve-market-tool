@@ -109,8 +109,9 @@ function attemptsAvg(k, p) {
 // 制造规划排几次发明、买多少数据核心 / 解码器：「发明进度」里选按平均（默认，P.invConf 'avg'）或按 95% 把握（'p95'）；成本都按平均算
 const planAttempts = (k, p) => (P.invConf === 'p95' ? attemptsFor(k, p) : attemptsAvg(k, p));
 
-export function calcExtrasHtml(r) {
-  return [r.inv ? decryptorHtml(r) : '', meHtml(r), researchHtml(r)].join('');
+// 计算器里的解码器对比、材料效率影响、研究与拷贝：分开给，宽屏分栏时各自放（industry.js 的 calcLayout）
+export function calcExtras(r) {
+  return { dec: r.inv ? decryptorHtml(r) : '', me: meHtml(r), research: researchHtml(r) };
 }
 
 function decryptorHtml(r) {

@@ -4347,7 +4347,28 @@ html.pie-open { overflow: hidden; }
 .ind-search-row { margin-bottom: var(--spacing-md); }
 .ind-search { position: relative; max-width: 640px; height: 42px; background: var(--bg-secondary); }
 .ind-search .kb-suggest-item img { border-radius: 4px; }
-#indCalc { display: flex; flex-direction: column; gap: var(--spacing-md); }
+#indCalc { display: flex; flex-direction: column; gap: var(--spacing-md); container: indcalc / inline-size; }
+/* 宽屏分栏（industry.js calcLayout）：计算器页不限最大宽度；产品与指标卡一行，下面两 / 三栏，每栏卡片竖着排 */
+.kb-wrap.ind-wide { max-width: none; }
+.ind-top { display: flex; flex-direction: column; gap: var(--spacing-md); }
+.ind-cols { display: grid; gap: var(--spacing-md); align-items: start; }
+.ind-cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.ind-cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.ind-col { display: flex; flex-direction: column; gap: var(--spacing-md); min-width: 0; container-type: inline-size; }
+@container indcalc (min-width: 1400px) {
+  .ind-top { display: grid; grid-template-columns: minmax(560px, 2fr) minmax(0, 3fr); align-items: stretch; }
+  .ind-top > .pi-detail { display: flex; flex-direction: column; justify-content: space-between; }
+  .ind-top .ind-inputs { margin-bottom: 0; gap: 10px; }
+  .ind-top .ind-inputs .pi-num { width: 88px; }
+}
+/* 栏窄时：蓝图价格两列一排，次要的表格列（基础数量、星域、NPC 站、每小时利润等）收起 */
+@container (max-width: 900px) { .ind-col .ind-bp { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@container (max-width: 680px) { .ind-col .pi-hide-sm { display: none; } }
+/* 栏里表格变窄：第一列（材料名、解码器名、星系）可以折行，其余数字列不折，表格不用横向滚 */
+.ind-col .pi-table td:first-child { white-space: normal; }
+.ind-col .pi-table .pi-prod { min-width: 140px; }
+.ind-col .pi-table :is(th, td) { padding-left: 6px; padding-right: 6px; }
+.ind-col .ind-build-btn { white-space: normal; }
 #indBody > .pi-card + .pi-card { margin-top: var(--spacing-md); }
 .ind-prod-head h3 small { font-size: 0.75rem; font-weight: 400; }
 .ind-market { margin-left: auto; height: 32px; }

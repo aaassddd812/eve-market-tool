@@ -23,7 +23,7 @@
 //          × 蓝图要求的专属技能（industry-data 的 skt：T2 要求的工程学 / 物理学、高级舰船建造研究等每级 1%）× 制造植入体（BX-801/802/804）
 //   发明成功率 = 基础 × (1 + 科学技能之和/30 + 加密技能/40) × 解码器倍数；发明安装费以产品 EIV 的 2% 为基数
 import { SERVER, HUB, HUB_NAME, serverKey } from './server.js?v=s4';
-import * as Plan from './ind-plan.js?v=v25';
+import * as Plan from './ind-plan.js?v=v26';
 import * as Chain from './ind-chain.js?v=7';
 import * as IS from './ind-structs.js?v=6';
 import { skPage } from './skeleton.js?v=v18';
@@ -708,6 +708,7 @@ export async function showIndustry(hash = location.hash, restored = false) {
     let rt = 0;
     window.addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(() => { const el = $('indCalc'); if (el && R.graph && el.querySelector('.ind-chain')) Chain.drawLines(el, R.graph); }, 120); });
     main.addEventListener('toggle', (e) => { if (Plan.onCalcEvent(e) === 'draw') drawCalc(); }, true);
+    if (typeof ResizeObserver === 'function') watchCalcWidth();
     main.addEventListener('focusout', () => setTimeout(() => { if (!main.contains(document.activeElement)) main.querySelectorAll('.kb-suggest').forEach((b) => { b.hidden = true; }); }, 150));
     const side = $('indSide');
     side.addEventListener('click', onSideClick);
@@ -738,6 +739,7 @@ function renderTab() {
   document.querySelectorAll('[data-ind-tab]').forEach((b) => b.classList.toggle('active', b.dataset.indTab === F.tab));
   setHash();
   renderSide();
+  $('industryMain').classList.toggle('ind-wide', F.tab === 'calc');   // 计算器不限最大宽度，宽屏分栏用满
   const body = $('indBody');
   if (F.tab === 'calc') renderCalc(body);
   else if (F.tab === 'rank') renderRank(body);
@@ -917,6 +919,48 @@ function fmtTime(secs) {
 const unitVal = (text, unit = 'ISK') => (text === '—' ? text : `${text}<span class="unit">${unit}</span>`);
 const timeVal = (secs) => fmtTime(secs).replace(/(\d+) (天|小时|分钟|分)/g, '$1<span class="unit">$2</span> ').trim();
 
+// 计算器分栏：宽屏（浏览器全屏）下卡片横着排，少往下滑。按 #indCalc 的宽度定栏数（≥ 1100 两栏、≥ 2000 三栏，窄了还是一栏照原顺序）；
+// 每栏先放固定的卡片（材料、生产链 / 发明、解码器、蓝图），其余的依次放进当时最矮的一栏。
+// 同一产品、同样栏数重绘时沿用第一次的位置（改价格、展开「材料效率影响」不会让卡片跳到别的栏）
+const CALC_ORDER = ['mats', 'chain', 'inv', 'bp', 'dec', 'me', 'research', 'where', 'shop'];
+const CALC_PIN = { 2: [['mats', 'chain'], ['inv', 'dec', 'bp']], 3: [['mats'], ['chain'], ['inv', 'dec', 'bp']] };
+const CL = { cols: 1, key: '', at: {} };
+const calcCols = (w) => (w >= 2000 ? 3 : w >= 1100 ? 2 : 1);
+function calcLayout(el, top, cards) {
+  const n = calcCols(el.clientWidth);
+  CL.cols = n;
+  const slot = (k) => (cards[k] ? `<div class="ind-slot" data-ind-card="${k}">${cards[k]}</div>` : '');
+  if (n === 1) { el.innerHTML = `<div class="ind-top">${top}</div>${CALC_ORDER.map(slot).join('')}`; return; }
+  const pin = CALC_PIN[n], pinned = new Set(pin.flat());
+  const rest = CALC_ORDER.filter((k) => !pinned.has(k));
+  // 不固定的先都放最后一栏，量过高度再挪
+  el.innerHTML = `<div class="ind-top">${top}</div><div class="ind-cols ind-cols-${n}">${pin.map((ks, i) => `<div class="ind-col">${ks.map(slot).join('')}${i === n - 1 ? rest.map(slot).join('') : ''}</div>`).join('')}</div>`;
+  const key = `${C.pid}:${n}`;
+  if (CL.key !== key) { CL.key = key; CL.at = {}; }
+  const cols = [...el.querySelectorAll('.ind-col')];
+  const gap = parseFloat(getComputedStyle(cols[0]).rowGap) || 0;
+  const h = cols.map((c) => [...c.children].filter((s) => pinned.has(s.dataset.indCard)).reduce((t, s) => t + s.offsetHeight + gap, 0));
+  for (const k of rest) {
+    const s = el.querySelector(`[data-ind-card="${k}"]`);
+    if (!s) continue;
+    let i = CL.at[k];
+    if (!(i < n)) { i = h.indexOf(Math.min(...h)); CL.at[k] = i; }
+    cols[i].append(s);
+    h[i] += s.offsetHeight + gap;
+  }
+}
+// 宽度变了（窗口缩放、收起侧栏）栏数跟着变就重绘
+function watchCalcWidth() {
+  let t = 0;
+  new ResizeObserver(() => {
+    clearTimeout(t);
+    t = setTimeout(() => {
+      const el = $('indCalc');
+      if (F.tab === 'calc' && C.pid && el?.querySelector('.ind-top') && el.clientWidth && calcCols(el.clientWidth) !== CL.cols) drawCalc();
+    }, 120);
+  }).observe($('indBody'));
+}
+
 // 计算器按自定义买入价算（withPx）
 function drawCalc() { withPx(drawCalcImpl); }
 function drawCalcImpl() {
@@ -989,7 +1033,7 @@ function drawCalcImpl() {
     return `<tr data-ind-sys-pick="${c.sid}" title="设为制造星系"><td>${sysLabel(c.sid)}</td><td class="pi-hide-sm">${ctx.esc(D.regions.get(s.region) || '')}</td><td class="num">${(idx * 100).toFixed(2)}%</td><td class="num">${D.jumpsFromJita.get(c.sid) ?? '—'}</td><td class="num pi-hide-sm">${s.stations || '—'}</td><td class="num">${isk(c.cost)}</td><td class="num ${save > 0 ? 'up' : ''}">${save > 0 ? '省 ' + isk(save) : '—'}</td></tr>`;
   }).join('');
 
-  el.innerHTML = `
+  const prodHtml = `
     <div class="pi-card pi-detail">
       <div class="pi-detail-head ind-prod-head">
         <img src="${ICON(r.pid, 64)}" data-item-pop="${r.pid}" alt="" width="52" height="52">
@@ -1004,7 +1048,8 @@ function drawCalcImpl() {
         ${meLockBtn(r)}` : ''}
         ${invFor(r.pid) ? `<label class="pi-check ind-invent"><input type="checkbox" data-ind-calc="invent"${C.invent ? ' checked' : ''}><span>计入发明成本</span></label>` : ''}
       </div>
-    </div>
+    </div>`;
+  const resultHtml = `
     <div class="ind-result">
       <div class="stats-grid ind-cards">
         <div class="stat-card tone-amber"><div class="stat-label">单个成本</div><div class="stat-value">${unitVal(isk(r.perUnit))}</div>
@@ -1024,20 +1069,23 @@ function drawCalcImpl() {
         ${r.inv ? `<span class="mk-chip"><small>发明</small><b>${isk(r.invCost)}</b></span>` : ''}
         ${r.bpCost ? `<span class="mk-chip"><small>蓝图</small><b>${isk(r.bpCost)}</b></span>` : ''}
       </div>
-    </div>
-    <div class="pi-card"><div class="pi-card-head"><h3>材料</h3><span class="toolbar-spacer"></span>${pxSeg(r.rows.map((m) => m.id))}${r.rows.some((m) => m.canBuild) ? '<span class="ind-mat-bulk"><button type="button" class="btn btn-ghost" data-ind-build-all>全自制</button><button type="button" class="btn btn-ghost" data-ind-build-none>全购买</button></span>' : ''}</div>
-      <div class="pi-table-wrap"><table class="pi-table ind-mats"><thead><tr>${[['name', '材料', ''], ['base', '基础', 'num pi-hide-sm'], ['qty', '实际', 'num'], ['price', '单价', 'num'], ['total', '小计', 'num']].map(([k, l, c]) => sortTh('ind-msort', F.matSort, F.matDir, k, l, c)).join('')}<th></th>${facCol ? '<th>在哪造</th>' : ''}</tr></thead><tbody>${matRows}</tbody></table></div></div>
-    ${r.g ? Chain.graphHtml(r.g, { reproc: F.reproc, lp: r.lp }) : ''}
-    ${invHtml}
-    ${bpCard(r)}
-    ${Plan.calcExtrasHtml(r)}
-    <div class="pi-card"><div class="pi-card-head"><h3>去哪里造最省钱</h3>
+    </div>`;
+  const cards = {
+    mats: `<div class="pi-card"><div class="pi-card-head"><h3>材料</h3><span class="toolbar-spacer"></span>${pxSeg(r.rows.map((m) => m.id))}${r.rows.some((m) => m.canBuild) ? '<span class="ind-mat-bulk"><button type="button" class="btn btn-ghost" data-ind-build-all>全自制</button><button type="button" class="btn btn-ghost" data-ind-build-none>全购买</button></span>' : ''}</div>
+      <div class="pi-table-wrap"><table class="pi-table ind-mats"><thead><tr>${[['name', '材料', ''], ['base', '基础', 'num pi-hide-sm'], ['qty', '实际', 'num'], ['price', '单价', 'num'], ['total', '小计', 'num']].map(([k, l, c]) => sortTh('ind-msort', F.matSort, F.matDir, k, l, c)).join('')}<th></th>${facCol ? '<th>在哪造</th>' : ''}</tr></thead><tbody>${matRows}</tbody></table></div></div>`,
+    chain: r.g ? Chain.graphHtml(r.g, { reproc: F.reproc, lp: r.lp }) : '',
+    inv: invHtml,
+    bp: bpCard(r),
+    ...Plan.calcExtras(r),
+    where: `<div class="pi-card"><div class="pi-card-head"><h3>去哪里造最省钱</h3>
       <div class="segmented ind-scope">${[['region', '同星域'], ['near', '周边 10 跳'], ['high', '全部高安'], ['all', '全宇宙']].map(([k, l]) => `<button data-ind-set="scope" data-v="${k}" class="${F.scope === k ? 'active' : ''}">${l}</button>`).join('')}</div></div>
-      <div class="pi-table-wrap"><table class="pi-table"><thead><tr><th>星系</th><th class="pi-hide-sm">星域</th><th class="num">${r.act === 'r' ? '反应' : '制造'}指数</th><th class="num">距${HUB_NAME}</th><th class="num pi-hide-sm">NPC 站</th><th class="num">安装费</th><th class="num">比当前</th></tr></thead><tbody>${whereRows || '<tr><td colspan="7" class="text-muted">没有符合条件的星系</td></tr>'}</tbody></table></div></div>
-    <div class="pi-card"><div class="pi-card-head"><h3>购物清单</h3><span class="toolbar-spacer"></span>${pxSeg(shopping.map(([id]) => id))}
+      <div class="pi-table-wrap"><table class="pi-table"><thead><tr><th>星系</th><th class="pi-hide-sm">星域</th><th class="num">${r.act === 'r' ? '反应' : '制造'}指数</th><th class="num">距${HUB_NAME}</th><th class="num pi-hide-sm">NPC 站</th><th class="num">安装费</th><th class="num">比当前</th></tr></thead><tbody>${whereRows || '<tr><td colspan="7" class="text-muted">没有符合条件的星系</td></tr>'}</tbody></table></div></div>`,
+    shop: `<div class="pi-card"><div class="pi-card-head"><h3>购物清单</h3><span class="toolbar-spacer"></span>${pxSeg(shopping.map(([id]) => id))}
       <button class="btn btn-ghost ind-copy" data-ind-copy title="可粘贴到游戏多重购买">复制清单</button>
       <button class="btn btn-ghost ind-copy" data-ind-cart title="材料加入购物车">加入购物车</button></div>
-      <div class="pi-table-wrap"><table class="pi-table"><thead><tr><th>材料</th><th class="num">数量</th><th class="num" title="${esc(PX_TIP)}">单价</th><th class="num">费用</th></tr></thead><tbody>${shopRows}</tbody></table></div></div>`;
+      <div class="pi-table-wrap"><table class="pi-table"><thead><tr><th>材料</th><th class="num">数量</th><th class="num" title="${esc(PX_TIP)}">单价</th><th class="num">费用</th></tr></thead><tbody>${shopRows}</tbody></table></div></div>`
+  };
+  calcLayout(el, prodHtml + resultHtml, cards);
   // 重渲染后内容高度要等图片 / 布局稳定，多帧兜底恢复滚动位置
   const restoreScrolls = () => {
     if (scroller && keepScroll != null) scroller.scrollTop = keepScroll;

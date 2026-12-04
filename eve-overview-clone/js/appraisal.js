@@ -10,7 +10,7 @@
 // 识别格式：制表符或两个以上空格分列，第一列物品名（游戏复制的名称后可能带 *），第二列数量；
 // 也支持「名称 x 数量」「数量 x 名称」「名称 数量」和单独一行物品名。
 // 蓝图（宁静服）：认出来的蓝图行拿出来，在结果下面单独一张卡片按公开合同估价（appraisal-bp.js），和深渊装备一样不进市场估价。
-import { SERVER } from './server.js?v=s4';
+import { SERVER, IS_TQ } from './server.js?v=s4';
 import * as BP from './appraisal-bp.js?v=1';
 import * as TF from './trade-fees.js?v=v7';
 import * as IS from './ind-structs.js?v=6';
@@ -34,6 +34,11 @@ const SKILL = TF.REPROC_SKILL;
 const level = TF.level, fees = TF.fees, pct2 = TF.pct2;
 const SEC = TF.REPROC_SEC;
 const IMPLANTS = { 27175: 1, 27169: 2, 27174: 4 };   // 载诺 守财奴 提炼 RX-801 / 802 / 804
+
+// 输入框示例：宁静的中文客户端复制出来，名称、分组、类别后面带 *（客户端给翻译过的名称加的标记），晨曦 / 曙光客户端不带；解析时两种都认（norm 去掉 *）
+const AP_EXAMPLE = IS_TQ
+  ? '例如：&#10;小型掠能器 II*\t1\t掠能器*\t装备*\t高能量槽&#10;液化臭氧*\t150\t冰矿产物*\t材料*\t货柜舱&#10;掘金者级*\t1\t勘探护卫舰*\t舰船*&#10;&#10;也可以：名称 x 数量，或一行一个名称'
+  : '例如：&#10;小型掠能器 II\t1\t掠能器\t装备\t高能量槽&#10;液化臭氧\t150\t冰矿产物\t材料\t货柜舱&#10;掘金者级\t1\t勘探护卫舰\t舰船&#10;&#10;也可以：名称 x 数量，或一行一个名称';
 
 export function initAppraisal(context) {
   ctx = context;
@@ -945,7 +950,7 @@ export function showAppraisal() {
       <div class="ap-head"><h2>估价</h2></div>
       <div class="ap-layout">
         <div class="ap-form">
-          <textarea id="apInput" class="ap-input" spellcheck="false" placeholder="例如：&#10;小型掠能器 II*	1	掠能器*	装备*	高能量槽&#10;液化臭氧*	150	冰矿产物*	材料*	货柜舱&#10;掘金者级*	1	勘探护卫舰*	舰船*&#10;&#10;也可以：名称 x 数量，或一行一个名称"></textarea>
+          <textarea id="apInput" class="ap-input" spellcheck="false" placeholder="${AP_EXAMPLE}"></textarea>
           <div class="ap-controls">
             <label class="select-wrap" title="交易中心">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>

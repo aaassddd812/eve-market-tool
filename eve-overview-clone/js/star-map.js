@@ -224,12 +224,14 @@ function setRenderPositions(t, apply = true) {
   invalidate();
 }
 
-// 2D：俯视、不能旋转，左键平移；3D：左键旋转、右键平移
+// 2D：俯视、不能旋转，左键平移；3D：左键旋转、右键平移。
+// 触屏（手机、平板）两种都是单指拖动平移，和地图类 App 一样；3D 的旋转放到双指上（见 bindTouch）
+const touchModes = (flat) => ({ ONE: THREE.TOUCH.PAN, TWO: flat ? THREE.TOUCH.DOLLY_PAN : THREE.TOUCH.DOLLY_ROTATE });
 function applyControlMode() {
   const flat = M.view === '2d';
   controls.enableRotate = !flat;
   controls.mouseButtons = { LEFT: flat ? THREE.MOUSE.PAN : THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN };
-  controls.touches = { ONE: flat ? THREE.TOUCH.PAN : THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN };
+  controls.touches = touchModes(flat);
   $('mapTopView').hidden = flat;
   const btn = $('mapViewToggle');
   btn.hidden = !M.has2d;
@@ -532,9 +534,9 @@ function buildScene() {
   controls.minDistance = 2;
   controls.maxDistance = 2600;
   controls.rotateSpeed = 0.6;
-  controls.zoomSpeed = 3.5;          // 滚轮 / 双指缩放灵敏度（默认 1）
+  controls.zoomSpeed = ZOOM_SPEED;   // 滚轮缩放灵敏度（默认 1）；触屏双指另用 TOUCH_ZOOM_SPEED
   controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN };
-  controls.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN };
+  controls.touches = touchModes(M.view === '2d');
   controls.addEventListener('change', invalidate);
   // 个性化设置「星图滚轮缩放」选了反向：在画布外层先截下滚轮，换成反向的再交给 OrbitControls（双指、触控板捏合、中键拖动不变）
   canvas.parentElement.addEventListener('wheel', (e) => {
@@ -947,9 +949,68 @@ function systemAt(px, py) {
 }
 
 // ---------- 交互 ----------
+// 触屏 3D 的双指手势：先看两指主要在做什么，定下来以后这一下只做这一种，免得捏合缩放时星图跟着转歪——
+//   捏合 = 缩放（对着两指中间），两指一起拖 = 旋转 / 俯仰（同鼠标左键拖），两指拧 = 绕竖轴转（像在桌上转地图）。
+// 缩放、旋转仍由 OrbitControls 做（这里只按认定的手势临时关掉另一种）；拧转它不支持，这里自己转镜头
+const TWO_LOCK_PX = 10, UP = new THREE.Vector3(0, 1, 0);
+// 双指缩放的灵敏度：两指张开 2 倍约放大 2.8 倍（滚轮的 3.5 用在捏合上手指稍微一动就猛缩，张开 3 倍会放大 40 多倍）
+const ZOOM_SPEED = 3.5, TOUCH_ZOOM_SPEED = 1.5;
+function bindTouch() {
+  const pts = new Map();
+  let g = null;   // 双指：{ d 两指距离, x / y 中点, a 两指连线角度, mode: null 未认定 | 'zoom' | 'orbit' | 'twist' }
+  const pair = () => {
+    const [p, q] = [...pts.values()];
+    return { d: Math.hypot(q.x - p.x, q.y - p.y), x: (p.x + q.x) / 2, y: (p.y + q.y) / 2, a: Math.atan2(q.y - p.y, q.x - p.x) };
+  };
+  const restore = () => { controls.enableZoom = true; controls.enableRotate = M.view !== '2d'; };
+  const wrap = canvas.parentElement;
+  // 捕获阶段：比 OrbitControls 自己的监听先跑（它按下时按当前开关记起点，所以先恢复）
+  wrap.addEventListener('pointerdown', (e) => {
+    if (e.pointerType !== 'touch' || e.target !== canvas) return;
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    restore();
+    controls.zoomSpeed = TOUCH_ZOOM_SPEED;
+    g = pts.size === 2 && M.view !== '2d' ? { ...pair(), mode: null } : null;
+  }, { capture: true });
+  wrap.addEventListener('pointermove', (e) => {
+    if (!pts.has(e.pointerId)) return;
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (!g || pts.size !== 2) return;
+    const c = pair();
+    let da = c.a - g.a;
+    if (da > Math.PI) da -= 2 * Math.PI; else if (da < -Math.PI) da += 2 * Math.PI;
+    if (!g.mode) {
+      // 三种动作各折成手指移动的像素数比大小：距离变化、中点移动、拧过的弧长
+      const zoom = Math.abs(c.d - g.d), orbit = Math.hypot(c.x - g.x, c.y - g.y), twist = Math.abs(da) * c.d / 2;
+      const top = Math.max(zoom, orbit, twist);
+      if (top < TWO_LOCK_PX) { controls.enableZoom = controls.enableRotate = false; return; }
+      g.mode = top === zoom ? 'zoom' : top === orbit ? 'orbit' : 'twist';
+      controls.enableZoom = g.mode === 'zoom';
+      controls.enableRotate = g.mode === 'orbit';
+      if (g.mode !== 'twist') return;
+    }
+    if (g.mode !== 'twist') return;
+    g.a = c.a;
+    // 镜头绕目标点的竖轴转：手指顺时针拧，星图跟着顺时针转
+    const off = camera.position.clone().sub(controls.target).applyAxisAngle(UP, da);
+    camera.position.copy(controls.target).add(off);
+    controls.update();
+  }, { capture: true });
+  const up = (e) => {
+    if (!pts.delete(e.pointerId)) return;
+    g = null;
+    restore();
+    if (!pts.size) controls.zoomSpeed = ZOOM_SPEED;
+  };
+  window.addEventListener('pointerup', up, true);
+  window.addEventListener('pointercancel', up, true);
+}
+
 function bindCanvas() {
   let down = null;
   canvas.addEventListener('pointerdown', (e) => {
+    // 第二根手指按下：这一下是双指手势，不算点选
+    if (down && e.pointerType === 'touch') { down.multi = true; return; }
     down = { x: e.offsetX, y: e.offsetY, button: e.button };
     canvas.classList.add('dragging');
     $('mapTooltip').hidden = true;
@@ -968,7 +1029,7 @@ function bindCanvas() {
     canvas.classList.remove('dragging');
     if (!down) return;
     const moved = Math.abs(e.offsetX - down.x) + Math.abs(e.offsetY - down.y);
-    if (moved < 5 && down.button === 0 && e.target === canvas) {
+    if (moved < 5 && down.button === 0 && !down.multi && e.target === canvas) {
       const i = systemAt(e.offsetX, e.offsetY);
       if (i != null) selectSystem(i, false);
     }
@@ -987,6 +1048,7 @@ function bindCanvas() {
   $('mapTopView').addEventListener('click', topView);
   $('mapViewToggle').addEventListener('click', () => setView(M.view === '2d' ? '3d' : '2d'));
   applyControlMode();
+  bindTouch();
   $('mapMyLocation').addEventListener('click', locateMe);
   new ResizeObserver(() => { if (!$('mapView').hidden) resize(); }).observe($('mapStage'));
 }
