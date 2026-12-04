@@ -7,7 +7,7 @@
 //   公式见 trade-fees.js 的 reprocYield：地点的基础化矿率（按矿石 / 卫星矿 / 冰矿分开）× 技能 × 植入体 × 其它加成；碎铁按地点本身 × 碎铁处理技术。
 //   地点三种选法：按类型（NPC 空间站 / 阿塔诺 / 塔塔拉 + 改装件 + 安全等级）、指定建筑（NPC 空间站或玩家建筑）、当前位置（角色停靠的地方）。
 //   NPC 空间站的基础化矿率与税读 ESI 空间站资料；玩家建筑的改装件：手动改过的 > 军团资产（总监）> 制造页「我的建筑」，点重新读取时不算手动的。
-// 识别格式：制表符或两个以上空格分列，第一列物品名（游戏复制的名称后可能带 *），第二列数量；
+// 识别格式：制表符或两个以上空格分列，第一列物品名（游戏复制的名称后可能带 *；宁静服中文界面也认英文客户端复制的英文名，见 parseAny），第二列数量；
 // 也支持「名称 x 数量」「数量 x 名称」「名称 数量」和单独一行物品名。
 // 蓝图（宁静服）：认出来的蓝图行拿出来，在结果下面单独一张卡片按公开合同估价（appraisal-bp.js），和深渊装备一样不进市场估价。
 import { SERVER, IS_TQ } from './server.js?v=s4';
@@ -111,6 +111,34 @@ function loadNames() {
 }
 
 const norm = (s) => s.replace(/\*+$/, '').replace(/\s+/g, ' ').trim().toLowerCase();
+
+// 宁静服中文界面下粘贴英文客户端复制的物品：中文名认不出、又带英文的行，再按英文名认（i18n/names-en.json 是 中文名 → 英文名，倒过来查），
+// 认出来的照样按中文名显示。国服客户端没有英文、英文界面的物品名本来就是英文，都不用；文件大（几 MB），有认不出的英文行才载入一次
+const EN_PASTE = IS_TQ && window.I18N?.lang !== 'en';
+function loadEnNames() {
+  if (!A.enLoading) {
+    A.enLoading = fetch('i18n/names-en.json?v=' + (window.I18N?.ver || '')).then((r) => {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    }).then((d) => {
+      const m = new Map();
+      for (const [zh, en] of Object.entries(d || {})) {
+        if (typeof en !== 'string') continue;
+        const id = A.names.byName.get(norm(zh));
+        if (id && !m.has(norm(en))) m.set(norm(en), id);
+      }
+      A.en = m;
+    }).catch((e) => { A.enLoading = null; throw e; });
+  }
+  return A.enLoading;
+}
+async function parseAny(text) {
+  let r = parse(text);
+  if (EN_PASTE && !A.en && r.unknown.some((l) => /[a-z]{3}/i.test(l))) {
+    try { await loadEnNames(); r = parse(text); } catch (e) { console.warn('英文物品名载入失败', e); }
+  }
+  return r;
+}
 const num = (s) => {
   const t = String(s).replace(/[,\s '’]/g, '');
   return /^\d+$/.test(t) ? Number(t) : null;
@@ -121,7 +149,7 @@ export function parse(text) {
   const items = new Map();
   const unknown = [];
   const add = (id, qty) => items.set(id, (items.get(id) || 0) + qty);
-  const find = (name) => A.names.byName.get(norm(name)) || (/^\d+$/.test(name.trim()) && A.names.byId[name.trim()] ? Number(name.trim()) : null);
+  const find = (name) => A.names.byName.get(norm(name)) || A.en?.get(norm(name)) || (/^\d+$/.test(name.trim()) && A.names.byId[name.trim()] ? Number(name.trim()) : null);
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.trim();
     if (!line) continue;
@@ -144,7 +172,7 @@ export function parse(text) {
 // 资产页「粘贴导入资产」用：载入物品名称后按估价同样的规则解析
 export async function parseItems(text) {
   await loadNames();
-  return parse(text);
+  return parseAny(text);
 }
 
 // 伊甸币（PLEX）是全服统一市场，订单都在星域 19000001，不分交易中心（与 modern-app.js 一致）
@@ -215,7 +243,7 @@ async function appraise() {
   if (!plain.trim()) { A.result = null; out.innerHTML = ''; return; }
   out.innerHTML = '<div class="ap-empty" id="apProgress">载入物品名称…</div>';
   try { await loadNames(); } catch (e) { out.innerHTML = `<div class="ap-empty">物品名称载入失败：${ctx.esc(e.message)}</div>`; return; }
-  const { items, unknown } = parse(plain);
+  const { items, unknown } = await parseAny(plain);
   if (!items.size) { A.result = null; out.innerHTML = `<div class="ap-empty">没有识别出物品${unknown.length ? '：' + ctx.esc(unknown.slice(0, 3).join('、')) : ''}</div>`; return; }
   const ids = [...items.keys()];
   // 化矿产物也要挂单价；化矿数据载入失败时只做市场估价

@@ -9,7 +9,7 @@
 (function () {
   'use strict';
   var KEY = 'eve-lang';
-  var VER = '411';
+  var VER = '412';
   var CN_TZ = /^Asia\/(Shanghai|Chongqing|Chungking|Harbin|Urumqi|Kashgar|Hong_Kong|Macau|Macao|Taipei)$/;
 
   function store(k, v) { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (e) { return null; } }
@@ -33,7 +33,8 @@
     lang: LANG,
     set: function (l) { store(KEY, l); var u = new URL(location.href); u.searchParams.delete('lang'); if (u.toString() === location.href) location.reload(); else location.replace(u.toString()); },   // 地址带 # 且没变时 replace 只会跳锚点不刷新
     t: function (s) { return s; },
-    ready: Promise.resolve()
+    ready: Promise.resolve(),
+    ver: VER   // 词典版本：别的模块按需取 i18n/names-en.json 时带同样的 ?v=（估价页中文界面认英文物品名）
   };
 
   // 切换按钮（页头 #langToggle）：中文模式显示 EN，英文模式显示 中文

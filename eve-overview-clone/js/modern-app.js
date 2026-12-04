@@ -1160,7 +1160,7 @@ async function getHubSellOrders(ids) {
 // 制造：首次进入时加载
 let industryLoading = null;
 function loadIndustryModule() {
-  if (!industryLoading) industryLoading = import('./industry.js?v=v87').then((m) => {
+  if (!industryLoading) industryLoading = import('./industry.js?v=v88').then((m) => {
     m.initIndustry({ addToCart, allChars,
       esc, formatISK, formatNumber, formatPrice, showToast, copyText, store, fetchESI,
       getHubPrices: getJitaPrices, getLiveHubPrices, getHubSellOrders, getCharacterSkills, getCharacterImplants, esiAuthFetch, esiAuthFetchPaged, ensureEsiToken,
@@ -1302,7 +1302,7 @@ async function openContracts() {
 // 估价（市场 / 化矿）：首次进入时加载
 let appraisalLoading = null;
 function loadAppraisalModule() {
-  if (!appraisalLoading) appraisalLoading = import('./appraisal.js?v=v29').then((m) => {
+  if (!appraisalLoading) appraisalLoading = import('./appraisal.js?v=v30').then((m) => {
     m.initAppraisal({ addToCart, favStar: favStarHtml,
       structs: { readable: SM.readableStructs, hasScope: SM.hasStructScope, open: SM.openStructManager, market: (id) => structureMarket(id, SM.PICKED_PAGES) },
       esc, formatISK, formatNumber, showToast, copyText, store, fetchESIPaged, regionOrders, prefetchHubOrders, getMarketPriceMap,

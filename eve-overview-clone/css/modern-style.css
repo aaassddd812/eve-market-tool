@@ -6218,6 +6218,14 @@ td .hc-sub { display: inline; margin-left: 6px; }
 .ind-plan-items .ind-plan-num[data-k="runs"] { width: 76px; }   /* 流程最多 100000，6 位数要放得下 */
 .ind-plan-items .ind-plan-on { width: 44px; }
 .ind-plan-items .ind-plan-on .ka-switch { display: block; }
+/* 产品表分页显示（每页几个可选），整张表跟着页面滚，不在框里单独滚；备注（买家、交期等）随便写 */
+.ind-plan-items-wrap { max-height: none; overflow-y: visible; }
+.ind-plan-items .ind-plan-note .pi-input { width: 180px; height: 32px; }
+.ind-plan-items .ind-plan-note-m { display: none; }
+@media (max-width: 768px) {
+  .ind-plan-items .ind-plan-note { display: none; }
+  .ind-plan-items .ind-plan-note-m { display: block; width: 100%; min-width: 120px; height: 30px; margin-top: 6px; }
+}
 .ind-plan-act { white-space: nowrap; text-align: right; }
 .ind-plan-act .link-btn + .link-btn { margin-left: 10px; }
 .ind-plan-build { margin-top: 12px; display: flex; flex-direction: column; gap: 8px; font-size: 0.8125rem; }

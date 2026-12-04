@@ -23,7 +23,7 @@
 //          × 蓝图要求的专属技能（industry-data 的 skt：T2 要求的工程学 / 物理学、高级舰船建造研究等每级 1%）× 制造植入体（BX-801/802/804）
 //   发明成功率 = 基础 × (1 + 科学技能之和/30 + 加密技能/40) × 解码器倍数；发明安装费以产品 EIV 的 2% 为基数
 import { SERVER, HUB, HUB_NAME, serverKey } from './server.js?v=s4';
-import * as Plan from './ind-plan.js?v=v26';
+import * as Plan from './ind-plan.js?v=v27';
 import * as Chain from './ind-chain.js?v=7';
 import * as IS from './ind-structs.js?v=6';
 import { skPage } from './skeleton.js?v=v18';
@@ -683,7 +683,7 @@ export async function showIndustry(hash = location.hash, restored = false) {
     Chain.initChain({ ctx, BP, T, tName, matPrice, pxOf: customPx, ICON, F, HUB: HUB_NAME, vol: (id) => D.vols?.[id], volReady: () => Boolean(D.vols), facSel: pfacSel });
     IS.initStructs({ ctx, D, F, sysLabel, onChange: () => { renderSettings(); refresh(); } });
     Plan.initPlan({ server: SERVER.id, BP_ICON, ctx, D, F, C, BP, T, tName, invFor, job, invention, calc, matPrice, matFee, prodPrice, sellFee, loadJita, fmtTime, lvl, facilityFor, facTax, facTaxOf, SCC, ICON, selectProduct, renderTab, sysSec, secMul, myBp, impPct,
-      npcBp: (bpId) => (NPC.data ? NPC.data.bp[bpId] || null : undefined), loadNpc, IS, setFacHook, withPx, pxGet, setPx, pxCell, pxSeg, PX_TIP, pfacOf, facKeyOf, sysLabel, saveF: save });
+      npcBp: (bpId) => (NPC.data ? NPC.data.bp[bpId] || null : undefined), loadNpc, IS, setFacHook, withPx, pxGet, setPx, pxCell, pxSeg, PX_TIP, pfacOf, facKeyOf, sysLabel, saveF: save, pager: rankPager });
   }
   await Promise.all([ensureSkills(), IS.loadRigs().catch(() => {})]);
   const m = /^#ind(?:\/(calc|rank|where|mine|plan|npc))?(?:\/(\d+))?/.exec(hash || '');
@@ -1366,21 +1366,23 @@ function renderRank(body) {
   body.querySelectorAll('[data-ind-vol]').forEach((c, k) => { if (k >= 25) c.textContent = ''; });
 }
 
-function rankPager(page, pages, total, from, to, size) {
+// 分页条：利润排行和制造规划的产品表共用（制造规划经 initPlan 的 pager 拿到）。attr 是 data 属性前缀：
+// 页码按钮 data-{attr}-page、跳页 data-{attr}-jump、每页条数 data-{attr}-size
+function rankPager(page, pages, total, from, to, size, sizes = RANK_SIZES, attr = 'ind') {
   const w = matchMedia('(max-width: 768px)').matches ? 1 : 2;
   const nums = new Set([1, pages, ...Array.from({ length: w * 2 + 1 }, (_, i) => page - w + i)].filter((n) => n >= 1 && n <= pages));
   let last = 0, items = '';
   for (const n of [...nums].sort((a, b) => a - b)) {
     if (n - last > 1) items += '<span class="kb-pager-gap">…</span>';
-    items += `<button type="button" data-ind-page="${n}" class="${n === page ? 'active' : ''}"${n === page ? ' aria-current="page"' : ''}>${n}</button>`;
+    items += `<button type="button" data-${attr}-page="${n}" class="${n === page ? 'active' : ''}"${n === page ? ' aria-current="page"' : ''}>${n}</button>`;
     last = n;
   }
   return `<nav class="kb-pager hr-pager" aria-label="分页">
       <span class="hr-pager-sum">第 ${from}–${to} 个，共 ${total} 个</span>
-      ${pages > 1 ? `<button type="button" data-ind-page="${page - 1}"${page <= 1 ? ' disabled' : ''} aria-label="上一页">‹</button>${items}
-      <button type="button" data-ind-page="${page + 1}"${page >= pages ? ' disabled' : ''} aria-label="下一页">›</button>
-      <label class="kb-pager-jump">跳到 <input type="number" min="1" max="${pages}" value="${page}" data-ind-jump aria-label="跳到页码"> 页</label>` : ''}
-      <label class="kb-pager-size">每页 <select data-ind-size aria-label="每页条数">${RANK_SIZES.map((n) => `<option value="${n}"${n === size ? ' selected' : ''}>${n}</option>`).join('')}</select> 条</label>
+      ${pages > 1 ? `<button type="button" data-${attr}-page="${page - 1}"${page <= 1 ? ' disabled' : ''} aria-label="上一页">‹</button>${items}
+      <button type="button" data-${attr}-page="${page + 1}"${page >= pages ? ' disabled' : ''} aria-label="下一页">›</button>
+      <label class="kb-pager-jump">跳到 <input type="number" min="1" max="${pages}" value="${page}" data-${attr}-jump aria-label="跳到页码"> 页</label>` : ''}
+      <label class="kb-pager-size">每页 <select data-${attr}-size aria-label="每页条数">${sizes.map((n) => `<option value="${n}"${n === size ? ' selected' : ''}>${n}</option>`).join('')}</select> 条</label>
     </nav>`;
 }
 
@@ -1952,4 +1954,5 @@ function onInput(e) {
   if (t.id === 'indNpcQ') suggestTimer = setTimeout(() => { NPC.q = t.value.trim(); drawNpcList(); }, 150);
   else if (t.id === 'indSys') suggestTimer = setTimeout(() => sysSuggest(t.value.trim()), 120);
   else if (t.id === 'indProd') suggestTimer = setTimeout(() => productSuggest(t.value), 120);
+  else if (F.tab === 'plan' && t.dataset.planNote != null) Plan.onPlanEvent(e);   // 规划产品的备注：边打边存，不重绘
 }

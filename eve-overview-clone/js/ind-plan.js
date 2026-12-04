@@ -34,6 +34,9 @@ const SK = { science: 3402, research: 3403, metallurgy: 3409, advIndustry: 3388 
 // jobView：启动清单 'time' 按开工顺序 / 'fac' 按建筑分组
 const P = { items: [], build: [], slots: 10, rslots: 10, islots: 10, lanes: 'manual', auto: true, stock: 'none', stockLoc: 'all', running: true, copy: true, invConf: 'avg', paste: '', tab: 'plan', assign: {}, prio: {}, fix: {}, charOff: [], charMax: {}, structs: [], facMode: 'cost', fpin: {}, jobView: 'time' };
 const FOLD = {};   // 计算器里折叠卡片的展开状态（本次会话内）
+// 「产品」表分页：每页几个记在规划里（P.itemSize），当前第几页只在本次打开时记（S.itemPage）；
+// 每个产品可以写备注（it.note：买家、交期之类，只显示和保存，不参与计算）
+const ITEM_SIZES = [10, 20, 50, 100];
 const S = { assets: null, assetsErr: null, assetsBusy: false, owned: null, ownedLoading: null, chars: null, charsLoading: null, bpStock: null, bpStockLoading: null };   // bpStock：「蓝图」统计用的我有的蓝图   // chars：按人物分配产线时各角色的产线数与进行中的任务
 
 export function initPlan(api) {
@@ -47,6 +50,7 @@ export function initPlan(api) {
   if (!Array.isArray(P.structs)) P.structs = [];
   if (P.facMode !== 'time') P.facMode = 'cost';
   if (P.jobView !== 'fac') P.jobView = 'time';
+  if (!ITEM_SIZES.includes(P.itemSize)) P.itemSize = 20;
   // 自定义买入价原来存在规划里（P.px），现在和计算器共用（industry.js）：搬过去一次
   if (P.px && typeof P.px === 'object') { for (const [k, v] of Object.entries(P.px)) if (Number(k) > 0 && Number.isFinite(v) && v >= 0 && X.pxGet(Number(k)) == null) X.setPx(Number(k), v); delete P.px; savePlan(); }
   X.setFacHook?.(facHook);
@@ -60,7 +64,7 @@ export function initPlan(api) {
   }
 }
 const nextUid = () => Math.max(0, ...P.items.map((it) => it.uid || 0)) + 1;
-const savePlan = () => X.ctx.store.setJSON(PLAN_KEY, { items: P.items, build: P.build, slots: P.slots, rslots: P.rslots, islots: P.islots, lanes: P.lanes, auto: P.auto, stock: P.stock, stockLoc: P.stockLoc, running: P.running, copy: P.copy, invConf: P.invConf, paste: P.paste, tab: P.tab, assign: P.assign, prio: P.prio, fix: P.fix, charOff: P.charOff, charMax: P.charMax, structs: P.structs, facMode: P.facMode, fpin: P.fpin, jobView: P.jobView });
+const savePlan = () => X.ctx.store.setJSON(PLAN_KEY, { items: P.items, build: P.build, slots: P.slots, rslots: P.rslots, islots: P.islots, lanes: P.lanes, auto: P.auto, stock: P.stock, stockLoc: P.stockLoc, running: P.running, copy: P.copy, invConf: P.invConf, paste: P.paste, tab: P.tab, assign: P.assign, prio: P.prio, fix: P.fix, charOff: P.charOff, charMax: P.charMax, structs: P.structs, facMode: P.facMode, fpin: P.fpin, jobView: P.jobView, itemSize: P.itemSize });
 export const planCount = () => P.items.length;
 
 function newItem(pid, { runs = 1, me = null, te = null, invent = null, dec = 0 } = {}) {
@@ -813,9 +817,18 @@ function drawPlan(body, tabs) {
   const buildable = new Map();
   for (const { q } of r.on) for (const m of q.rows) if (m.canBuild) buildable.set(m.id, true);
   for (const j of r.jobs) if (j.depth > 0) for (const [id] of X.BP(j.pid)[3]) if (X.BP(id)) buildable.set(id, true);
-  const itemRows = r.items.map(({ it, q }, i) => `<tr class="${it.off ? 'is-done' : ''}">
+  const itemPages = Math.max(1, Math.ceil(r.items.length / P.itemSize));
+  S.itemPage = Math.min(Math.max(1, S.itemPage || 1), itemPages);
+  const itemOff = (S.itemPage - 1) * P.itemSize;
+  const pageItems = r.items.slice(itemOff, itemOff + P.itemSize);
+  // 备注框：宽屏单独一列，手机放在产品名下面（同一个备注，两个框只显示一个）
+  const itemRows = pageItems.map(({ it, q }, j) => {
+    const i = itemOff + j;
+    const noteIn = (cls) => `<input type="text" class="pi-input ${cls}" maxlength="200" value="${esc(it.note || '')}" title="${esc(it.note || '')}" data-plan-note="${i}" aria-label="备注" autocomplete="off">`;
+    return `<tr class="${it.off ? 'is-done' : ''}">
       <td class="ind-plan-on"><input type="checkbox" class="ka-switch" data-plan-on="${i}"${it.off ? '' : ' checked'} title="${it.off ? '已停用：不计入购物清单、产线和合计' : '启用：计入购物清单、产线和合计'}" aria-label="启用"></td>
-      <td><div class="pi-prod">${icon(it.pid)}<span>${esc(X.tName(it.pid))}${q.inv ? '<small>发明</small>' : ''}</span></div></td>
+      <td><div class="pi-prod">${icon(it.pid)}<span>${esc(X.tName(it.pid))}${q.inv ? '<small>发明</small>' : ''}</span></div>${noteIn('ind-plan-note-m')}</td>
+      <td class="ind-plan-note">${noteIn('')}</td>
       <td class="num"><input type="number" class="pi-input ind-plan-num" min="1" max="100000" value="${it.runs}" data-plan-item="${i}" data-k="runs"></td>
       <td class="num pi-hide-sm">${fixInput(`t${it.uid}:0`, r.schedule.bars.find((b) => b.key === `t${it.uid}:0`), q.runs)}</td>
       <td class="num pi-hide-sm">${q.act === 'r' ? '—' : `<input type="number" class="pi-input ind-plan-num" min="0" max="10" value="${q.me}" data-plan-item="${i}" data-k="me"> / <input type="number" class="pi-input ind-plan-num" min="0" max="20" step="2" value="${q.te}" data-plan-item="${i}" data-k="te">`}</td>
@@ -823,7 +836,7 @@ function drawPlan(body, tabs) {
       <td class="num pi-hide-sm">${isk(q.total)}</td>
       <td class="num pi-hide-sm">${isk(q.revenue)}</td>
       <td class="num ${q.profit >= 0 ? 'up' : 'down'}">${isk(q.profit)}</td>
-      <td class="ind-plan-act"><button type="button" class="link-btn" data-plan-open="${i}">计算器</button><button type="button" class="link-btn" data-plan-del="${i}">移除</button></td></tr>`).join('');
+      <td class="ind-plan-act"><button type="button" class="link-btn" data-plan-open="${i}">计算器</button><button type="button" class="link-btn" data-plan-del="${i}">移除</button></td></tr>`; }).join('');
   const buildChips = [...buildable.keys()].sort((a, b) => X.tName(a).localeCompare(X.tName(b), 'zh')).map((id) => `<button type="button" class="ind-build-btn${P.build.includes(id) ? ' on' : ''}" data-plan-build="${id}">${esc(X.tName(id))}<small>${P.build.includes(id) ? '自制' : '购买'}</small></button>`).join('');
   const STATUS = { ready: ['可开工', 'up'], part: ['可先开', 'warn'], lack: ['缺料', 'down'], wait: ['等组件', ''], invent: ['等发明', ''], copy: ['等拷贝', ''] };
   const tipOf = (j) => ({ ready: j.copy ? '拷贝不用材料' : '材料齐了（库存 / 在造已抵扣）', part: `库存够先开 ${j.can} 个流程，还缺：${(j.short || []).map((id) => X.tName(id)).join('、')}`,
@@ -890,7 +903,8 @@ function drawPlan(body, tabs) {
     <div class="pi-card pi-detail">
       <div class="pi-card-head"><h3>产品</h3>${r.off ? `<span class="text-muted">已停用 ${r.off} 项，不计入购物清单、产线和合计</span>` : ''}<span class="toolbar-spacer"></span><button type="button" class="btn btn-ghost btn-sm" data-plan-fit title="把游戏里的配装拆成能造的舰船和装备加入规划">粘贴配装</button><button type="button" class="btn btn-ghost btn-sm" data-plan-clear>清空规划</button></div>
       ${fitPanel()}
-      <div class="pi-table-wrap"><table class="pi-table ind-plan-items"><thead><tr><th title="停用的产品照样显示成本和利润，但不计入购物清单、产线和合计">启用</th><th>产品</th><th class="num">流程</th><th class="num pi-hide-sm" title="拆成几个任务放到不同产线同时造。空着 = 自动（灰色数字是自动拆出的批数）；填了就照填的拆，清空恢复自动">分批</th><th class="num pi-hide-sm">ME / TE</th><th class="num">产出</th><th class="num pi-hide-sm">成本</th><th class="num pi-hide-sm">卖出</th><th class="num">利润</th><th></th></tr></thead><tbody>${itemRows}</tbody></table></div>
+      <div class="pi-table-wrap ind-plan-items-wrap"><table class="pi-table ind-plan-items"><thead><tr><th title="停用的产品照样显示成本和利润，但不计入购物清单、产线和合计">启用</th><th>产品</th><th class="ind-plan-note">备注</th><th class="num">流程</th><th class="num pi-hide-sm" title="拆成几个任务放到不同产线同时造。空着 = 自动（灰色数字是自动拆出的批数）；填了就照填的拆，清空恢复自动">分批</th><th class="num pi-hide-sm">ME / TE</th><th class="num">产出</th><th class="num pi-hide-sm">成本</th><th class="num pi-hide-sm">卖出</th><th class="num">利润</th><th></th></tr></thead><tbody>${itemRows}</tbody></table></div>
+      ${r.items.length > ITEM_SIZES[0] ? X.pager(S.itemPage, itemPages, r.items.length, itemOff + 1, itemOff + pageItems.length, P.itemSize, ITEM_SIZES, 'plan-i') : ''}
       ${buildChips ? `<div class="ind-plan-build"><span class="text-muted">组件（点击切换自制 / 购买）：</span><div>${buildChips}</div></div>` : ''}
     </div>
     ${facsHtml(r, facNo)}
@@ -907,6 +921,12 @@ function drawPlan(body, tabs) {
       ${r.fromStock.size ? `<p class="pi-note">组件用库存${P.running && S.running?.size ? ' / 在造产出' : ''}抵掉：${[...r.fromStock].map(([id, q]) => `${esc(X.tName(id))} ×${num(q)}`).join('、')}</p>` : ''}</div>`;
   S.body = body;
   bindGantt(body);
+  // 翻页后表头在屏幕上方看不到时，滚回产品表开头
+  if (S.itemScroll) {
+    S.itemScroll = false;
+    const wrap = body.querySelector('.ind-plan-items-wrap');
+    if (wrap && wrap.getBoundingClientRect().top < 0) wrap.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  }
 }
 
 // 建筑：一个任务在哪（我的建筑 / NPC 用 key，按制造设置的通用设施用名称）、编号、编号小方块
@@ -1356,6 +1376,8 @@ export function onPlanEvent(e) {
     }
     const on = t.closest('[data-plan-on]');
     if (on) { const it = P.items[Number(on.dataset.planOn)]; if (on.checked) delete it.off; else it.off = true; savePlan(); return 'plan'; }
+    const ip = t.closest('[data-plan-i-page]');
+    if (ip) { if (ip.disabled) return 'none'; S.itemPage = Number(ip.dataset.planIPage) || 1; S.itemScroll = true; return 'plan'; }
     const del = t.closest('[data-plan-del]');
     if (del) { const [it] = P.items.splice(Number(del.dataset.planDel), 1); if (it) { delete P.fix[`t${it.uid}:0`]; for (const a of ['m', 'i', 'c']) delete P.fpin[pinKey(a, it.uid)]; } savePlan(); return 'plan'; }
     if (t.closest('[data-plan-clear]')) { if (confirm('清空制造规划？')) { P.items = []; P.fix = {}; P.fpin = {}; savePlan(); return 'plan'; } return 'none'; }
@@ -1409,7 +1431,19 @@ export function onPlanEvent(e) {
       navigator.clipboard.writeText(text).then(() => X.ctx.showToast('已复制', 'success')).catch(() => X.ctx.showToast('浏览器阻止了复制', 'error'));
       return 'none';
     }
-  } else if (e.type === 'change') {
+  } else if (e.type === 'change' || e.type === 'input') {
+    if (t.matches('[data-plan-note]')) {
+      const it = P.items[Number(t.dataset.planNote)];
+      if (!it) return 'none';
+      const v = (e.type === 'change' ? t.value.trim() : t.value).slice(0, 200);
+      if (v) it.note = v; else delete it.note;
+      t.title = v;
+      savePlan();
+      return 'none';
+    }
+    if (e.type === 'input') return null;
+    if (t.matches('[data-plan-i-size]')) { P.itemSize = ITEM_SIZES.includes(Number(t.value)) ? Number(t.value) : 20; S.itemPage = 1; savePlan(); return 'plan'; }
+    if (t.matches('[data-plan-i-jump]')) { S.itemPage = Math.round(Number(t.value)) || 1; S.itemScroll = true; return 'plan'; }
     const item = t.closest('[data-plan-item]');
     if (item) {
       const it = P.items[Number(item.dataset.planItem)];
