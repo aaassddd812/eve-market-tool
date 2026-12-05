@@ -11,7 +11,7 @@
 //   认不出或者不对的，每天耗油直接改，改过的存本机（按服务器、军团）。
 // 手动加的建筑（不在这个军团、或者 ESI 没列出的）：名称、每天耗油、现有燃料（块数或天数）。
 import { serverKey } from './server.js?v=s4';
-import * as IS from './ind-structs.js?v=6';
+import * as IS from './ind-structs.js?v=7';
 
 let ctx;
 const KEY = () => serverKey('eve-fuel-plan');

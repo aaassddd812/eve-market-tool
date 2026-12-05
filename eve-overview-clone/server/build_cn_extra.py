@@ -16,6 +16,7 @@
   catalog: { groups: [{ id, name, parentId, types: [{ id, name }] }] }   新市场分组（含缺失的上级）与已有分组里新增的物品
   fit:     { attrs, effects, groups, markets, types }                       只含 fit-data.json 里没有的条目
   skills:  { skills: { id: [中文名, 英文名, 分组, 倍数, 主属性, 副属性, 描述] }, groups: { id: 名称 } }
+  skins:   { 许可证: [建筑类型, 中文名, { 属性: 数值 }] }                   特别版建筑涂层的工业加成（见 struct_skins）
 另把这些物品、分组的英文名并入 i18n/names-en.json（同时写一份 i18n/names-en-cn.json，build_names_en.py 重建时会再并入）。
 另写 cn-names-<服>.json：宁静也有的物品、星系、势力、分组等在国服的中文名不同时，{ 宁静中文: 国服中文 }（见 build_names）。
 
@@ -59,6 +60,14 @@ CAN_FIT = {1298, 1299, 1300, 1301, 1872, 1879, 1880, 1881, 2065, 2396, 2476, 247
 CAN_FIT_RE = re.compile(r'^canFitShip(Group|Type)\d+$')
 SKILL_ATTRS = {'rank': 275, 'pri': 180, 'sec': 181}
 ADAPT_GROUPS = {4160, 4196}   # 舰船适性、云计算（曙光）
+# 特别版建筑涂层（国服独有）：许可证物品带「涂层加成」属性，涂到对应建筑上生效（数值见游戏内许可证说明）。只收工业相关的：
+#   改装件效果加成 %（乘在改装件的削减数值上，如 5% 时 2% → 2.1%）：5458 / 5460 制造效率改装件的材料 / 时间，
+#   5471 / 5472 材料效率研究、5473 / 5474 时间效率研究、5475 / 5476 发明、5615 / 5616 拷贝改装件的成本 / 时间；
+#   5455 精炼厂的化矿产出加成（百分点，加在船体上：阿塔诺 2% → 2.5%，塔塔拉 5.5% → 6.5%）
+# 涂哪种建筑：看名称开头的建筑名（中文或英文）
+SKIN_ATTRS = {5455, 5458, 5460, 5471, 5472, 5473, 5474, 5475, 5476, 5615, 5616}
+SKIN_HULLS = {35825: ('莱塔卢', 'Raitaru'), 35826: ('阿兹贝尔', 'Azbel'), 35827: ('索迪约', 'Sotiyo'),
+              35835: ('阿塔诺', 'Athanor'), 35836: ('塔塔拉', 'Tatara')}
 CLOUD_GROUP = 4196
 CLOUD_NEWS = 'https://evepc.163.com/shuguang/news/20231116/38678_1120400.html'
 REQ_SKILLS = ('182', '183', '184', '1285', '1289', '1290')
@@ -407,6 +416,19 @@ def clean_en(name, zh):
     return '' if not name or name == zh or re.fullmatch(r'item \d+', name) else name
 
 
+def struct_skins(zh, en):
+    out = {}
+    for t, v in zh.items():
+        at = {a['attribute_id']: num(a['value']) for a in v.get('dogma_attributes') or [] if a['attribute_id'] in SKIN_ATTRS and a['value']}
+        if not at:
+            continue
+        e = (en.get(t) or {}).get('name') or ''
+        hull = next((h for h, (z, n) in SKIN_HULLS.items() if v['name'].startswith(z) or e.startswith(n)), None)
+        if hull:
+            out[t] = [hull, v['name'], {k: at[k] for k in sorted(at)}]
+    return dict(sorted(out.items()))
+
+
 def build(ds, sde, tq_ids):
     fit = json.load(open(os.path.join(ROOT, 'fit-data.json')))
     catalog = json.load(open(os.path.join(ROOT, 'catalog.json')))
@@ -564,18 +586,19 @@ def build(ds, sde, tq_ids):
         a = {int(k): x for k, x in v[5].items()}
         sk[t] = [v[0], v[1] or v[0], v[2], int(a.get(SKILL_ATTRS['rank'], 1)), int(a.get(SKILL_ATTRS['pri'], 0)), int(a.get(SKILL_ATTRS['sec'], 0)), zh[t].get('description', '')]
     sk_groups = {g: groups[g]['name'] for g in sorted({v[2] for v in sk.values()} - have_sg)}
+    skins = struct_skins(zh, en)
 
     data = {'server': ds,
             'catalog': {'groups': list(out_cat.values())},
             'fit': {'attrs': out_attrs, 'effects': out_eff, 'groups': out_groups, 'markets': out_markets, 'types': out_types,
                     'patch': patch, **({'adapt': adapt} if adapt else {}), **({'bonus': bonus} if bonus else {})},
-            'skills': {'skills': sk, 'groups': sk_groups}}
+            'skills': {'skills': sk, 'groups': sk_groups}, **({'skins': skins} if skins else {})}
     if write_if_changed(os.path.join(ROOT, f'cn-extra-{ds}.json'), data):
         UPDATED.append(ds)
     ships = sum(1 for v in out_types.values() if out_groups.get(v[2], [0, 0])[1] == 6 or fit['groups'].get(str(v[2]), [0, 0])[1] == 6)
     print(f'{ds}: 独有物品 {len(ids)} · 目录分组 {len(out_cat)} · 装配物品 {len(out_types)}（舰船 {ships}）· 技能 {len(sk)}'
           f' · 新效果 {len(out_eff)}（丢弃无法推断的修正 {dropped} 条）· 新属性 {len(out_attrs)} · 补丁 {len(patch)} · 舰船加成 {len(bonus)}'
-          + (f' · 适性 1 级技能 {len(adapt["max1"])} · 云计算 {len(adapt["cloud"])}' if adapt else ''))
+          + (f' · 适性 1 级技能 {len(adapt["max1"])} · 云计算 {len(adapt["cloud"])}' if adapt else '') + f' · 建筑涂层 {len(skins)}')
     build_names(ds, cache, cn_all)
     return names_en
 

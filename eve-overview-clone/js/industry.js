@@ -23,9 +23,9 @@
 //          × 蓝图要求的专属技能（industry-data 的 skt：T2 要求的工程学 / 物理学、高级舰船建造研究等每级 1%）× 制造植入体（BX-801/802/804）
 //   发明成功率 = 基础 × (1 + 科学技能之和/30 + 加密技能/40) × 解码器倍数；发明安装费以产品 EIV 的 2% 为基数
 import { SERVER, HUB, HUB_NAME, serverKey } from './server.js?v=s4';
-import * as Plan from './ind-plan.js?v=v27';
+import * as Plan from './ind-plan.js?v=v28';
 import * as Chain from './ind-chain.js?v=7';
-import * as IS from './ind-structs.js?v=6';
+import * as IS from './ind-structs.js?v=7';
 import { skPage } from './skeleton.js?v=v18';
 import { exportCsv, exportBtnHtml } from './csv-export.js?v=2';
 import { loadVolumes } from './hub-compare.js?v=v16';
@@ -75,7 +75,7 @@ const STATUS_ZH = { active: '进行中', paused: '暂停', ready: '可交付', d
 const D = { loading: null, data: null, sys: new Map(), regions: new Map(), jumpsFromJita: null, adjusted: new Map(), average: new Map(), indices: new Map(), skills: null, history: new Map(),
   bpc: new Map(), bpAll: null, bpUpdated: null, mkt: undefined, mktAt: null };   // mkt：交易中心快照 id -> { sell, buy, daily }   // 蓝图合同价：蓝图 -> { o: 原图合同, c: 拷贝合同 }；bpAll：全部蓝图的 [原图最低, 拷贝每流程最低]
 const F = {
-  tab: 'calc', sys: JITA, fac: 'npc', rig: 0, rfac: 35836, rrig: 0, tax: 1, reproc: 69.6, oreM3: 0,
+  tab: 'calc', sys: JITA, fac: 'npc', rig: 0, skin: 0, rfac: 35836, rrig: 0, tax: 1, reproc: 69.6, oreM3: 0,
   mat: 'sell', prod: 'sell', skills: 'all5', me: 10, te: 20, subMe: 10, imp: { m: 0, me: 0, te: 0, c: 0 },
   scope: 'region', jumps: 10, sec: { high: true, low: true, null: false },
   rankCat: 'all', rankTech: 'all', rankAct: 'm', rankSkill: false, rankOwned: false, rankVol: 0, rankScore: 0, rankSort: 'ph', rankDir: 'desc', rankSize: 100, rankNoOrders: false, idx: 'manufacturing', whereSort: null, whereDir: 'asc', matSort: null, matDir: 'desc',
@@ -437,7 +437,10 @@ function facilityFor(act, pid, role, bare) {
   if (act === 'r') return { ...FACILITIES[F.rfac] || FACILITIES[35836], rig: RIGS[F.rrig], name: (D.data.structures[F.rfac] || '精炼厂') + (F.rrig ? ' + ' + RIGS[F.rrig].name : '') };
   // 组件 / 科研单独选了 NPC 空间站；或者制造设施是 NPC / 自动但没有合适的建筑
   if (key === 'npc' || !FACILITIES[F.fac] || F.fac === 'npc') return { ...FACILITIES.npc, rig: RIGS[0], npc: true, name: 'NPC 空间站' };
-  return { ...FACILITIES[F.fac], rig: RIGS[F.rig], name: D.data.structures[F.fac] + (F.rig ? ' + ' + RIGS[F.rig].name + ' 改装件' : '') };
+  // 国服的特别版建筑涂层（F.skin）：改装件的材料 / 时间削减效果按涂层加成放大
+  const sk = F.rig && F.skin ? IS.skinRig(F.fac) : null;
+  const rig = sk ? { ...RIGS[F.rig], me: RIGS[F.rig].me * (1 + sk.me / 100), te: RIGS[F.rig].te * (1 + sk.te / 100) } : RIGS[F.rig];
+  return { ...FACILITIES[F.fac], rig, name: D.data.structures[F.fac] + (F.rig ? ' + ' + RIGS[F.rig].name + ' 改装件' : '') + (sk ? ' + 涂层' : '') };
 }
 // 自制组件在哪造（F.pfac）：计算器材料表与生产链里的下拉，「跟随设置」「自动」后面写出实际用的是哪座。
 // 没有我的建筑、又只能跟随时不显示
@@ -786,6 +789,7 @@ function renderSettings() {
         ${fac.s ? '<small class="pi-hint">选了我的建筑时按建筑所在星系算</small>' : ''}</div>
       <div class="pi-field"><label>制造设施</label>${seg('fac', facOpts, F.fac)}${mySel('fac', 'm', F.fac)}
         ${!fac.s && FACILITIES[F.fac] && F.fac !== 'npc' ? `<div class="pi-inline"><span>改装件</span>${seg('rig', RIGS.map((r, i) => [i, r.name]), F.rig)}</div>` : ''}
+        ${!fac.s && FACILITIES[F.fac] && F.fac !== 'npc' && F.rig && IS.skinRig(F.fac) ? `<div class="pi-inline"><span>涂层</span>${seg('skin', [[0, '无'], [1, '特别版涂层']], F.skin ? 1 : 0)}</div>` : ''}
         ${facHint(fac, 'm')}</div>
       <div class="pi-field"><label>反应设施</label>${seg('rfac', rfacOpts, F.rfac)}${mySel('rfac', 'r', F.rfac)}
         ${rfac.s ? '' : `<div class="pi-inline"><span>改装件</span>${seg('rrig', RIGS.map((r, i) => [i, r.name]), F.rrig)}</div>`}
@@ -1039,7 +1043,7 @@ function drawCalcImpl() {
         <img src="${ICON(r.pid, 64)}" data-item-pop="${r.pid}" alt="" width="52" height="52">
         <div><h3>${esc(t[0])} <small class="text-muted">${esc(t[1])}</small></h3>
           <span class="text-muted">${esc(g?.[0] || '')} · ${tl}${meta && meta !== '一级科技' && meta !== '二级科技' ? ' · ' + esc(meta) : ''} · ${r.act === 'r' ? '反应' : '制造'}${b[1] > 1 ? ' · 每流程 ' + b[1] + ' 个' : ''}</span></div>
-        <span class="ind-head-btns"><button type="button" class="btn btn-ghost" data-ind-addplan title="把当前产品、流程数与 ME / TE 加入制造规划">加入规划${Plan.planCount() ? `<small>${Plan.planCount()}</small>` : ''}</button><a class="btn btn-ghost ind-market" href="#type=${r.pid}">市场行情</a></span>
+        <span class="ind-head-btns"><button type="button" class="btn btn-ghost" data-ind-addplan title="把当前产品连同流程数、ME / TE、组件自制 / 购买、蓝图来源加入制造规划">加入规划${Plan.planCount() ? `<small>${Plan.planCount()}</small>` : ''}</button><a class="btn btn-ghost ind-market" href="#type=${r.pid}">市场行情</a></span>
       </div>
       <div class="ind-inputs">
         <div class="pi-num"><span>流程数</span><input type="number" class="pi-input" min="1" max="100000" value="${r.runs}" data-ind-calc="runs"></div>
@@ -1728,7 +1732,21 @@ function onClick(e) {
   }
   if (e.target.closest('[data-ind-addplan]')) {
     const r = calc();
-    Plan.addToPlan(r.pid, { runs: r.runs, me: C.me, te: C.te, invent: Boolean(r.inv), dec: C.dec });
+    // 组件的自制 / 购买照计算器带过去：只看计算器里展开了的（买的组件下面不管），自制的设为自制、购买的设为购买
+    const pick = new Map();
+    const walk = (id, depth) => {
+      const kind = depth > 12 ? null : Chain.kindOf(id);
+      if (!kind) return;
+      if (depth) {
+        if (pick.has(id)) return;
+        pick.set(id, C.build.has(id));
+        if (!C.build.has(id)) return;
+      }
+      if (kind === 'bp') for (const [m] of BP(id)[3]) walk(m, depth + 1);
+      else if (kind === 'pi') for (const [m] of Chain.piRecipe(id).inputs) walk(m, depth + 1);
+    };
+    walk(r.pid, 0);
+    Plan.addToPlan(r.pid, { runs: r.runs, me: C.me, te: C.te, invent: Boolean(r.inv), dec: C.dec, bpMode: C.bpMode, build: pick });
     drawCalc();
     return;
   }
@@ -1783,7 +1801,7 @@ function onClick(e) {
   if (set) {
     const k = set.dataset.indSet;
     let v = set.dataset.v;
-    if (['rig', 'rrig', 'jumps'].includes(k)) v = Number(v);
+    if (['rig', 'rrig', 'jumps', 'skin'].includes(k)) v = Number(v);
     if (['fac', 'rfac'].includes(k) && /^\d+$/.test(v)) v = Number(v);
     F[k] = v;
     if (k === 'rankAct' && v === 'r') F.rankTech = 'all';

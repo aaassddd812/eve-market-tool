@@ -13,7 +13,7 @@
 import { SERVER, IS_TQ } from './server.js?v=s4';
 import * as BP from './appraisal-bp.js?v=1';
 import * as TF from './trade-fees.js?v=v7';
-import * as IS from './ind-structs.js?v=6';
+import * as IS from './ind-structs.js?v=7';
 
 let ctx;   // esc, formatISK, formatNumber, showToast, copyText, store, fetchESIPaged, regionOrders, prefetchHubOrders, getMarketPriceMap, getTypeIndex() -> Map(id -> { type }), valuation, loadVolumes,
           // hasEsiToken, getCharacterSkills, getCharacterImplants, openEsiBind, loadAbyssal() -> abyssal.js 模块,

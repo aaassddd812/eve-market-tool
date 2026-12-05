@@ -6231,6 +6231,7 @@ td .hc-sub { display: inline; margin-left: 6px; }
 .ind-plan-build { margin-top: 12px; display: flex; flex-direction: column; gap: 8px; font-size: 0.8125rem; }
 .ind-plan-build > div { display: flex; flex-wrap: wrap; gap: 6px; }
 .ind-plan-build .ind-build-btn { min-width: 0; }
+.ind-plan-build > .ind-plan-build-head { align-items: center; justify-content: space-between; }
 .ind-stock .pi-card-head { flex-wrap: wrap; }
 .ind-paste { width: 100%; min-height: 96px; font-family: inherit; resize: vertical; }
 .ind-missing { font-size: 0.75rem; color: var(--text-muted); max-width: 340px; }
@@ -8222,6 +8223,7 @@ td .sov-auto-tag { margin-left: 4px; }
 .is-grid label { display: flex; flex-direction: column; gap: 3px; font-size: 0.6875rem; color: var(--text-muted); min-width: 0; }
 .is-grid .pi-input, .is-rigs .pi-input { width: 100%; min-width: 0; }
 .is-rigs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.is-grid .is-skin { grid-column: span 2; }
 @media (max-width: 640px) {
   .is-grid { grid-template-columns: 1fr 1fr; }
   .is-grid label:nth-child(-n+2) { grid-column: span 1; }

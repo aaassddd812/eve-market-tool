@@ -1,7 +1,8 @@
 // 制造页的扩展功能（由 industry.js 调用，复用它的计算函数）：
 // 计算器里的「解码器对比」（每种解码器的总成本 / 利润，标出最优）与「发明次数」（平均几次，以及按二项分布约 95% 把握拿到所需拷贝要发明几次，两种各要多少数据核心 / 解码器）、
 //   「材料效率影响」（ME 0–10 的成本与利润）、「研究与拷贝」（ME / TE 研究到目标等级、拷贝的时间与费用，以及研究后每流程省多少、几个流程回本）；
-// 「制造规划」页：多个产品一起规划——组件可选自制并逐级展开汇总，扣除库存（ESI 资产或粘贴），产线启动清单（每个任务的流程数与时间），
+// 「制造规划」页：多个产品一起规划——组件可选自制并逐级展开汇总（自制 / 购买是所有产品共用的一份，P.build；「全自制」把列出来的这层能用蓝图造的都设为自制，「全购买」全部清掉；
+//   从计算器「加入规划」时，这个产品用到的组件照计算器里的自制 / 购买改，蓝图来源也跟着带过来），扣除库存（ESI 资产或粘贴），产线启动清单（每个任务的流程数与时间），
 //   每个产品可以停用（it.off：已经造好挂单、只想留着看成本的），停用的照样算成本 / 利润，但不进购物清单、产线和合计，
 //   正在造的产出（ESI 工业任务）抵库存、组件按自己蓝图的 ME / TE、每个任务在哪座建筑造与状态（可开工 / 缺料 / 等组件 / 等发明），
 //   发明前先拷 T1 蓝图（每次发明用掉拷贝 1 个流程，P.copy），发明排在科研产线上（T2 成品等发明完成），
@@ -67,24 +68,31 @@ const nextUid = () => Math.max(0, ...P.items.map((it) => it.uid || 0)) + 1;
 const savePlan = () => X.ctx.store.setJSON(PLAN_KEY, { items: P.items, build: P.build, slots: P.slots, rslots: P.rslots, islots: P.islots, lanes: P.lanes, auto: P.auto, stock: P.stock, stockLoc: P.stockLoc, running: P.running, copy: P.copy, invConf: P.invConf, paste: P.paste, tab: P.tab, assign: P.assign, prio: P.prio, fix: P.fix, charOff: P.charOff, charMax: P.charMax, structs: P.structs, facMode: P.facMode, fpin: P.fpin, jobView: P.jobView, itemSize: P.itemSize });
 export const planCount = () => P.items.length;
 
-function newItem(pid, { runs = 1, me = null, te = null, invent = null, dec = 0 } = {}) {
+// bpMode：蓝图来源（计算器里选的买原图 / 买拷贝 / 自己的蓝图等，空 = 自动），和计算器同一个设置
+function newItem(pid, { runs = 1, me = null, te = null, invent = null, dec = 0, bpMode = null } = {}) {
   const b = X.BP(pid);
   const inv = b[5] === 'm' && X.invFor(pid);
-  return { uid: nextUid(), pid, runs: Math.max(1, runs), me: b[5] === 'r' ? 0 : me ?? (inv && invent !== false ? null : X.F.me), te: b[5] === 'r' ? 0 : te ?? (inv && invent !== false ? null : X.F.te), invent: inv ? invent !== false : false, dec };
+  return { uid: nextUid(), pid, runs: Math.max(1, runs), me: b[5] === 'r' ? 0 : me ?? (inv && invent !== false ? null : X.F.me), te: b[5] === 'r' ? 0 : te ?? (inv && invent !== false ? null : X.F.te), invent: inv ? invent !== false : false, dec, ...(bpMode ? { bpMode } : {}) };
 }
+// opts.build：从计算器加入时，这个产品用到的组件在计算器里自制（true）还是购买（false），照它改规划的自制清单（所有产品共用的一份）
 export function addToPlan(pid, opts = {}) {
   if (!X.BP(pid)) return;
   const runs = opts.runs ?? 1;
   P.items.push(newItem(pid, opts));
+  if (opts.build) {
+    const set = new Set(P.build);
+    for (const [id, on] of opts.build) { if (on) set.add(id); else set.delete(id); }
+    P.build = [...set];
+  }
   savePlan();
   X.ctx.showToast(`已加入制造规划：${X.tName(pid)} ×${runs} 流程（共 ${P.items.length} 项）`, 'success', 2200);
 }
 
 // 用计算器同一套逻辑算一个产品（临时替换计算器状态）
-function quote(pid, { runs, me = null, te = null, invent = true, dec = 0, build = null }) {
+function quote(pid, { runs, me = null, te = null, invent = true, dec = 0, build = null, bpMode = null }) {
   const C = X.C;
   const keep = { pid: C.pid, runs: C.runs, me: C.me, te: C.te, invent: C.invent, dec: C.dec, build: C.build, bpMode: C.bpMode };
-  Object.assign(C, { pid, runs, me, te, invent, dec, build: build ? new Set(build) : new Set(), bpMode: null });
+  Object.assign(C, { pid, runs, me, te, invent, dec, build: build ? new Set(build) : new Set(), bpMode });
   try { return X.calc(); } finally { Object.assign(C, keep); }
 }
 
@@ -445,7 +453,7 @@ function planComputeImpl() {
   const depth = new Map();      // 自制中间产品的最大层级
   const all = P.items.map((it, i) => {
     S.cur = it;
-    const q = quote(it.pid, { runs: it.runs, me: it.me, te: it.te, invent: it.invent, dec: it.dec || 0, build: P.build });
+    const q = quote(it.pid, { runs: it.runs, me: it.me, te: it.te, invent: it.invent, dec: it.dec || 0, build: P.build, bpMode: it.bpMode || null });
     if (it.off) return { it, q };
     // 分批（手动分批 P.fix 或自动拆分）由排产时拆：拆成几个任务放到不同产线同时造，时间与安装费按流程数等比例分摊
     jobs.push({ key: `t${it.uid}:0`, pid: it.pid, fpid: it.pid, runs: q.runs, secs: q.j.secs, cost: q.j.cost, act: q.act, depth: 0, me: q.me, te: q.te, top: i, cap: q.act === 'r' ? formulas(it.pid) : 0, fac: q.j.fac, facId: q.j.facId, fk: q.j.fk, pin: Boolean(S.sts.length && pinOk(P.fpin[`t${it.uid}:0`], q.act)), mats: q.j.items.map((m) => m.id), per: q.j.items.map((m) => [m.id, m.qty / q.runs]) });
@@ -815,8 +823,10 @@ function drawPlan(body, tabs) {
   S.lastPlan = r;
   const icon = (id, s = 24) => `<img src="${X.ICON(id)}" alt="" width="${s}" height="${s}" loading="lazy">`;
   const buildable = new Map();
-  for (const { q } of r.on) for (const m of q.rows) if (m.canBuild) buildable.set(m.id, true);
-  for (const j of r.jobs) if (j.depth > 0) for (const [id] of X.BP(j.pid)[3]) if (X.BP(id)) buildable.set(id, true);
+  for (const { q } of r.on) for (const m of q.rows) if (m.canBuild) buildable.set(m.id, m.kind);
+  for (const j of r.jobs) if (j.depth > 0) for (const [id] of X.BP(j.pid)[3]) if (X.BP(id)) buildable.set(id, 'bp');
+  // 「全自制」只管列出来的这一层里能用蓝图造的（和计算器材料表一样，下一层冒出来再点一次）
+  S.buildBp = [...buildable].filter(([, k]) => k === 'bp').map(([id]) => id);
   const itemPages = Math.max(1, Math.ceil(r.items.length / P.itemSize));
   S.itemPage = Math.min(Math.max(1, S.itemPage || 1), itemPages);
   const itemOff = (S.itemPage - 1) * P.itemSize;
@@ -905,7 +915,7 @@ function drawPlan(body, tabs) {
       ${fitPanel()}
       <div class="pi-table-wrap ind-plan-items-wrap"><table class="pi-table ind-plan-items"><thead><tr><th title="停用的产品照样显示成本和利润，但不计入购物清单、产线和合计">启用</th><th>产品</th><th class="ind-plan-note">备注</th><th class="num">流程</th><th class="num pi-hide-sm" title="拆成几个任务放到不同产线同时造。空着 = 自动（灰色数字是自动拆出的批数）；填了就照填的拆，清空恢复自动">分批</th><th class="num pi-hide-sm">ME / TE</th><th class="num">产出</th><th class="num pi-hide-sm">成本</th><th class="num pi-hide-sm">卖出</th><th class="num">利润</th><th></th></tr></thead><tbody>${itemRows}</tbody></table></div>
       ${r.items.length > ITEM_SIZES[0] ? X.pager(S.itemPage, itemPages, r.items.length, itemOff + 1, itemOff + pageItems.length, P.itemSize, ITEM_SIZES, 'plan-i') : ''}
-      ${buildChips ? `<div class="ind-plan-build"><span class="text-muted">组件（点击切换自制 / 购买）：</span><div>${buildChips}</div></div>` : ''}
+      ${buildChips ? `<div class="ind-plan-build"><div class="ind-plan-build-head"><span class="text-muted">组件（点击切换自制 / 购买）：</span><span class="ind-mat-bulk"><button type="button" class="btn btn-ghost btn-sm" data-plan-build-all>全自制</button><button type="button" class="btn btn-ghost btn-sm" data-plan-build-none>全购买</button></span></div><div>${buildChips}</div></div>` : ''}
     </div>
     ${facsHtml(r, facNo)}
     ${inventHtml(r)}
@@ -1399,7 +1409,7 @@ export function onPlanEvent(e) {
     if (open) {
       const it = P.items[Number(open.dataset.planOpen)];
       X.selectProduct(it.pid, false);
-      Object.assign(X.C, { runs: it.runs, me: it.me, te: it.te, invent: it.invent, dec: it.dec || 0, build: new Set(P.build) });
+      Object.assign(X.C, { runs: it.runs, me: it.me, te: it.te, invent: it.invent, dec: it.dec || 0, build: new Set(P.build), bpMode: it.bpMode || null });
       return 'calc';
     }
     if (t.matches('[data-plan-auto]')) { P.auto = t.checked; savePlan(); return 'plan'; }
@@ -1417,6 +1427,8 @@ export function onPlanEvent(e) {
     if (pi) { location.hash = '#pi/' + pi.dataset.planPi; return 'none'; }
     const bld = t.closest('[data-plan-build]');
     if (bld) { const id = Number(bld.dataset.planBuild); P.build = P.build.includes(id) ? P.build.filter((x) => x !== id) : [...P.build, id]; savePlan(); return 'plan'; }
+    if (t.closest('[data-plan-build-all]')) { P.build = [...new Set([...P.build, ...(S.buildBp || [])])]; savePlan(); return 'plan'; }
+    if (t.closest('[data-plan-build-none]')) { P.build = []; savePlan(); return 'plan'; }
     if (t.closest('[data-plan-cart]') && S.lastPlan) {
       X.ctx.addToCart(S.lastPlan.shop.filter((s) => s.toBuy).map((s) => ({ id: s.id, qty: s.toBuy, name: X.tName(s.id) })));
       return 'none';

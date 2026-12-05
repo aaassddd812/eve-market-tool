@@ -10,8 +10,8 @@
 // 数据按角色缓存 5 分钟，切换角色时清空。
 import { skCards, skRows } from './skeleton.js?v=v18';
 import * as ST from './standings.js?v=v6';
-import * as IS from './ind-structs.js?v=6';
-import * as FP from './fuel-plan.js?v=1';
+import * as IS from './ind-structs.js?v=7';
+import * as FP from './fuel-plan.js?v=2';
 
 let ctx;
 const cache = new Map();   // `${tab}:${key}` -> { id, at, promise }

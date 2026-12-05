@@ -1,6 +1,7 @@
 // ===== 制造：我的建筑 =====
 // 在自己（或军团、朋友）的工程复合体、精炼厂、星城里造东西：
 //   加成 = 船体自带（ind-rigs.json 的 hulls）× 各改装件（rigs，按产品分类精确匹配过滤器，数值乘建筑所在星系的安全等级倍数）
+//   国服（晨曦 / 曙光）的工程复合体可以涂特别版建筑涂层：改装件的削减效果再按涂层加成放大（skin，见 SKIN_RIG）
 //   安装费用建筑所在星系的工业指数，税率每座建筑单独填（制造 / 反应 / 科研：发明、拷贝、研究）
 // 添加方式：
 //   1. 手动：类型、星系、改装件、税率
@@ -12,11 +13,12 @@
 //   军团建筑装配 corpFittings（军团资产里装在建筑上的物品，按军团缓存 5 分钟）、改装件加成说明 rigEffects。
 import { serverKey } from './server.js?v=s4';
 import * as JP from './jump-planner.js?v=v17';
+import { serverExtra } from './server-extra.js?v=3';
 
 let X = null;   // industry.js 传入：ctx, D, sysLabel, onChange(列表或数值变化后重算)
 let STORE = null;   // 本地存储（制造页 initStructs 或其它页面 useStore 传入）
 const RD = { data: null, loading: null };
-let list = null;   // [{ key, id, name, type, system, rigs: [typeId], tax: { m, r, i }, src: 'manual'|'esi'|'corp', rigSrc }]
+let list = null;   // [{ key, id, name, type, system, rigs: [typeId], tax: { m, r, i }, skin: 涂层许可证, src: 'manual'|'esi'|'corp', rigSrc }]
 const KEY = () => serverKey('eve-ind-structs');
 // 各类建筑能做的活动：精炼厂才能反应；三类都能装制造 / 科研服务
 const CAN = { 1404: ['m', 'i', 'c', 'me', 'te'], 1406: ['m', 'i', 'c', 'me', 'te', 'r'], 1657: ['m', 'i', 'c', 'me', 'te'] };
@@ -29,10 +31,35 @@ export function initStructs(x) { X = x; STORE = x.ctx.store; }
 export function useStore(store) { if (!STORE) STORE = store; }
 export function loadRigs() {
   if (!RD.loading) {
-    RD.loading = fetch('ind-rigs.json?v=3').then((r) => (r.ok ? r.json() : Promise.reject(new Error('ind-rigs.json ' + r.status))))
-      .then((d) => { RD.data = d; }).catch((e) => { RD.loading = null; throw e; });
+    RD.loading = Promise.all([fetch('ind-rigs.json?v=3').then((r) => (r.ok ? r.json() : Promise.reject(new Error('ind-rigs.json ' + r.status)))), serverExtra()])
+      .then(([d, x]) => { RD.data = d; RD.skins = x?.skins || {}; }).catch((e) => { RD.loading = null; throw e; });
   }
   return RD.loading;
+}
+// 特别版建筑涂层（国服）：cn-extra-<服>.json 的 skins { 许可证: [建筑类型, 名称, { 属性: 数值 }] }（server/build_cn_extra.py 从网易 ESI 生成）。
+//   工程复合体的涂层让建筑上改装件的削减效果再加 x%（乘在改装件数值上，如材料 2% → 2.1%）：属性 -> [活动, 种类]。
+//   精炼厂的涂层只加化矿产出（5455），对反应没有加成，这里不列
+const SKIN_RIG = { 5458: ['m', 'me'], 5460: ['m', 'te'], 5471: ['me', 'cost'], 5472: ['me', 'te'], 5473: ['te', 'cost'], 5474: ['te', 'te'],
+  5475: ['i', 'cost'], 5476: ['i', 'te'], 5615: ['c', 'cost'], 5616: ['c', 'te'] };
+// 涂层对各活动改装件的加成 { 活动: { 种类: % } }；涂层和建筑类型对不上（类型改过）时不算
+function skinMods(skin, type) {
+  const x = skin ? RD.skins?.[skin] : null;
+  if (!x || x[0] !== type) return null;
+  const out = {};
+  for (const [a, v] of Object.entries(x[2])) { const k = SKIN_RIG[a]; if (k) (out[k[0]] ||= {})[k[1]] = v; }
+  return out;
+}
+// 这种建筑能选的涂层（对制造 / 科研改装件有加成的）：[[许可证, 名称]]
+export const skinOptions = (type) => Object.entries(RD.skins || {}).filter(([, x]) => x[0] === type && Object.keys(x[2]).some((a) => SKIN_RIG[a]))
+  .map(([id, x]) => [Number(id), x[1]]);
+// 不选具体建筑时（制造设置里直接选工程复合体 + 改装件）：这种建筑有涂层时制造改装件的加成 { me, te }（各款取最高；目前各款都一样），没有涂层为 null
+export function skinRig(type) {
+  let best = null;
+  for (const [id] of skinOptions(type)) {
+    const m = skinMods(id, type)?.m;
+    if (m && (!best || (m.me || 0) + (m.te || 0) > best.me + best.te)) best = { me: m.me || 0, te: m.te || 0 };
+  }
+  return best;
 }
 const ready = () => Boolean(RD.data);
 const hull = (s) => RD.data?.hulls[s.type];
@@ -63,13 +90,14 @@ export function bonus(s, act, gid = 0, cid = 0) {
   const hb = h?.b[act];
   if (hb) { mul.me *= 1 - hb[0] / 100; mul.te *= 1 - hb[1] / 100; mul.cost *= 1 - hb[2] / 100; }
   const sec = X.D.sys.get(s.system)?.sec ?? 0.5;
+  const sk = skinMods(s.skin, s.type)?.[act] || {};
   for (const rid of s.rigs || []) {
     const rig = RD.data.rigs[rid];
     if (!rig) continue;
     const best = {};   // 同一个改装件对同一种数值只取匹配到的最大一条
     for (const [a, kind, v, f] of rig.m) if (a === act && inFilter(f, gid, cid)) best[kind] = Math.max(best[kind] || 0, v);
     const k = rig.sec[secCol(sec)] ?? 1;
-    for (const [kind, v] of Object.entries(best)) mul[kind] *= 1 - (v * k) / 100;
+    for (const [kind, v] of Object.entries(best)) mul[kind] *= 1 - (v * k * (1 + (sk[kind] || 0) / 100)) / 100;
   }
   const pct = (m) => Math.round((1 - m) * 1e4) / 100;
   return { me: pct(mul.me), te: pct(mul.te), cost: pct(mul.cost) };
@@ -298,6 +326,7 @@ function card(s) {
   const h = hull(s);
   const hulls = Object.entries(RD.data.hulls).sort((a, b) => a[1].g - b[1].g || a[1].size - b[1].size);
   const rigOpts = rigOptions(s);
+  const skins = skinOptions(s.type);
   const rigSel = (i) => `<select class="pi-input" data-is-rig="${i}"><option value="">无改装件</option>${rigOpts.map(([id, n]) => `<option value="${id}"${s.rigs?.[i] === id ? ' selected' : ''}>${esc(n)}</option>`).join('')}</select>`;
   const sys = X.D.sys.get(s.system);
   const idx = X.D.indices.get(s.system) || {};
@@ -315,6 +344,7 @@ function card(s) {
       <label><span>制造税 %</span><input type="number" class="pi-input" min="0" max="50" step="0.1" data-is-tax="m" value="${s.tax?.m ?? ''}" placeholder="—"></label>
       <label><span>反应税 %</span><input type="number" class="pi-input" min="0" max="50" step="0.1" data-is-tax="r" value="${s.tax?.r ?? ''}" placeholder="—"${canDo(s, 'r') ? '' : ' disabled'}></label>
       <label><span>科研税 %</span><input type="number" class="pi-input" min="0" max="50" step="0.1" data-is-tax="i" value="${s.tax?.i ?? ''}" placeholder="—"></label>
+      ${skins.length ? `<label class="is-skin"><span>涂层</span><select class="pi-input" data-is-f="skin"><option value="">无涂层</option>${skins.map(([id, n]) => `<option value="${id}"${s.skin === id ? ' selected' : ''}>${esc(n)}</option>`).join('')}</select></label>` : ''}
     </div>
     <div class="is-rigs">${[0, 1, 2].map(rigSel).join('')}</div>
     <small class="pi-hint">${sys ? X.sysLabel(s.system) + ` · 制造指数 ${((idx.manufacturing || 0) * 100).toFixed(2)}%` + (canDo(s, 'r') ? ` · 反应指数 ${((idx.reaction || 0) * 100).toFixed(2)}%` : '') : '星系未识别'}${m.me || m.te ? ` · 船体 ME −${m.me}% TE −${m.te}%` : ''}${s.rigSrc === 'esi' ? ' · 改装件读自军团资产' : ''}</small>
@@ -386,7 +416,12 @@ function bind() {
     const s = itemOf(t);
     if (!s) return;
     if (t.dataset.isF === 'name') s.name = t.value.trim();
-    else if (t.dataset.isF === 'type') { s.type = Number(t.value); const ok = new Set(rigOptions(s).map(([id]) => id)); s.rigs = (s.rigs || []).filter((id) => ok.has(id)); }
+    else if (t.dataset.isF === 'type') {
+      s.type = Number(t.value);
+      const ok = new Set(rigOptions(s).map(([id]) => id));
+      s.rigs = (s.rigs || []).filter((id) => ok.has(id));
+      if (s.skin && !skinOptions(s.type).some(([id]) => id === s.skin)) s.skin = 0;
+    } else if (t.dataset.isF === 'skin') s.skin = Number(t.value) || 0;
     else if (t.dataset.isF === 'system') {
       const q = t.value.trim().toLowerCase();
       const hit = [...X.D.sys.values()].find((x) => x.name.toLowerCase() === q);
