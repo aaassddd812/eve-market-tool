@@ -27,7 +27,7 @@
   GET /api/kb/summary?hours=24                指定小时内的总损失（含每小时分布）
   GET /api/kb/leaderboard?days=30&side=losses|kills&by=character|corporation|alliance&metric=value|count
   GET /api/kb/search?q=                       搜索人物 / 军团 / 联盟
-  GET /api/kb/entity/<kind>/<id>?days=30      人物 / 军团 / 联盟统计（含成员明细）
+  GET /api/kb/entity/<kind>/<id>?days=30      人物 / 军团 / 联盟统计（含成员明细；军团 / 联盟另带每天记的人数 member_hist：[[UTC 天数, 人数]]）
   GET /api/kb/kill/<id>                       击杀邮件详情与逐项估价（原文按需取自 ESI，本地不保存）
   GET /api/kb/shipfits?ship=ID&days=7[&limit=N][&kills=ID,…] 某型舰船最近 N 天（≤ 保留期）阵亡时的装配，相同装配合并计数（入库时从原文提取存库；缺的按需取自 ESI）
   GET /api/kb/bazaar?page=&order=activity|created&q=   官方论坛角色交易版块（宁静服）帖子列表 / 搜索（代理，缓存 2 分钟）
@@ -2820,6 +2820,7 @@ class Api:
         if kind not in ENTITY_COL:
             raise KeyError(kind)
         days = min(float(q.get("days", 30)), 60)
+        members = getattr(self, "members", None) if kind in ("corporation", "alliance") else None
 
         def run():
             since = int(time.time() - days * 86400)
@@ -2874,7 +2875,11 @@ class Api:
             result["names"] = self.with_names(result["top_kills"] + result["top_losses"])
             result["name"] = self.names_for([eid]).get(eid)
             return result
-        return self.cached(("entity", kind, eid, days), run)
+        res = self.cached(("entity", kind, eid, days), run)
+        if members:                                   # 军团 / 联盟：带上每天的人数（不进缓存，当天新记的马上看得到），并记下有人看过
+            members.touch(kind, eid)
+            res = dict(res, member_hist=members.history(kind, eid))
+        return res
 
     # 舰船 / 星系 / 星座 / 星域的统计页（击杀记录页顶部搜索打开）。
     # 舰船：击杀 = 有玩家开这型船参与的击杀，损失 = 这型船被击毁；地点：发生在这里的击杀，不分击杀 / 损失
@@ -9936,6 +9941,121 @@ BR_LINK_ID = re.compile(r"[0-9A-Za-z]{8,16}")
 B62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 
 
+class MemberCounts:
+    """军团 / 联盟人数每天记一次（宁静）：ESI 只给当前人数、没有历史，从开始记的那天起才有曲线。
+    记哪些：最近 90 天有人打开过统计页的军团 / 联盟，加上最近 30 天损失最多的 200 个玩家军团、50 个联盟。
+    每天 UTC 11:30（宕机维护后）起记当天这一轮；新打开的不等，当天就补记。联盟人数 = 成员军团人数之和（成员军团顺带也记上）。
+    请求一个接一个发（ESI 缓存 1 小时，量不大）；连续出错就停下，下一分钟接着记还没记的"""
+    TOP_CORPS, TOP_ALLIANCES, WATCH_DAYS, START = 200, 50, 90, 11.5 * 3600
+
+    def __init__(self, store):
+        self.store = store
+        self.seen = {}                       # (kind, id) -> 时间：统计页打开时记下，后台线程写库
+        self.lock = threading.Lock()
+        self.targets = (None, [])            # (哪天, 当天要记的)
+        c = store.conn()
+        with store.write_lock:
+            c.execute("CREATE TABLE IF NOT EXISTS member_hist(kind TEXT, id INTEGER, day INTEGER, n INTEGER, PRIMARY KEY(kind, id, day)) WITHOUT ROWID")
+            c.execute("CREATE TABLE IF NOT EXISTS member_watch(kind TEXT, id INTEGER, seen INTEGER, PRIMARY KEY(kind, id)) WITHOUT ROWID")
+            c.commit()
+
+    def start(self):
+        threading.Thread(target=self.loop, daemon=True, name="members").start()
+
+    def touch(self, kind, eid):
+        if (kind == "corporation" and eid >= 98000000) or (kind == "alliance" and eid >= 99000000):   # NPC 军团不记
+            with self.lock:
+                self.seen[(kind, eid)] = int(time.time())
+
+    def history(self, kind, eid):
+        return [list(r) for r in self.store.conn().execute("SELECT day, n FROM member_hist WHERE kind=? AND id=? ORDER BY day", (kind, eid))]
+
+    def corp_count(self, cid):
+        data, _ = get_json(self.store.esi_url(f"/corporations/{cid}/"), timeout=30, retries=2)
+        n = (data or {}).get("member_count")
+        return int(n) if n is not None else None
+
+    def record(self, kind, eid, day):
+        """读当前人数写库；联盟是成员军团人数之和，成员军团一起记"""
+        rows = []
+        if kind == "corporation":
+            n = self.corp_count(eid)
+        else:
+            corps, _ = get_json(self.store.esi_url(f"/alliances/{eid}/corporations/"), timeout=30, retries=2)
+            n = 0
+            for cid in corps or []:
+                try:
+                    m = self.corp_count(cid)
+                except urllib.error.HTTPError as e:
+                    if e.code != 404:
+                        raise
+                    m = None
+                if m is not None:
+                    n += m
+                    rows.append(("corporation", cid, day, m))
+                time.sleep(0.05)
+            n = n if corps else None
+        if n is not None:
+            rows.append((kind, eid, day, n))
+        if rows:
+            c = self.store.conn()
+            with self.store.write_lock:
+                c.executemany("INSERT OR REPLACE INTO member_hist VALUES(?,?,?,?)", rows)
+                c.commit()
+        return n
+
+    def day_targets(self, day):
+        if self.targets[0] == day:
+            return self.targets[1]
+        c = self.store.conn()
+        now = int(time.time())
+        watch = c.execute("SELECT kind, id FROM member_watch WHERE seen >= ?", (now - self.WATCH_DAYS * 86400,)).fetchall()
+        allis = [("alliance", r[0]) for r in c.execute("SELECT v_alliance, COUNT(*) n FROM killmails WHERE time >= ? AND v_alliance >= 99000000 GROUP BY v_alliance ORDER BY n DESC LIMIT ?", (now - 30 * 86400, self.TOP_ALLIANCES))]
+        corps = [("corporation", r[0]) for r in c.execute("SELECT v_corp, COUNT(*) n FROM killmails WHERE time >= ? AND v_corp >= 98000000 GROUP BY v_corp ORDER BY n DESC LIMIT ?", (now - 30 * 86400, self.TOP_CORPS))]
+        # 联盟先记（成员军团顺带记上，后面的军团多半不用再读）
+        out = list(dict.fromkeys([tuple(x) for x in watch if x[0] == "alliance"] + allis + [tuple(x) for x in watch if x[0] == "corporation"] + corps))
+        self.targets = (day, out)
+        return out
+
+    def run_once(self, day, items):
+        c = self.store.conn()
+        fails = 0
+        for kind, eid in items:
+            if c.execute("SELECT 1 FROM member_hist WHERE kind=? AND id=? AND day=?", (kind, eid, day)).fetchone():
+                continue
+            try:
+                self.record(kind, eid, day)
+                fails = 0
+            except urllib.error.HTTPError as e:
+                if e.code != 404:            # 404：军团 / 联盟已解散，跳过
+                    fails += 1
+            except Exception:
+                fails += 1
+            if fails >= 5:
+                log.warning("军团人数记录：连续出错，稍后再记")
+                return
+            time.sleep(0.1)
+
+    def loop(self):
+        while True:
+            try:
+                now = time.time()
+                day = int(now // 86400)
+                with self.lock:
+                    seen, self.seen = self.seen, {}
+                if seen:
+                    c = self.store.conn()
+                    with self.store.write_lock:
+                        c.executemany("INSERT OR REPLACE INTO member_watch VALUES(?,?,?)", [(k, i, t) for (k, i), t in seen.items()])
+                        c.commit()
+                    self.run_once(day, list(seen))       # 新打开的当天就记
+                if now % 86400 >= self.START:
+                    self.run_once(day, self.day_targets(day))
+            except Exception as e:
+                log.warning("军团人数记录失败：%s", e)
+            time.sleep(60)
+
+
 class BrLink:
     def __init__(self, store):
         self.store = store
@@ -11453,6 +11573,9 @@ def main():
     api.feedback.sync = api.sync
     api.notice = Notice(store)
     api.brlink = BrLink(store)
+    api.members = MemberCounts(store)
+    if not args.lite:
+        api.members.start()
     api.lite = LiteStats(store)
     abyssal = Abyssal(store)
     abyssal.model = store.abyssal_model

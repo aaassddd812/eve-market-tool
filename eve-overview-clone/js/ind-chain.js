@@ -6,7 +6,7 @@
 //     用对偶单纯形（变量少、约束都是 ≤ 价格，初始解就可行），对偶解就是每种材料的「化矿单价」，原问题解是各矿石数量；
 //     矿石数量按化矿批量（portion）向上取整，多出来的副产物单列。化矿率统一按设置里的百分比（建筑、改装件、技能后的实际值）。
 // 层次图：每种物品一个方块（同一物品多处用到时合并），按离产品的最远层数分列，连线表示「谁用到谁」；点方块的按钮切换买 / 造，
-//   自制的蓝图组件下面可选在哪座建筑造（industry.js 的 pfacSel）。
+//   自制的蓝图组件下面可选在哪座建筑造（industry.js 的 pfacSel）；产品自己下面是制造设置里的设施（rootFacSel，两处同步）。
 let X = null;   // industry.js 传入：ctx, BP, T, tName, matPrice, pxOf（制造规划里自己填的单价，没有为 null）, ICON, F, facSel
 
 const ORE_SKILLS = new Set([60377, 60378, 60379, 60380, 60381, 46152, 46153, 46154, 46155, 46156, 18025, 12189]);
@@ -277,7 +277,7 @@ export function graphHtml(g, { reproc, lp }) {
       <div class="ind-node k-${n.kind || 'leaf'}${n.make ? ' make' : ''}${j && col[j - 1].col !== n.col ? ' grp' : ''}" data-node="${n.id}">
         <div class="ind-node-top"><img src="${X.ICON(n.id)}" data-item-pop="${n.id}" alt="" width="22" height="22" loading="lazy"><span class="ind-node-name" title="${esc(X.tName(n.id))}">${esc(X.tName(n.id))}</span><small class="ind-node-tag">${tag(n)}</small></div>
         <div class="ind-node-bot"><b>${num(Math.ceil(n.need - 1e-9))}</b><span>${isk(n.cost)}</span>${btn(n)}</div>
-        ${n.make && n.kind === 'bp' && n.id !== g.root && X.facSel ? `<div class="ind-node-fac">${X.facSel(n.id)}</div>` : ''}
+        ${n.id === g.root ? (X.rootFacSel ? `<div class="ind-node-fac">${X.rootFacSel(n.id)}</div>` : '') : n.make && n.kind === 'bp' && X.facSel ? `<div class="ind-node-fac">${X.facSel(n.id)}</div>` : ''}
       </div>`).join('')}</div>`).join('');
   const notes = [];
   if (lp?.ores.size) notes.push(lp.depth ? `化矿按${X.HUB}卖单的实际挂单量找最便宜的矿石组合（便宜的挂单买完再买贵的），化矿率 ${reproc}%` : `化矿按收单价找最便宜的矿石组合，化矿率 ${reproc}%`);

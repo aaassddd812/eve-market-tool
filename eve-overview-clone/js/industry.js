@@ -23,8 +23,8 @@
 //          × 蓝图要求的专属技能（industry-data 的 skt：T2 要求的工程学 / 物理学、高级舰船建造研究等每级 1%）× 制造植入体（BX-801/802/804）
 //   发明成功率 = 基础 × (1 + 科学技能之和/30 + 加密技能/40) × 解码器倍数；发明安装费以产品 EIV 的 2% 为基数
 import { SERVER, HUB, HUB_NAME, serverKey } from './server.js?v=s4';
-import * as Plan from './ind-plan.js?v=v28';
-import * as Chain from './ind-chain.js?v=7';
+import * as Plan from './ind-plan.js?v=v29';
+import * as Chain from './ind-chain.js?v=8';
 import * as IS from './ind-structs.js?v=7';
 import { skPage } from './skeleton.js?v=v18';
 import { exportCsv, exportBtnHtml } from './csv-export.js?v=2';
@@ -455,6 +455,18 @@ function pfacSel(id) {
   const opts = [['', `跟随设置 · ${def.name}`], ...(act === 'm' && (!def.npc || cur === 'npc') ? [['npc', 'NPC 空间站']] : []), ...(auto ? [['auto', `自动 · ${IS.shortName(auto)}`]] : []), ...list.map((x) => ['s:' + x.key, IS.shortName(x)])];
   return `<select class="pi-input ind-pfac" data-ind-pfac="${id}" title="${ctx.esc(tName(id))}在哪造：按组件记住，制造规划里也照这里" aria-label="在哪造">${opts.map(([v, l]) => `<option value="${ctx.esc(v)}"${v === cur ? ' selected' : ''}${v.startsWith('s:') ? ' translate="no"' : ''}>${ctx.esc(l)}</option>`).join('')}</select>`;
 }
+// 生产链里产品自己在哪造：改的就是「制造设置」里的制造 / 反应设施（F.fac / F.rfac），两处同步
+function rootFacSel(id) {
+  const act = BP(id)?.[5];
+  if (act !== 'm' && act !== 'r') return '';
+  const k = act === 'r' ? 'rfac' : 'fac';
+  const list = IS.structs().filter((s) => IS.canDo(s, act));
+  const auto = act === 'm' && list.length > 1 ? autoStruct(act, id) : null;
+  const opts = [...(act === 'r' ? [35835, 35836] : ['npc', 35825, 35826, 35827]).map((v) => [String(v), v === 'npc' ? 'NPC 空间站' : D.data.structures[v]]),
+    ...(auto ? [['auto', `自动 · ${IS.shortName(auto)}`]] : []), ...list.map((x) => ['s:' + x.key, IS.shortName(x)])];
+  const cur = String(F[k]);
+  return `<select class="pi-input ind-pfac" data-ind-rootfac="${k}" title="产品在哪造：就是上面「制造设置」里的设施，两边一起变" aria-label="在哪造">${opts.map(([v, l]) => `<option value="${ctx.esc(v)}"${v === cur ? ' selected' : ''}${v.startsWith('s:') ? ' translate="no"' : ''}>${ctx.esc(l)}</option>`).join('')}</select>`;
+}
 const facKeyOf = (f) => (f.s ? 's:' + f.s.key : f.npc ? 'npc' : '');   // 设施对应的建筑 key（制造规划按它分组）
 const facTaxOf = (f, act) => (f.s ? IS.taxOf(f.s, act, F.tax) : f.npc ? NPC_TAX : F.tax);
 const facTax = (act, pid, role) => facTaxOf(facilityFor(act, pid, role), act);
@@ -683,7 +695,7 @@ export async function showIndustry(hash = location.hash, restored = false) {
   await loadData();
   if (!planReady) {
     planReady = true;
-    Chain.initChain({ ctx, BP, T, tName, matPrice, pxOf: customPx, ICON, F, HUB: HUB_NAME, vol: (id) => D.vols?.[id], volReady: () => Boolean(D.vols), facSel: pfacSel });
+    Chain.initChain({ ctx, BP, T, tName, matPrice, pxOf: customPx, ICON, F, HUB: HUB_NAME, vol: (id) => D.vols?.[id], volReady: () => Boolean(D.vols), facSel: pfacSel, rootFacSel });
     IS.initStructs({ ctx, D, F, sysLabel, onChange: () => { renderSettings(); refresh(); } });
     Plan.initPlan({ server: SERVER.id, BP_ICON, ctx, D, F, C, BP, T, tName, invFor, job, invention, calc, matPrice, matFee, prodPrice, sellFee, loadJita, fmtTime, lvl, facilityFor, facTax, facTaxOf, SCC, ICON, selectProduct, renderTab, sysSec, secMul, myBp, impPct,
       npcBp: (bpId) => (NPC.data ? NPC.data.bp[bpId] || null : undefined), loadNpc, IS, setFacHook, withPx, pxGet, setPx, pxCell, pxSeg, PX_TIP, pfacOf, facKeyOf, sysLabel, saveF: save, pager: rankPager });
@@ -924,10 +936,11 @@ const unitVal = (text, unit = 'ISK') => (text === '—' ? text : `${text}<span c
 const timeVal = (secs) => fmtTime(secs).replace(/(\d+) (天|小时|分钟|分)/g, '$1<span class="unit">$2</span> ').trim();
 
 // 计算器分栏：宽屏（浏览器全屏）下卡片横着排，少往下滑。按 #indCalc 的宽度定栏数（≥ 1100 两栏、≥ 2000 三栏，窄了还是一栏照原顺序）；
-// 每栏先放固定的卡片（材料、生产链 / 发明、解码器、蓝图），其余的依次放进当时最矮的一栏。
+// 每栏先放固定的卡片（材料 / 发明、解码器、蓝图），其余的依次放进当时最矮的一栏。生产链横向很宽，不进分栏，在下面单独占一整行。
 // 同一产品、同样栏数重绘时沿用第一次的位置（改价格、展开「材料效率影响」不会让卡片跳到别的栏）
 const CALC_ORDER = ['mats', 'chain', 'inv', 'bp', 'dec', 'me', 'research', 'where', 'shop'];
-const CALC_PIN = { 2: [['mats', 'chain'], ['inv', 'dec', 'bp']], 3: [['mats'], ['chain'], ['inv', 'dec', 'bp']] };
+const CALC_PIN = { 2: [['mats'], ['inv', 'dec', 'bp']], 3: [['mats'], ['inv', 'dec', 'bp'], []] };
+const CALC_WIDE = ['chain'];
 const CL = { cols: 1, key: '', at: {} };
 const calcCols = (w) => (w >= 2000 ? 3 : w >= 1100 ? 2 : 1);
 function calcLayout(el, top, cards) {
@@ -936,9 +949,9 @@ function calcLayout(el, top, cards) {
   const slot = (k) => (cards[k] ? `<div class="ind-slot" data-ind-card="${k}">${cards[k]}</div>` : '');
   if (n === 1) { el.innerHTML = `<div class="ind-top">${top}</div>${CALC_ORDER.map(slot).join('')}`; return; }
   const pin = CALC_PIN[n], pinned = new Set(pin.flat());
-  const rest = CALC_ORDER.filter((k) => !pinned.has(k));
+  const rest = CALC_ORDER.filter((k) => !pinned.has(k) && !CALC_WIDE.includes(k));
   // 不固定的先都放最后一栏，量过高度再挪
-  el.innerHTML = `<div class="ind-top">${top}</div><div class="ind-cols ind-cols-${n}">${pin.map((ks, i) => `<div class="ind-col">${ks.map(slot).join('')}${i === n - 1 ? rest.map(slot).join('') : ''}</div>`).join('')}</div>`;
+  el.innerHTML = `<div class="ind-top">${top}</div><div class="ind-cols ind-cols-${n}">${pin.map((ks, i) => `<div class="ind-col">${ks.map(slot).join('')}${i === n - 1 ? rest.map(slot).join('') : ''}</div>`).join('')}</div>${CALC_WIDE.map(slot).join('')}`;
   const key = `${C.pid}:${n}`;
   if (CL.key !== key) { CL.key = key; CL.at = {}; }
   const cols = [...el.querySelectorAll('.ind-col')];
@@ -1903,6 +1916,11 @@ function onChange(e) {
     const id = Number(t.dataset.indPfac);
     if (t.value) F.pfac[id] = t.value; else delete F.pfac[id];
     save(); drawCalc();
+    return;
+  }
+  if (t.dataset.indRootfac) {   // 生产链里产品的设施 = 制造设置里的设施
+    F[t.dataset.indRootfac] = /^\d+$/.test(t.value) ? Number(t.value) : t.value;
+    save(); renderSettings(); refresh();
     return;
   }
   if (t.dataset.indFsel) {

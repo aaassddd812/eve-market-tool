@@ -333,6 +333,7 @@ export function drawWallet(plot, days, fmt) {
 
 // ---------- 个人中心 · 资产估值：净值趋势 ----------
 // pts：[{ t（当天 0 点，本地时间）, total, s（资产）, o（订单）, w（钱包，null = 无权限）}]，只有打开过资产页的日子才有记录，横轴按时间排。
+// fmt：{ isk 纵轴 / 提示里的数字, date, tip(p, 较上次, i) 可选：自定义悬停提示（军团人数变化也用这张图）}
 // 上部是净值折线 + 渐变面积（纵轴按区间放大，看得出起伏），下部是比上一次记录的涨跌柱；悬停显示当天净值构成。
 export function drawNetWorth(plot, pts, fmt) {
   if (!plot || pts.length < 2) return;
@@ -384,7 +385,7 @@ export function drawNetWorth(plot, pts, fmt) {
       for (let k = 1; k < n; k++) if (Math.abs(cx(k) - px) < Math.abs(cx(i) - px)) i = k;
       const p = pts[i], v = chg[i];
       dot.setAttribute('cx', cx(i)); dot.setAttribute('cy', yb(p.total)); dot.setAttribute('visibility', 'visible');
-      return { x: cx(i), html: `<b>${fmt.date(p.t, true)}</b><span>净值 ${fmt.isk(p.total)} ISK</span>${i ? `<span class="${v >= 0 ? 'inc' : 'out'}">较上次 ${v >= 0 ? '+' : '−'}${fmt.isk(Math.abs(v))}</span>` : ''}<span class="part s">资产 ${fmt.isk(p.s)}</span><span class="part o">订单 ${fmt.isk(p.o)}</span><span class="part w">钱包 ${p.w == null ? '—' : fmt.isk(p.w)}</span>` };
+      return { x: cx(i), html: fmt.tip ? fmt.tip(p, v, i) : `<b>${fmt.date(p.t, true)}</b><span>净值 ${fmt.isk(p.total)} ISK</span>${i ? `<span class="${v >= 0 ? 'inc' : 'out'}">较上次 ${v >= 0 ? '+' : '−'}${fmt.isk(Math.abs(v))}</span>` : ''}<span class="part s">资产 ${fmt.isk(p.s)}</span><span class="part o">订单 ${fmt.isk(p.o)}</span><span class="part w">钱包 ${p.w == null ? '—' : fmt.isk(p.w)}</span>` };
     });
     svg.querySelector('.hit').addEventListener('pointerleave', () => dot.setAttribute('visibility', 'hidden'));
   });

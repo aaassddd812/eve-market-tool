@@ -47,6 +47,7 @@ export function initPlan(api) {
   // 每个产品一个固定编号（任务键用，删掉前面的产品不会让指定的产线错位）
   let u = Math.max(0, ...P.items.map((it) => it.uid || 0));
   for (const it of P.items) if (!it.uid) it.uid = ++u;
+  // 加入时间 it.at：游戏里的工业任务只算加入规划之后开工的。旧数据没有，第一次读到工业任务时补（loadRunning）
   P.assign ||= {}; P.prio ||= {}; P.fix ||= {}; P.charOff ||= []; P.charMax ||= {}; P.fpin ||= {};
   if (!Array.isArray(P.structs)) P.structs = [];
   if (P.facMode !== 'time') P.facMode = 'cost';
@@ -72,7 +73,7 @@ export const planCount = () => P.items.length;
 function newItem(pid, { runs = 1, me = null, te = null, invent = null, dec = 0, bpMode = null } = {}) {
   const b = X.BP(pid);
   const inv = b[5] === 'm' && X.invFor(pid);
-  return { uid: nextUid(), pid, runs: Math.max(1, runs), me: b[5] === 'r' ? 0 : me ?? (inv && invent !== false ? null : X.F.me), te: b[5] === 'r' ? 0 : te ?? (inv && invent !== false ? null : X.F.te), invent: inv ? invent !== false : false, dec, ...(bpMode ? { bpMode } : {}) };
+  return { uid: nextUid(), at: Date.now(), pid, runs: Math.max(1, runs), me: b[5] === 'r' ? 0 : me ?? (inv && invent !== false ? null : X.F.me), te: b[5] === 'r' ? 0 : te ?? (inv && invent !== false ? null : X.F.te), invent: inv ? invent !== false : false, dec, ...(bpMode ? { bpMode } : {}) };
 }
 // opts.build：从计算器加入时，这个产品用到的组件在计算器里自制（true）还是购买（false），照它改规划的自制清单（所有产品共用的一份）
 export function addToPlan(pid, opts = {}) {
@@ -437,17 +438,68 @@ function facScore(act, pid, role, key) {
 // 每个任务记下在哪座建筑造（job().fac），购物清单按用到它的建筑列出「送到」。
 // T2 产品还要发明：按「发明进度」里还差的拷贝数算发明次数（默认按平均，可选按 95% 把握，planAttempts），排到科研产线上，成品等发明完成才开工；
 // 数据核心、解码器列进购物清单（费用已含在发明成本里，不重复计入材料费）。买材料按自定义买入价算（X.withPx：产品成本、挑建筑、购物清单都按它）。
+// 游戏里每批是单独开的任务，材料各自向上取整，合起来比整单一次算多几个：先照上次的批数算一遍、排产线，
+// 排出来的批数和用的不一样就按新批数再算（最多三遍，一般一遍就对上）
+const splitsOf = (bars) => new Map(bars.filter((b) => b.batches > 1).map((b) => [b.key, b.batches]));
+const sameSplits = (a, b) => a.size === b.size && [...a].every(([k, n]) => b.get(k) === n);
 function planCompute() {
   S.inPlan = true; S.picks = new Map(); S.sts = planStructs(); S.cur = null; S.force = null;
-  try { return X.withPx(planComputeImpl); } finally { S.inPlan = false; S.cur = null; S.force = null; }
+  try {
+    return X.withPx(() => {
+      let splits = S.splitHint || new Map(Object.entries(P.fix)), r;
+      for (let k = 0; k < 3; k++) {
+        r = planComputeImpl(splits);
+        const got = splitsOf(r.schedule.bars);
+        if (sameSplits(got, splits)) break;
+        splits = got;
+      }
+      S.splitHint = splits;
+      return r;
+    });
+  } finally { S.inPlan = false; S.cur = null; S.force = null; }
 }
-function planComputeImpl() {
+function planComputeImpl(splits) {
   const { BP, job } = X;
   const build = new Set(P.build);
   const stock = new Map(stockMap());
   if (P.running && S.running) for (const [id, q] of S.running) stock.set(id, (stock.get(id) || 0) + q);
   const take = (id, q) => { const have = stock.get(id) || 0; const used = Math.min(have, q); if (used) stock.set(id, have - used); return q - used; };
   const jobs = [];
+  // 游戏里已经开了的（ESI 工业任务，S.started）：按先后分给同一产品 / 蓝图的任务，开了的流程不再排产线、不再算材料和安装费，
+  // 全开了的任务列在启动清单最后，标「已开工 / 已完成」。只算加入规划（it.at）之后开工的，交付了也照样算（不会交付后又冒出来）；
+  // 组件：进行中的产出已经抵了库存（P.running）时不再算，已交付的产出在资产里，扣库存时不再算
+  const pool = new Map([...(S.started || [])].map(([k, l]) => [k, l.map((x) => ({ ...x, left: x.runs }))]));
+  const started = [];
+  const takeStarted = (key, runs, ok) => {
+    let n = 0, fin = true;
+    for (const x of pool.get(key) || []) {
+      if (n >= runs) break;
+      if (!x.left || !ok(x)) continue;
+      const u = Math.min(x.left, runs - n);
+      x.left -= u; n += u;
+      if (x.st === 'active' || x.st === 'paused') fin = false;
+    }
+    return { n, fin };
+  };
+  // 开了一部分：任务只留没开的流程（时间、安装费按流程数等比例）；全开了放进 started
+  const addJob = (j, sd) => {
+    if (!sd.n) { jobs.push(j); return 1; }
+    const left = j.runs - sd.n, f = left / j.runs;
+    if (left > 0) jobs.push({ ...j, runs: left, secs: j.secs * f, cost: j.cost * f, started: sd.n });
+    else started.push({ ...j, status: sd.fin ? 'done' : 'run' });
+    return f;
+  };
+  const leftOf = new Map();     // 产品 uid -> 还没开的流程占比
+  const topMats = new Map();    // 产品 uid -> 还没开的流程要的材料（按批取整）
+  // 一个任务的材料：按批数（splits，键同任务键）拆开、每批照游戏公式取整再加起来；mk(流程数) 算一批
+  const batchItems = (key, runs, j, mk) => {
+    const n = Math.min(runs, Number(splits.get(key)) || 1);
+    if (n <= 1 && runs === j.runs) return j.items;
+    const sum = new Map();
+    for (let k = 0; k < n; k++) for (const m of mk(Math.floor(runs / n) + (k < runs % n ? 1 : 0)).items) sum.set(m.id, (sum.get(m.id) || 0) + m.qty);
+    return [...sum].map(([id, qty]) => ({ id, qty }));
+  };
+  const after = (t) => (x) => x.at >= (t || Infinity);
   const need = new Map();       // 自制中间产品 -> 需要数量
   const buy = new Map();        // 购买材料 -> { need, have, to: Set(建筑) }
   const depth = new Map();      // 自制中间产品的最大层级
@@ -456,20 +508,23 @@ function planComputeImpl() {
     const q = quote(it.pid, { runs: it.runs, me: it.me, te: it.te, invent: it.invent, dec: it.dec || 0, build: P.build, bpMode: it.bpMode || null });
     if (it.off) return { it, q };
     // 分批（手动分批 P.fix 或自动拆分）由排产时拆：拆成几个任务放到不同产线同时造，时间与安装费按流程数等比例分摊
-    jobs.push({ key: `t${it.uid}:0`, pid: it.pid, fpid: it.pid, runs: q.runs, secs: q.j.secs, cost: q.j.cost, act: q.act, depth: 0, me: q.me, te: q.te, top: i, cap: q.act === 'r' ? formulas(it.pid) : 0, fac: q.j.fac, facId: q.j.facId, fk: q.j.fk, pin: Boolean(S.sts.length && pinOk(P.fpin[`t${it.uid}:0`], q.act)), mats: q.j.items.map((m) => m.id), per: q.j.items.map((m) => [m.id, m.qty / q.runs]) });
-    // 发明任务
-    if (q.inv) {
+    const fl = addJob({ key: `t${it.uid}:0`, pid: it.pid, fpid: it.pid, runs: q.runs, secs: q.j.secs, cost: q.j.cost, act: q.act, depth: 0, me: q.me, te: q.te, top: i, cap: q.act === 'r' ? formulas(it.pid) : 0, fac: q.j.fac, facId: q.j.facId, fk: q.j.fk, pin: Boolean(S.sts.length && pinOk(P.fpin[`t${it.uid}:0`], q.act)), mats: q.j.items.map((m) => m.id), per: q.j.items.map((m) => [m.id, m.qty / q.runs]) }, takeStarted('p' + it.pid, q.runs, after(it.at)));
+    leftOf.set(it.uid, fl);
+    const left = Math.round(q.runs * fl);
+    topMats.set(it.uid, left ? batchItems(`t${it.uid}:0`, left, q.j, (r) => job(it.pid, r, q.me, q.te)) : []);
+    // 发明任务（成品已经全开了就不用再发明）
+    if (q.inv && fl > 0) {
       const left = Math.max(0, Math.ceil(q.runs / q.inv.runs) - (it.invGot || 0));
-      const n = left ? planAttempts(left, q.inv.prob) : 0;
-      if (Number.isFinite(n) && n > 0) {
+      const n0 = left ? planAttempts(left, q.inv.prob) : 0;
+      if (Number.isFinite(n0) && n0 > 0) {
         const per = [...q.inv.dcs.map(([id, c]) => [id, c]), ...(it.dec ? [[it.dec, 1]] : [])];
-        jobs.push({ key: `i${it.uid}`, pid: it.pid, fpid: it.pid, bp: q.inv.t1bp, runs: n, secs: q.inv.secs * n, cost: q.inv.jobCost * n, act: 'i', depth: -1, top: i, fac: q.inv.fac, facId: q.inv.facId, fk: q.inv.fk, pin: Boolean(S.sts.length && pinOk(P.fpin[`i${it.uid}`], 'i')), mats: per.map(([id]) => id), per, inv: true });
+        const n = Math.round(n0 * addJob({ key: `i${it.uid}`, pid: it.pid, fpid: it.pid, bp: q.inv.t1bp, runs: n0, secs: q.inv.secs * n0, cost: q.inv.jobCost * n0, act: 'i', depth: -1, top: i, fac: q.inv.fac, facId: q.inv.facId, fk: q.inv.fk, pin: Boolean(S.sts.length && pinOk(P.fpin[`i${it.uid}`], 'i')), mats: per.map(([id]) => id), per, inv: true }, takeStarted('i' + q.inv.t1bp, n0, after(it.at))));
         // 每次发明用掉 T1 拷贝的 1 个流程：拷贝 ⌈次数 ÷ 每份最多流程⌉ 份（P.copy 关掉 = 已经有拷贝）
-        const t1 = P.copy ? t1Prod(q.inv.t1bp) : null;
+        const t1 = P.copy && n > 0 ? t1Prod(q.inv.t1bp) : null;
         const sj = t1 ? scienceJob(t1, 'copy', n) : null;
         if (sj) {
-          const max = Math.max(1, X.BP(t1)[4] || 1);
-          jobs.push({ key: `y${it.uid}`, pid: it.pid, fpid: t1, bp: q.inv.t1bp, runs: Math.ceil(n / max), copyRuns: Math.min(max, n), secs: sj.secs, cost: sj.cost, act: 'c', depth: -2, top: i, fac: sj.fac, facId: sj.facId, fk: sj.fk, pin: Boolean(S.sts.length && pinOk(P.fpin[`y${it.uid}`], 'c')), mats: [], per: [], copy: true });
+          const max = Math.max(1, X.BP(t1)[4] || 1), copies = Math.ceil(n / max);
+          addJob({ key: `y${it.uid}`, pid: it.pid, fpid: t1, bp: q.inv.t1bp, runs: copies, copyRuns: Math.min(max, n), secs: sj.secs, cost: sj.cost, act: 'c', depth: -2, top: i, fac: sj.fac, facId: sj.facId, fk: sj.fk, pin: Boolean(S.sts.length && pinOk(P.fpin[`y${it.uid}`], 'c')), mats: [], per: [], copy: true }, takeStarted('c' + q.inv.t1bp, copies, after(it.at)));
         }
         const inv = [...q.inv.dcs.map(([id, c]) => [id, c * n]), ...(it.dec ? [[it.dec, n]] : [])];
         for (const [id, c] of inv) { const b = buy.get(id) || { need: 0, to: new Set(), inv: true }; b.need += c; b.to.add(q.inv.fac); buy.set(id, b); }
@@ -483,11 +538,13 @@ function planComputeImpl() {
     for (const [id] of BP(pid)[3]) if (build.has(id) && BP(id)) { if ((depth.get(id) ?? -1) < d) { depth.set(id, d); walk(id, d + 1); } }
   };
   for (const { it } of items) walk(it.pid, 1);
+  const since = Math.min(...items.map(({ it }) => it.at || Infinity));
+  const compOk = (x) => x.at >= since && (x.st === 'delivered' ? P.stock === 'none' : !(P.running && S.running));
   const addNeed = (id, q, fac) => {
     if (build.has(id) && BP(id) && depth.has(id)) need.set(id, (need.get(id) || 0) + q);
     else { const b = buy.get(id) || { need: 0, to: new Set() }; b.need += q; b.to.add(fac); delete b.inv; buy.set(id, b); }
   };
-  for (const { q } of items) for (const it of q.j.items) addNeed(it.id, it.qty, q.j.fac);
+  for (const { it, q } of items) for (const m of topMats.get(it.uid) || []) addNeed(m.id, m.qty, q.j.fac);
   // 中间产品按层级从浅到深处理：处理某层时，所有用到它的上层都已累计完需求
   const order = [...depth.entries()].sort((a, b) => a[1] - b[1]);
   const fromStock = new Map();   // 组件 -> 库存（含在造）抵掉的数量
@@ -501,8 +558,9 @@ function planComputeImpl() {
     const own = b[5] === 'r' ? null : ownedBp(id);
     const me = b[5] === 'r' ? 0 : own?.me ?? X.F.subMe, te = b[5] === 'r' ? 0 : own?.te ?? 0;
     const j = job(id, runs, me, te, undefined, 'comp');
-    jobs.push({ key: `c${id}`, pid: id, fpid: id, runs, secs: j.secs, cost: j.cost, act: b[5], depth: d, me, te, own: Boolean(own), cap: b[5] === 'r' ? formulas(id) : 0, extra: Math.floor(runs * b[1] - want), fac: j.fac, facId: j.facId, fk: j.fk, pin: Boolean(X.pfacOf(b[5], id)), mats: j.items.map((m) => m.id), per: j.items.map((m) => [m.id, m.qty / runs]) });
-    for (const m of j.items) addNeed(m.id, m.qty, j.fac);
+    const f = addJob({ key: `c${id}`, pid: id, fpid: id, runs, secs: j.secs, cost: j.cost, act: b[5], depth: d, me, te, own: Boolean(own), cap: b[5] === 'r' ? formulas(id) : 0, extra: Math.floor(runs * b[1] - want), fac: j.fac, facId: j.facId, fk: j.fk, pin: Boolean(X.pfacOf(b[5], id)), mats: j.items.map((m) => m.id), per: j.items.map((m) => [m.id, m.qty / runs]) }, takeStarted('p' + id, runs, compOk));
+    const left = Math.round(runs * f);
+    if (left) for (const m of batchItems(`c${id}`, left, j, (r) => job(id, r, me, te, undefined, 'comp'))) addNeed(m.id, m.qty, j.fac);
   }
   let matCost = 0;
   const shop = [];
@@ -525,7 +583,7 @@ function planComputeImpl() {
   S.cur = null;
   const sch = schedule(jobs);
   jobStatus(sch.bars, new Set(jobs.filter((j) => j.depth > 0).map((j) => j.pid)));
-  return { items: all, on: items, off: all.length - items.length, jobs, shop, fromStock, matCost, install, invCost, bpCost, revenue, total, profit: revenue - total, schedule: sch };
+  return { items: all, on: items, off: all.length - items.length, jobs, started, shop, fromStock, matCost, install, invCost, bpCost, revenue, total, profit: revenue - total, schedule: sch };
 }
 // 读到的我有的反应配方张数（没读到 / 没有为 0）：配方不能拷贝，自动拆分同时开的反应任务不超过这个数
 const formulas = (pid) => (S.bpStock?.ready ? S.bpStock.map.get(X.BP(pid)[0])?.bpo || 0 : 0);
@@ -696,10 +754,16 @@ async function loadRunning() {
   const list = accounts.length ? accounts.filter((a) => charOn(a.id)).map((a) => ({ id: a.id, get: (path) => X.ctx.esiAccountFetch(a.id, path) }))
     : X.ctx.hasEsiToken() ? [{ id: X.ctx.readToken()?.character_id, get: (path) => X.ctx.esiAuthFetch(path) }] : [];
   const map = new Map();
+  const started = new Map();   // 游戏里开过的任务（启动清单标「已开工 / 已完成」）：制造 / 反应按产品（p），发明（i）/ 拷贝（c）按蓝图
   let jobs = 0, fails = 0;
   await Promise.all(list.map(async (a) => {
     try {
-      for (const j of (await a.get(`/characters/${a.id}/industry/jobs/`)) || []) {
+      for (const j of (await a.get(`/characters/${a.id}/industry/jobs/?include_completed=true`)) || []) {
+        const key = [1, 9, 11].includes(j.activity_id) ? 'p' + j.product_type_id : j.activity_id === 8 ? 'i' + j.blueprint_type_id : j.activity_id === 5 ? 'c' + j.blueprint_type_id : null;
+        if (key && ['active', 'paused', 'ready', 'delivered'].includes(j.status)) {
+          if (!started.has(key)) started.set(key, []);
+          started.get(key).push({ runs: j.runs || 1, st: j.status, at: Date.parse(j.start_date) || 0 });
+        }
         if (!['active', 'paused', 'ready'].includes(j.status) || ![1, 9, 11].includes(j.activity_id) || !j.product_type_id) continue;
         const qty = (j.runs || 1) * (X.BP(j.product_type_id)?.[1] || 1);
         map.set(j.product_type_id, (map.get(j.product_type_id) || 0) + qty);
@@ -707,7 +771,17 @@ async function loadRunning() {
       }
     } catch { fails += 1; }
   }));
+  for (const l of started.values()) l.sort((x, y) => x.at - y.at);
+  // 旧条目没有加入时间：从当时还没交付的任务里最早开工的算起（已经在造的照样标上），没有就从现在算起
+  const old = P.items.filter((it) => !it.at);
+  if (old.length && list.length && !fails) {
+    let t0 = Date.now();
+    for (const l of started.values()) for (const x of l) if (x.st !== 'delivered' && x.at && x.at < t0) t0 = x.at;
+    for (const it of old) it.at = t0;
+    savePlan();
+  }
   S.running = map;
+  S.started = started;
   S.runningInfo = { jobs, fails, chars: list.length };
   return map;
 }
@@ -779,7 +853,7 @@ export async function renderPlan(body) {
     if (X.F.tab !== 'plan') return;
   }
   if (P.tab === 'stock') { body.innerHTML = tabs + stockSourceHtml() + clearHtml(); return; }
-  if (P.running && !S.running && X.ctx.hasEsiToken() && P.items.length) {
+  if (!S.running && X.ctx.hasEsiToken() && P.items.length) {   // 不算在造产出时也读：启动清单要标游戏里已开工的任务
     body.innerHTML = tabs + '<div class="pi-loading">读取正在造的任务…</div>';
     if (!S.runningLoading) S.runningLoading = loadRunning().finally(() => { S.runningLoading = null; });
     await S.runningLoading;
@@ -861,6 +935,12 @@ function drawPlan(body, tabs) {
   S.jobOrder = ordered;
   const jobCols = 9 + (showFac ? 1 : 0);
   let lastFac = null;
+  // 产品、类型两格（启动清单和下面「游戏里已开工」的行共用）
+  const jobHead = (j) => `<td><div class="pi-prod">${j.inv || j.copy ? `<img src="${X.BP_ICON ? X.BP_ICON(j.bp, 32, true) : X.ICON(j.pid)}" alt="" width="20" height="20" loading="lazy">` : icon(j.pid, 20)}<span>${esc(j.inv || j.copy ? X.tName(j.bp) : X.tName(j.pid))}</span></div></td>
+      <td>${j.copy ? `拷贝<small class="hc-sub">${esc(X.tName(j.pid))} 发明用 · 每份 ${num(j.copyRuns)} 流程${j.batch ? ` · 第 ${j.batch} / ${j.batches} 批` : ''}</small>` : j.inv ? `发明<small class="hc-sub">${esc(X.tName(j.pid))}${j.batch ? ` · 第 ${j.batch} / ${j.batches} 批` : ''}</small>` : `${j.act === 'r' ? '反应' : '制造'}${j.depth ? `<small class="hc-sub">组件 · 第 ${j.depth} 层${j.batch ? ` · 第 ${j.batch} / ${j.batches} 批` : ''}${j.extra > 0 ? ` · 多出 ${num(j.extra)} 个` : ''}</small>` : j.batch ? `<small class="hc-sub">第 ${j.batch} / ${j.batches} 批</small>` : ''}`}</td>`;
+  // 游戏里已经全开了的任务（ESI 工业任务对上的）：不排产线、不算材料，列在最后
+  const DONE = { run: ['已开工', 'up', '游戏里已经开工（按已绑定角色的工业任务对上的），不再排产线、不再算材料和安装费'], done: ['已完成', 'up', '游戏里已经完成（按已绑定角色的工业任务对上的）'] };
+  const startedRows = (r.started || []).map((j) => `<tr class="is-done">${jobHead(j)}<td class="num">${num(j.runs)}${j.inv ? ' 次' : j.copy ? ' 份' : ''}</td><td class="pi-hide-sm"></td><td class="num pi-hide-sm">${j.act === 'r' || j.inv || j.copy ? '—' : `${j.me} / ${j.te}`}</td><td class="num">—</td><td class="num pi-hide-sm">—</td>${showFac ? `<td class="pi-hide-sm ind-fac-cell"><span${own(j.fk)}>${esc(j.fac || '')}</span></td>` : ''}<td class="pi-hide-sm"></td><td class="${DONE[j.status][1]}" title="${esc(DONE[j.status][2])}">${DONE[j.status][0]}</td></tr>`).join('');
   const jobRows = ordered.map((j) => {
     let head = '';
     if (byFac && facIdent(j) !== lastFac) {
@@ -872,9 +952,8 @@ function drawPlan(body, tabs) {
     let [st, cls] = STATUS[j.status] || ['', ''];
     if (j.status === 'part') st = `可先开 ${num(j.can)}`;
     return `${head}<tr>
-      <td><div class="pi-prod">${j.inv || j.copy ? `<img src="${X.BP_ICON ? X.BP_ICON(j.bp, 32, true) : X.ICON(j.pid)}" alt="" width="20" height="20" loading="lazy">` : icon(j.pid, 20)}<span>${esc(j.inv || j.copy ? X.tName(j.bp) : X.tName(j.pid))}</span></div></td>
-      <td>${j.copy ? `拷贝<small class="hc-sub">${esc(X.tName(j.pid))} 发明用 · 每份 ${num(j.copyRuns)} 流程${j.batch ? ` · 第 ${j.batch} / ${j.batches} 批` : ''}</small>` : j.inv ? `发明<small class="hc-sub">${esc(X.tName(j.pid))}${j.batch ? ` · 第 ${j.batch} / ${j.batches} 批` : ''}</small>` : `${j.act === 'r' ? '反应' : '制造'}${j.depth ? `<small class="hc-sub">组件 · 第 ${j.depth} 层${j.batch ? ` · 第 ${j.batch} / ${j.batches} 批` : ''}${j.extra > 0 ? ` · 多出 ${num(j.extra)} 个` : ''}</small>` : j.batch ? `<small class="hc-sub">第 ${j.batch} / ${j.batches} 批</small>` : ''}`}</td>
-      <td class="num">${num(j.runs)}${j.inv ? ' 次' : j.copy ? ' 份' : ''}</td>
+      ${jobHead(j)}
+      <td class="num">${num(j.runs)}${j.inv ? ' 次' : j.copy ? ' 份' : ''}${j.started && !(j.batch > 1) ? `<small class="hc-sub" title="游戏里已经开了的流程，不再排产线、不再算材料">游戏里已开 ${num(j.started)}</small>` : ''}</td>
       <td class="num pi-hide-sm ind-fix">${j.batch > 1 ? '' : `${fixInput(j.key, j, j.all ?? j.runs)}<small class="hc-sub">${P.fix[j.key] ? (P.auto ? `<button type="button" class="link-btn" data-plan-unfix="${esc(j.key)}" title="清掉手动分批，按自动拆分">恢复自动</button>` : `<button type="button" class="link-btn" data-plan-unfix="${esc(j.key)}" title="清掉手动分批，这个任务不拆">改回不拆</button>`) : P.auto ? (j.cap ? `自动 · 有 ${num(j.cap)} 张配方` : '自动') : '不拆'}</small>`}</td><td class="num pi-hide-sm">${j.act === 'r' || j.inv || j.copy ? '—' : `${j.me} / ${j.te}${j.own ? '<small class="hc-sub">我的蓝图</small>' : ''}`}</td>
       <td class="num">${X.fmtTime(j.secs)}</td><td class="num pi-hide-sm">${isk(j.cost)}</td>
       ${showFac ? (facSelOn ? `<td class="ind-fac-cell">${jobFacSel(j, tagOf(j))}</td>` : `<td class="pi-hide-sm ind-fac-cell">${tagOf(j)}<span${own(j.fk)}>${esc(j.fac || '')}</span></td>`) : ''}
@@ -925,7 +1004,7 @@ function drawPlan(body, tabs) {
       ${charsHtml()}
       ${ganttHtml(r.schedule, facNo)}</div>
     <div class="pi-card"><div class="pi-card-head"><h3>产线启动清单</h3>${facNo.size > 1 ? `<div class="segmented">${[['time', '按开工顺序'], ['fac', '按建筑']].map(([k, l]) => `<button type="button" data-plan-jobview="${k}" class="${(byFac ? 'fac' : 'time') === k ? 'active' : ''}">${l}</button>`).join('')}</div>` : '<span class="text-muted">按开工顺序</span>'}<span class="toolbar-spacer"></span><button type="button" class="btn btn-ghost btn-sm" data-plan-copy="jobs">复制清单</button></div>
-      <div class="pi-table-wrap"><table class="pi-table ind-jobs"><thead><tr><th>产品</th><th>类型</th><th class="num">流程</th><th class="num pi-hide-sm" title="这个任务拆成几个同时造。空着 = 自动（灰色数字是自动拆出的批数）；填了就照填的拆，清空恢复自动">分批</th><th class="num pi-hide-sm">ME / TE</th><th class="num">时间</th><th class="num pi-hide-sm">安装费</th>${showFac ? `<th${facSelOn ? '' : ' class="pi-hide-sm"'}>地点</th>` : ''}<th class="num pi-hide-sm">安排</th><th>状态</th></tr></thead><tbody>${jobRows}</tbody></table></div></div>
+      <div class="pi-table-wrap"><table class="pi-table ind-jobs"><thead><tr><th>产品</th><th>类型</th><th class="num">流程</th><th class="num pi-hide-sm" title="这个任务拆成几个同时造。空着 = 自动（灰色数字是自动拆出的批数）；填了就照填的拆，清空恢复自动">分批</th><th class="num pi-hide-sm">ME / TE</th><th class="num">时间</th><th class="num pi-hide-sm">安装费</th>${showFac ? `<th${facSelOn ? '' : ' class="pi-hide-sm"'}>地点</th>` : ''}<th class="num pi-hide-sm">安排</th><th>状态</th></tr></thead><tbody>${jobRows}${startedRows}</tbody></table></div></div>
     <div class="pi-card"><div class="pi-card-head"><h3>购物清单</h3><span class="text-muted">${r.shop.filter((s) => s.toBuy).length} 种要买${piShop.length ? ` · 其中行星工业产品 ${piShop.length} 种共 ${isk(piShop.reduce((t, x) => t + x.toBuy * x.unit, 0))}` : ''}</span><span class="toolbar-spacer"></span>${X.pxSeg(r.shop.map((s) => s.id))}<button type="button" class="btn btn-ghost btn-sm" data-plan-copy="shop" title="可粘贴到游戏多重购买">复制清单</button><button type="button" class="btn btn-ghost btn-sm" data-plan-cart title="要买的材料加入购物车">加入购物车</button></div>
       <div class="pi-table-wrap"><table class="pi-table"><thead><tr><th>材料</th><th class="num">需要</th>${deduct ? '<th class="num">库存抵扣</th>' : ''}<th class="num">要买</th><th class="num" title="${esc(X.PX_TIP)}">单价</th><th class="num">费用</th>${shopFacs.size > 1 ? '<th class="pi-hide-sm">送到</th>' : ''}</tr></thead><tbody>${shopRows}</tbody></table></div>
       ${r.fromStock.size ? `<p class="pi-note">组件用库存${P.running && S.running?.size ? ' / 在造产出' : ''}抵掉：${[...r.fromStock].map(([id, q]) => `${esc(X.tName(id))} ×${num(q)}`).join('、')}</p>` : ''}</div>`;

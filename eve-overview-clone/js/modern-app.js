@@ -1160,7 +1160,7 @@ async function getHubSellOrders(ids) {
 // 制造：首次进入时加载
 let industryLoading = null;
 function loadIndustryModule() {
-  if (!industryLoading) industryLoading = import('./industry.js?v=v89').then((m) => {
+  if (!industryLoading) industryLoading = import('./industry.js?v=v90').then((m) => {
     m.initIndustry({ addToCart, allChars,
       esc, formatISK, formatNumber, formatPrice, showToast, copyText, store, fetchESI,
       getHubPrices: getJitaPrices, getLiveHubPrices, getHubSellOrders, getCharacterSkills, getCharacterImplants, esiAuthFetch, esiAuthFetchPaged, ensureEsiToken,
@@ -1302,7 +1302,7 @@ async function openContracts() {
 // 估价（市场 / 化矿）：首次进入时加载
 let appraisalLoading = null;
 function loadAppraisalModule() {
-  if (!appraisalLoading) appraisalLoading = import('./appraisal.js?v=v31').then((m) => {
+  if (!appraisalLoading) appraisalLoading = import('./appraisal.js?v=v32').then((m) => {
     m.initAppraisal({ addToCart, favStar: favStarHtml,
       structs: { readable: SM.readableStructs, hasScope: SM.hasStructScope, open: SM.openStructManager, market: (id) => structureMarket(id, SM.PICKED_PAGES) },
       esc, formatISK, formatNumber, showToast, copyText, store, fetchESIPaged, regionOrders, prefetchHubOrders, getMarketPriceMap,
@@ -1545,7 +1545,7 @@ function openKbPage(restored = false) {
 
 let kbPageLoading = null;
 function loadKbPageModule() {
-  if (!kbPageLoading) kbPageLoading = import('./kb-page.js?v=v128').then((m) => {
+  if (!kbPageLoading) kbPageLoading = import('./kb-page.js?v=v129').then((m) => {
     m.initKbPage({
       esiUrl, esc, formatISK, formatNumber, officialName, loadNpcNames, resolveNames, resolveTypeNames,
       fetchESI, debounce, showToast, copyText, loadKillboard, openMapSystem,
@@ -3305,12 +3305,16 @@ function renderStats() {
   const minSell = sells.length ? Math.min(...sells.map((o) => o.price)) : null;
   const maxBuy = buys.length ? Math.max(...buys.map((o) => o.price)) : null;
   const sum = (list) => list.reduce((s, o) => s + o.volume_remain, 0);
-  state.bestPrices = { sell: minSell, buy: maxBuy };
+  // 买卖中间价：（最低卖价 + 最高买价）÷ 2，卖单、买单都有才算
+  const mid = minSell !== null && maxBuy !== null ? (minSell + maxBuy) / 2 : null;
+  state.bestPrices = { sell: minSell, buy: maxBuy, mid };
 
   setStat('minSellPrice', minSell === null ? '—' : formatStatPrice(minSell), 'minSellMeta', sells.length ? `${sells.length} 单 · 共 ${formatISK(sum(sells))} 件` : '无卖单');
   setStat('maxBuyPrice', maxBuy === null ? '—' : formatStatPrice(maxBuy), 'maxBuyMeta', buys.length ? `${buys.length} 单 · 共 ${formatISK(sum(buys))} 件` : '无买单');
   $('minSellCard').title = minSell === null ? '' : `${formatPrice(minSell)} ISK · 点击复制`;
   $('maxBuyCard').title = maxBuy === null ? '' : `${formatPrice(maxBuy)} ISK · 点击复制`;
+  setStat('midPrice', mid === null ? '—' : formatStatPrice(mid), 'midMeta', mid === null ? '卖单、买单都有才算' : minSell < maxBuy ? '买卖倒挂' : `价差 ${(((minSell - maxBuy) / mid) * 100).toFixed(2)}%`);
+  $('midCard').title = mid === null ? '' : `（最低卖价 + 最高买价）÷ 2 = ${formatPrice(mid)} ISK · 点击复制`;
 
   if (minSell !== null && maxBuy !== null) {
     const spread = minSell - maxBuy;
@@ -3625,6 +3629,9 @@ function initOrderTables() {
   });
   $('maxBuyCard').addEventListener('click', () => {
     if (state.bestPrices?.buy != null) copyText(state.bestPrices.buy.toFixed(2), '最高买价已复制');
+  });
+  $('midCard').addEventListener('click', () => {
+    if (state.bestPrices?.mid != null) copyText(state.bestPrices.mid.toFixed(2), '买卖中间价已复制');
   });
   $('spreadCard').addEventListener('click', () => TF.openFeeDialog());
 
@@ -5198,16 +5205,18 @@ async function loadCharacterData() {
     loadNpcNames()
   ]);
   if (myCharacterId() !== id) return;   // 读取期间切换了角色，丢弃旧角色的数据
-  state.characterData = Object.fromEntries(entries);
+  // 下面每次等待之后都要确认没换角色 / 解绑 / 重新授权（那时 state.characterData 会被清空或换掉），换了就停
+  const data = state.characterData = Object.fromEntries(entries);
+  const stale = () => state.characterData !== data;
   state.contracts = null;
   state.corpContracts = null;
   state.contractItems.clear();
   state.contractBids.clear();
-  state.characterData.assets = assets;
-  const ch = state.characterData.character || {};
+  data.assets = assets;
+  const ch = data.character || {};
   const assetsList = Array.isArray(assets) ? assets : [];
-  const ordersList = Array.isArray(state.characterData.orders) ? state.characterData.orders : [];
-  const journalList = Array.isArray(state.characterData.journal) ? state.characterData.journal : [];
+  const ordersList = Array.isArray(data.orders) ? data.orders : [];
+  const journalList = Array.isArray(data.journal) ? data.journal : [];
   buildAssetLocations(assetsList);
 
   // ── 名称解析：官方内容（NPC 空间站/军团/角色、星系、物品、种族血统）用官方中文；玩家自定义名字保留原名 ──
@@ -5217,19 +5226,22 @@ async function loadCharacterData() {
     ...journalList.flatMap((j) => [j.first_party_id, j.second_party_id])
   ].filter((eid) => eid && !officialName(eid));
   const entity = await resolveNames(entityIds);
+  if (stale()) return;
   for (const [key, value] of entity.names) state.esiNames.set(key, value);
 
   await resolveStructureNames([
     ...assetsList.map((a) => a.rootId),
     ...ordersList.map((o) => o.location_id),
-    state.characterData.location?.structure_id || 0
+    data.location?.structure_id || 0
   ]);
+  if (stale()) return;
 
   const typeNames = await resolveTypeNames([
-    state.characterData.ship?.ship_type_id,
+    data.ship?.ship_type_id,
     ...ordersList.map((o) => o.type_id),
     ...assetsList.map((a) => a.type_id)
   ]);
+  if (stale()) return;
   state.typeNames = typeNames;
 
   // 种族/血统不在批量接口支持范围，查静态全表
@@ -5245,10 +5257,11 @@ async function loadCharacterData() {
       ch.race_faction_id = race?.alliance_id || null;      // 种族所属阵营，如 加达里 → 500001
       ch.bloodline_corp_id = bl?.corporation_id || null;   // 血统所属 NPC 军团
     } catch { /* 拿不到就不显示 */ }
+    if (stale()) return;
   }
-  const data = state.characterData;
-  state.locationIconType = await resolveLocationIconType(data.location);
-  if (state.characterData !== data) return;   // 读取期间切换了角色
+  const iconType = await resolveLocationIconType(data.location);
+  if (stale()) return;   // 读取期间切换了角色
+  state.locationIconType = iconType;
 
   if (allMode()) loadAllData();
   else {
@@ -6687,7 +6700,7 @@ function walletChartHtml(journal, skip = () => false) {
   </div>`;
 }
 let kbChartsLoading = null;
-const loadKbCharts = () => (kbChartsLoading ||= import('./kb-charts.js?v=v4').catch((e) => { kbChartsLoading = null; throw e; }));
+const loadKbCharts = () => (kbChartsLoading ||= import('./kb-charts.js?v=v5').catch((e) => { kbChartsLoading = null; throw e; }));
 async function bindWalletChart(box) {
   const plot = box.querySelector('[data-wallet-plot]');
   if (!plot || walletDays.length < 2) return;
@@ -6726,7 +6739,7 @@ function loadMoreModule() {
 // 个人中心 · 我的订单（改单小助手 + 订单变化报告）：打开订单页或开了后台监控时加载
 let orderWatchLoading = null;
 function loadOrderWatch() {
-  if (!orderWatchLoading) orderWatchLoading = import('./order-watch.js?v=v29').then((m) => {
+  if (!orderWatchLoading) orderWatchLoading = import('./order-watch.js?v=v30').then((m) => {
     m.initOrderWatch({
       esc, formatISK, formatPrice, formatNumber, showToast, copyText, addToCart, fetchESI, fetchESIPaged, esiAuthFetch, esiAuthFetchPaged, ensureEsiToken,
       hasEsiToken: () => Boolean((state.esiToken || readEsiToken())?.access_token),

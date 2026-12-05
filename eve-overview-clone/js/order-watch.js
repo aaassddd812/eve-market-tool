@@ -353,7 +353,7 @@ function draw(box) {
     return `<tr class="ow-${r.state}">
       <td><div class="ow-name-cell">${S.all ? ctx.ownerTag(o._owner) : ''}<button class="link-btn ow-item" data-ow-item="${o.type_id}"><img src="https://images.evetech.net/types/${o.type_id}/icon?size=32" data-item-pop="${o.type_id}" alt="" width="20" height="20" loading="lazy">${esc(ctx.typeName(o.type_id))}</button><button type="button" class="ow-name-copy" data-ow-name="${o.type_id}" title="复制名称" aria-label="复制名称">${ICON_COPY}</button></div></td>
       <td>${o.is_buy_order ? '<span class="pill buy">收购</span>' : '<span class="pill sell">出售</span>'}</td>
-      <td class="pi-hide-sm ow-loc">${esc(ctx.locationName(o.location_id))}</td>
+      <td class="pi-hide-sm ow-loc" title="${esc(ctx.locationName(o.location_id))}">${esc(ctx.locationName(o.location_id))}</td>
       <td class="num">${cp(o.price)}</td>
       <td class="num">${e ? `<button class="link-btn" data-ow-hist="${o.order_id}">${marginHtml(p)}</button>` : marginHtml(p)}</td>
       <td class="num">${r.best != null ? cp(r.best) + `<small class="text-muted"> ×${num(r.bestVol)}</small>` : '—'}</td>

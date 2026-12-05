@@ -23,7 +23,7 @@ const STORE_KEY = 'eve-appraisal-v1';
 const ICON = (id) => `https://images.evetech.net/types/${id}/icon?size=32`;
 
 // ratio：比例 %，算出来的小计、合计、税后都再乘上它（比如收购按 90%），单价保持市场原价
-const A = { names: null, loading: null, orders: new Map(), result: null, hub: SERVER.regions[0].id, view: 'market', rp: null, rpLoading: null, char: null, ratio: 100, cmp: [], cmpState: new Map() };
+const A = { names: null, loading: null, orders: new Map(), result: null, hub: SERVER.regions[0].id, view: 'market', rp: null, rpLoading: null, char: null, ratio: 100, cmp: [], cmpState: new Map(), courier: { m3: 0, pct: 0, base: 'sell' } };
 
 // 化矿设置：mode type 按类型 / pick 指定建筑 / here 当前位置
 //   按类型：station npc / athanor / tatara；rig 0 / 1(T1) / 3(T2)；sec h / l / n（高安 / 低安 / 00 与虫洞）
@@ -47,6 +47,10 @@ export function initAppraisal(context) {
   A.hub = ctx.valuation.region().id;   // 交易中心与全站估值共用同一个选择
   if (saved.view === 'reproc') A.view = 'reproc';
   if (Number.isFinite(saved.ratio) && saved.ratio > 0) A.ratio = saved.ratio;
+  if (saved.courier && typeof saved.courier === 'object') {
+    const c = saved.courier;
+    A.courier = { m3: Number.isFinite(c.m3) && c.m3 >= 0 ? c.m3 : 0, pct: Number.isFinite(c.pct) && c.pct >= 0 ? Math.min(100, c.pct) : 0, base: c.base === 'buy' ? 'buy' : 'sell' };
+  }
   if (Array.isArray(saved.cmp)) A.cmp = saved.cmp.filter((c) => c && (c.k === 'hub' || (c.k === 'st' && c.id > 0)) && Number.isFinite(Number(c.id))).slice(0, 8);
   if (saved.rp && typeof saved.rp === 'object') {
     const r = saved.rp;
@@ -64,7 +68,7 @@ export function initAppraisal(context) {
 }
 
 function save() {
-  ctx.store.setJSON(STORE_KEY, { hub: A.hub, view: A.view, rp: S, ratio: A.ratio, cmp: A.cmp });
+  ctx.store.setJSON(STORE_KEY, { hub: A.hub, view: A.view, rp: S, ratio: A.ratio, cmp: A.cmp, courier: A.courier });
 }
 
 function loadReprocess() {
@@ -90,6 +94,24 @@ const fmtK = (v) => ctx.formatISK(v * K());
 // 每 m³ 价值（单价 ÷ 包装体积，不乘比例）与体积显示
 const perM3 = (unit, r) => (unit == null || !r.vol ? null : unit / r.vol);
 const fmtM3 = (v) => `${ctx.formatNumber(v >= 100 ? Math.round(v) : Math.round(v * 100) / 100)} m³`;
+// 快递费：总体积（包装体积）× 每 m³ 单价 + 货值 × 百分比，货值按交易中心最低卖价或最高收价合计（市场原价，不乘比例），点结果复制
+const courierFee = (R) => {
+  const c = A.courier, val = c.base === 'buy' ? R.buyTotal : R.sellTotal;
+  return { val, fee: R.volTotal * c.m3 + (val * c.pct) / 100 };
+};
+function courierHtml(R) {
+  const c = A.courier, { val, fee } = courierFee(R);
+  return `<div class="ap-courier">
+      <b class="ap-courier-h">快递费</b>
+      <label class="pi-inline"><input type="number" class="pi-input" min="0" step="any" value="${c.m3}" data-ap-cr="m3" aria-label="每 m³ 单价"><span>ISK/m³ × ${fmtM3(R.volTotal)}</span></label>
+      <span>+</span>
+      <label class="pi-inline"><input type="number" class="pi-input" min="0" max="100" step="any" value="${c.pct}" data-ap-cr="pct" aria-label="货值百分比"><span>% ×</span></label>
+      <div class="segmented">${[['sell', '卖价'], ['buy', '收价']].map(([k, l]) => `<button type="button" data-ap-cr-base="${k}" class="${c.base === k ? 'active' : ''}">${l}</button>`).join('')}</div>
+      <span data-ap-cr-val>${ctx.formatISK(val)}</span>
+      <span>=</span>
+      <b class="ap-courier-fee ap-cp" data-ap-cp="${cpNum(fee)}" title="点击复制">${ctx.formatISK(fee)} ISK</b>
+    </div>`;
+}
 const ratioNote = () => (A.ratio === 100 ? null : `<span class="ap-warn">小计、合计、税后都已乘以比例 ${A.ratio}%（单价为市场原价）</span>`);
 const pct = (v) => (v * 100).toFixed(1).replace(/\.0$/, '') + '%';
 const rangePct = (a, b) => (pct(a) === pct(b) ? pct(a) : `${pct(a).slice(0, -1)}–${pct(b)}`);
@@ -534,6 +556,7 @@ function marketHtml(R, rp) {
       ${M ? `<div class="ap-stat-mid ap-cp"${cpCard(M.total)}><span title="${ctx.esc(R.region.hub.name)} 每日成交均价的中位数（与倒卖排行同一数据），不受挂单乱价影响">按成交中位价</span><b>${fmtK(M.total)}</b><small>${M.n}/${R.rows.length} 种有成交价${ctx.valuation.medDaysPicker(M.days)}</small></div>` : ''}
       <div class="ap-cp"${cpCard(R.avgTotal)}><span>全服均价</span><b>${fmtK(R.avgTotal)}</b><small>${R.rows.length} 种 · ${ctx.formatNumber(R.rows.reduce((t, r) => t + r.qty, 0))} 件${R.volTotal ? ` · ${fmtM3(R.volTotal)}` : ''}</small></div>
     </div>
+    ${courierHtml(R)}
     ${rp && rp.rows.length ? `<button type="button" class="ap-rp-hint" data-ap-view="reproc">化矿后产物按收单约 <b>${fmtK(rp.buyTotal)}</b>${rp.directTotal ? `，${rp.buyTotal >= rp.directTotal ? '比直接卖收单多' : '比直接卖收单少'} ${pct(Math.abs(rp.buyTotal / rp.directTotal - 1))}` : ''} →</button>` : ''}
     ${notes.length ? `<ul class="ap-notes">${notes.map((n) => `<li>${n}</li>`).join('')}</ul>` : ''}
     ${cmpHtml(R, T)}
@@ -1029,6 +1052,21 @@ export function showAppraisal() {
     save();
     if (A.result) appraise();
   });
+  // 快递费费率：边输边算，只改结果数字（整块重绘会丢掉输入框焦点）
+  $('apResult').addEventListener('input', (e) => {
+    const k = e.target.dataset?.apCr;
+    if (!k || !A.result) return;
+    const v = Number(e.target.value);
+    if (!(v >= 0)) return;
+    A.courier[k] = k === 'pct' ? Math.min(100, v) : v;
+    save();
+    const { val, fee } = courierFee(A.result);
+    const box = e.target.closest('.ap-courier');
+    box.querySelector('[data-ap-cr-val]').textContent = ctx.formatISK(val);
+    const b = box.querySelector('.ap-courier-fee');
+    b.dataset.apCp = cpNum(fee);
+    b.textContent = ctx.formatISK(fee) + ' ISK';
+  });
   $('apResult').addEventListener('click', (e) => {
     const md = e.target.closest('[data-val-med]');
     if (md) { e.stopPropagation(); ctx.store.set('eve-valuation-med', md.dataset.valMed); render(); return; }
@@ -1037,6 +1075,8 @@ export function showAppraisal() {
     if (c && !e.target.closest('a, button, select, input')) { ctx.copyText(c.dataset.apCp); return; }
     const s = e.target.closest('[data-ap-sort]');
     if (s) { A.sort = s.dataset.apSort; render(); return; }
+    const cb = e.target.closest('[data-ap-cr-base]');
+    if (cb) { A.courier.base = cb.dataset.apCrBase; save(); render(); return; }
     const v = e.target.closest('[data-ap-view]');
     if (v && !v.disabled) {
       A.view = v.dataset.apView;

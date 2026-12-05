@@ -5,7 +5,7 @@
 import { skCards, skRows, skTopCards, skBoard, skSummary, skEntityHead, skTitle, skToolbar } from './skeleton.js?v=v18';
 import { initBr, renderBr, battlesChanged as brBattlesChanged } from './kb-br.js?v=v58';
 import { gankSystemHtml, GANK_NOTE } from './kb-gank.js?v=v1';
-import { initKbCharts, hoursChart, drawHours, monthsChart, drawMonths, heatChart, drawHeat } from './kb-charts.js?v=v4';
+import { initKbCharts, hoursChart, drawHours, monthsChart, drawMonths, heatChart, drawHeat, drawNetWorth } from './kb-charts.js?v=v5';
 import { exportCsv, exportBtnHtml } from './csv-export.js?v=2';
 import { SERVER, IS_TQ, HUB, eveImage, kbSiteLink } from './server.js?v=s4';
 import * as ST from './standings.js?v=v6';
@@ -1143,7 +1143,7 @@ async function renderEntity(kind, id) {
   main.innerHTML = `
     ${backLink()}
     ${P.head.replace('<div class="kb-ext-links">', `<div class="kb-ext-links"><button class="btn btn-ghost kb-share-btn" data-entity-tofeed title="直接跳到下面的击杀记录">${DOWN_SVG}<span>击杀记录</span></button><button class="btn btn-ghost kb-share-btn" data-entity-share title="生成${KIND_ZH[kind]}统计图片，可下载或复制后分享">${SHARE_SVG}<span>分享图片</span></button>`)}
-    ${P.lifetime}${monthlyHtml(lifetime)}${P.recent}
+    ${P.lifetime}${monthlyHtml(lifetime)}${P.recent}${memberHistHtml(kind, stats)}
     ${stats.members ? `<h4 class="info-section-title section-gap">${kind === 'alliance' ? '成员军团' : '成员'}<small>（最近 30 天）</small></h4><div id="kbMembers"></div>` : ''}
     ${P.activity}${P.corpHistory}
     ${kind === 'character' ? `<h4 class="info-section-title section-gap" id="kbPbTitle">参加过的会战<small>（最近 180 天）</small></h4><div id="kbPilotBattles">${skRows(3)}</div>` : ''}
@@ -1160,6 +1160,7 @@ async function renderEntity(kind, id) {
     <button class="btn kb-more" id="kbEntityMore" hidden>加载更多</button>
     <div class="kb-pickbar" hidden></div>`;
   mountMonthly(main, lifetime);
+  mountMemberHist(main, stats);
   foldSections(main);
   if (stats.members) renderMembers();
   // 广场里有这个军团的招新广告时，头部加一个入口
@@ -1563,6 +1564,31 @@ function entityParts(kind, id, { stats, info, lifetime, history }) {
 // zKillboard 统计：最近 12 个月的击杀 / 损失（柱状，舰船数 / ISK 切换）与活跃时段（星期 × 小时热力图）；图表在 kb-charts.js
 // 星系 / 星座 / 星域统计页：zKillboard 只有在这里被击毁的，月度图只画一种柱子
 const isPlace = (kind) => kind === 'system' || kind === 'constellation' || kind === 'region';
+// 军团 / 联盟人数变化：击杀服务每天记一次（ESI 只给当前人数，从开始记的那天起才有），member_hist = [[UTC 天数, 人数]]。
+// 折线 + 每天增减柱（和资产估值的净值趋势同一张图），下面按月列月末人数和较上月
+const memberPts = (stats) => (stats?.member_hist || []).map(([day, n]) => ({ t: day * 86400e3, total: n }));
+const utcDate = (t, long) => { const d = new Date(t); return long ? `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}` : `${d.getUTCMonth() + 1}/${d.getUTCDate()}`; };
+function memberHistHtml(kind, stats) {
+  const pts = memberPts(stats);
+  if (!pts.length || (kind !== 'corporation' && kind !== 'alliance')) return '';
+  const months = new Map();
+  for (const p of pts) { const d = new Date(p.t); months.set(`${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`, p.total); }   // 当月最后一次记录
+  const list = [...months];
+  const rows = list.map(([m, n], i) => { const v = i ? n - list[i - 1][1] : null; return `<tr><td>${m}</td><td class="num">${app.formatNumber(n)}</td><td class="num ${v > 0 ? 'up' : v < 0 ? 'down' : ''}">${v == null ? '—' : (v > 0 ? '+' : v < 0 ? '−' : '') + app.formatNumber(Math.abs(v))}</td></tr>`; }).reverse().join('');
+  return `<h4 class="info-section-title section-gap">人数变化<small>（每天记一次，${utcDate(pts[0].t, true)} 起）</small></h4>
+    <div class="nw-card kb-mh">
+      ${pts.length > 1 ? '<div class="kb-br-plot nw-trend" data-mh-plot><svg></svg><div class="kb-br-tip" hidden></div></div>' : ''}
+      <table class="kb-mh-table"><thead><tr><th>月份</th><th class="num">人数（月末）</th><th class="num">较上月</th></tr></thead><tbody>${rows}</tbody></table>
+    </div>`;
+}
+function mountMemberHist(root, stats) {
+  const plot = root.querySelector('[data-mh-plot]');
+  if (!plot) return;
+  const num = (v) => app.formatNumber(Math.round(v));
+  drawNetWorth(plot, memberPts(stats), { isk: num, date: utcDate,
+    tip: (p, v, i) => `<b>${utcDate(p.t, true)}</b><span>${num(p.total)} 人</span>${i ? `<span class="${v >= 0 ? 'inc' : 'out'}">较上次 ${v >= 0 ? '+' : '−'}${num(Math.abs(v))}</span>` : ''}` });
+}
+
 function monthlyHtml(z) {
   if (!z) return '';
   const months = monthList(z);

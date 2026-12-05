@@ -945,6 +945,9 @@ img.broken { opacity: 0; }
   gap: 12px;
   margin-bottom: var(--spacing-lg);
 }
+/* 物品页 6 张（含买卖中间价）：1440 以下一排放不下标签和迷你图，分两排 */
+#statsGrid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+@media (max-width: 1440px) { #statsGrid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 
 .stat-card,
 .valuation-card {
@@ -969,6 +972,7 @@ button.stat-card:hover {
 
 .stat-card.sell, .valuation-card.is-sell { --tone: var(--sell-color); }
 .stat-card.buy, .valuation-card.is-buy { --tone: var(--buy-color); }
+.stat-card.mid { --tone: var(--accent-primary); }
 .tone-amber { --tone: var(--warning); }
 .tone-violet, .valuation-card.is-total { --tone: var(--violet); }
 .valuation-card.is-order { --tone: var(--warning); }
@@ -1043,6 +1047,7 @@ button.stat-card:hover {
 
 .stat-card.sell .stat-value, .valuation-card.is-sell .valuation-value { color: var(--sell-color); }
 .stat-card.buy .stat-value, .valuation-card.is-buy .valuation-value { color: var(--buy-color); }
+.stat-card.mid .stat-value { color: var(--accent-primary); }
 
 /* 数值与说明之间用细分隔线，卡片结构更清楚 */
 .stat-meta,
@@ -2899,8 +2904,8 @@ html[data-skin="eve"] .chip.loc-pick select option { background: #09090b; }
   .item-icon { width: 52px; height: 52px; }
   .detail-header h1 { font-size: 1.25rem; }
 
-  .stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-  .stats-grid > :last-child { grid-column: 1 / -1; }
+  .stats-grid, #statsGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .stats-grid > :last-child:nth-child(odd) { grid-column: 1 / -1; }   /* 单数张时最后一张占满一行 */
   .stat-card { padding: 10px 12px; }
   .stat-value { font-size: 1.125rem; }
 
@@ -2919,7 +2924,7 @@ html[data-skin="eve"] .chip.loc-pick select option { background: #09090b; }
   .hero-stat:nth-child(3) { border-left: none; }
   .hero-stat:nth-child(n+3) { border-top: 1px solid var(--border-primary); }
   .info-card.wide { grid-column: auto; }
-  .stats-grid .stat-card:not(:last-child) .sparkline { display: none; } /* 两列小卡片放不下 */
+  .stats-grid .stat-card:not(:last-child:nth-child(odd)) .sparkline { display: none; } /* 两列小卡片放不下 */
   .valuation-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .station-filter { max-width: none; }
   /* 工具栏：第一行 返回 + 标题，第二行 估价市场 + 刷新 */
@@ -4800,6 +4805,11 @@ span.ap-cp:hover { background: var(--accent-soft); }
 .ap-tabs { display: flex; margin-bottom: 12px; }
 .ap-tabs button { flex: 1; }
 .ap-tabs button:disabled { opacity: 0.5; cursor: not-allowed; }
+/* 估价页快递费：一行填费率（每 m³ 单价 + 货值百分比），结果点击复制 */
+.ap-courier { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: -4px 0 12px; padding: 10px 14px; border-radius: var(--radius-md); background: var(--bg-secondary); font-size: 0.8125rem; color: var(--text-secondary); }
+.ap-courier .pi-input { width: 96px; }
+.ap-courier .ap-courier-h { color: var(--text-primary); font-weight: 600; }
+.ap-courier .ap-courier-fee { color: var(--text-primary); font-size: 1rem; font-variant-numeric: tabular-nums; cursor: copy; }
 .ap-rp-hint { display: block; width: 100%; margin: -4px 0 12px; padding: 8px 12px; border: 1px dashed var(--border-secondary); border-radius: var(--radius-md); font-size: 0.75rem; color: var(--text-secondary); text-align: left; }
 .ap-rp-hint:hover { border-color: var(--accent-primary); color: var(--text-primary); }
 .ap-rp-hint b { color: var(--buy-color); }
@@ -6236,6 +6246,7 @@ td .hc-sub { display: inline; margin-left: 6px; }
 .ind-paste { width: 100%; min-height: 96px; font-family: inherit; resize: vertical; }
 .ind-missing { font-size: 0.75rem; color: var(--text-muted); max-width: 340px; }
 .pi-table tbody tr.is-done td { color: var(--text-muted); }
+.ind-jobs tbody tr.is-done td.up { color: var(--buy-color); }   /* 启动清单里游戏中已开工的任务：整行变灰，状态仍是绿色 */
 .ind-gantt { display: flex; flex-direction: column; gap: 4px; overflow-x: auto; }
 .ind-gantt-row { display: grid; grid-template-columns: 64px minmax(480px, 1fr); align-items: center; gap: 8px; }
 .ind-gantt-label { font-size: 0.75rem; color: var(--text-muted); white-space: nowrap; }
@@ -6300,6 +6311,14 @@ td .sov-auto-tag { margin-left: 4px; }
 .ow-state.unknown { color: var(--text-muted); }
 .ow-item { display: inline-flex; align-items: center; gap: 6px; text-align: left; }
 .ow-loc { max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 市场订单表列多：单元格收窄，数量、改单费等可以折到下一行（全站 td 默认不换行），1366 宽的笔记本也能一屏看全，不用横向拖 */
+.ow-table th, .ow-table td { padding-left: 6px; padding-right: 6px; }
+.ow-table th:first-child, .ow-table td:first-child { padding-left: 12px; }
+.ow-table th:last-child, .ow-table td:last-child { padding-right: 12px; }
+.ow-table td:not(.ow-loc) { white-space: normal; }
+.ow-table .ap-cp, .ow-table .ow-copy, .ow-table .ow-state, .ow-table .pill { white-space: nowrap; }
+.ow-table td:first-child { min-width: 140px; }
+.ow-table td.ow-loc { max-width: 110px; }
 .ow-copy { font-variant-numeric: tabular-nums; padding: 1px 8px; }
 .ow-cool { display: block; font-size: 0.6875rem; }
 
@@ -8851,6 +8870,12 @@ html.is-app .desktop-dl-btn, html.is-app [data-mnav-act="desktopDlBtn"] { displa
 .nw-card .kb-br-tip .inc { color: var(--buy-color); }
 .nw-card .kb-br-tip .out { color: var(--sell-color); }
 .nw-trend .kb-br-tip .part { color: var(--text-secondary); }
+/* 击杀记录 · 军团 / 联盟统计页的人数变化（kb-page.js memberHistHtml），图沿用净值趋势 */
+.kb-mh .nw-trend { margin-top: 0; }
+.kb-mh-table { margin-top: 8px; font-size: 0.8125rem; font-variant-numeric: tabular-nums; }
+.kb-mh-table thead th { position: static; background: none; }
+.kb-mh-table td.up { color: var(--buy-color); }
+.kb-mh-table td.down { color: var(--sell-color); }
 
 /* 个人中心 · 钱包 · 刷怪收益（ratting.js） */
 .rat-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; margin-bottom: 10px; }
