@@ -8,7 +8,7 @@ import * as FE_PC from './fit-engine.js?v=v51';
 import * as MU from './fit-mutate.js?v=v4';
 import { initAutoFit, openAutoFit, openImplantAdvisor, counterFit, cancelCounterFit, aiAutoFit } from './fit-auto.js?v=v35';
 import { initKbFits, openKbFits, openPlazaFits, commonFit } from './fit-kb.js?v=v31';
-import { initSim, mountSim, pilotRow, pilotShipSearch, fitBody as simFitBody } from './fit-sim.js?v=v172';
+import { initSim, mountSim, pilotRow, pilotShipSearch, fitBody as simFitBody } from './fit-sim.js?v=v173';
 import { initPlan, mountPlan, queuePlan, planQueue } from './skill-plan.js?v=v14';
 import { initGraph, openGraph } from './fit-graph.js?v=v5';
 import { skCards, skRows, skTitle, skPilot } from './skeleton.js?v=v18';
@@ -73,6 +73,13 @@ const F = {
 // ---------- 入口 ----------
 export function initFitting(context) {
   app = context;
+  // 个人中心 / 角色按钮 / 右上角换了角色或全部角色：游戏装配按新的选择重读
+  const onChars = () => {
+    FS.esi = null; esiList.ship = null;
+    if (!$('fitEsiModal').hidden) loadEsiFits();
+    if (fitVisible() && F.tab === 'ship') renderBrowser();
+  };
+  window.addEventListener('eve-chars-change', onChars);
   try { Object.assign(F, pick(app.store.getJSON(SETTINGS_KEY, {}), ['skillMode', 'onlyFits', 'tab', ...(ECHOES ? ['impTotal'] : [])])); } catch { /* 默认设置 */ }
   try { const src = app.store.getJSON(SETTINGS_KEY, {}).fitSrc; if (Array.isArray(src)) F.fitSrc = new Set(src.filter((k) => FIT_SRC[k])); } catch { /* 默认不筛选 */ }
   if (F.skillMode === 'esi' && !esiOn()) F.skillMode = 'max';
@@ -188,7 +195,7 @@ export async function showPilot(root) {
   toolInit?.();
   await MU.loadMuta().catch(() => {});
   if (!pilotMod) {
-    pilotMod = await import('./pilot.js?v=v201');
+    pilotMod = await import('./pilot.js?v=v202');
     pilotMod.initPilot({ get data() { return F.data; }, FE, shipSearch: pilotShipSearch, savedFits, normalize,
       // 无人机一架都没激活时按带宽激活（不改原装配）
       pilotRow: (ship, fit, label, o) => pilotRow(ship, fit, label, (f) => { if (f?.drones?.length && !f.drones.some((d) => d.active)) autoActivateDrones(f); }, o),
@@ -823,7 +830,7 @@ function buildFitIndex() {
   const idx = new Map();
   const add = (ship, x) => { if (!idx.has(ship)) idx.set(ship, []); idx.get(ship).push(x); };
   for (const f of savedFits()) add(f.ship, { src: 'saved', key: String(f.id), name: f.name || '未命名' });
-  for (const f of FS.esi || []) add(f.ship, { src: 'esi', key: String(f.esiId), name: f.name || '未命名' });
+  for (const f of FS.esi || []) add(f.ship, { src: 'esi', key: String(f.esiId), name: f.name || '未命名', by: f.by });
   for (const p of FS.plaza || []) add(Number(p.data.ship), { src: 'plaza', key: String(p.id), name: p.title || p.data.fit.n || '未命名', by: p.name });
   fitIdx = idx;
   return idx;
@@ -3274,7 +3281,7 @@ const ESI_SLOT = { high: ['HiSlot', 27], mid: ['MedSlot', 19], low: ['LoSlot', 1
 const ESI_SLOT_COUNT = { high: 8, mid: 8, low: 8, rig: 3, sub: 4 };
 const ESI_NUM_FLAG = { 5: 'Cargo', 87: 'DroneBay', 158: 'FighterBay' };
 const ESI_SCOPE_HINT = '授权缺少装配权限，请重新绑定 ESI';
-const esiList = { charId: null, fits: null, loading: false, error: '', ship: null };   // ship：分类视图里点开的舰船
+const esiList = { key: null, fits: null, loading: false, error: '', ship: null, skip: [], chars: 0 };   // ship：分类视图里点开的舰船；skip：全部角色时没读到的角色名
 // 分类视图的船级（按舰船分组归类，没列到的归「其他」）
 const ESI_CLASSES = [
   ['护卫舰', [25, 237, 324, 830, 831, 834, 893, 1283, 1527]], ['驱逐舰', [420, 541, 1305, 1534]],
@@ -3562,33 +3569,69 @@ function closeEsiModal() {
   $('fitEsiModal').hidden = true;
 }
 
+// 读谁的游戏装配跟个人中心的角色选择走：全部角色时各角色（有装配权限的）合在一起，每套记下是谁的（owner）；
+// 单看时就是当前角色。保存到游戏仍是右上角的角色
+const FIT_SCOPE = 'esi-fittings.read_fittings.v1';
+const esiFitKey = (token) => (app.allChars?.on() ? 'all:' + app.allChars.list().map((a) => a.id).join(',') : String(token.character_id));
+async function readEsiFits(token) {
+  const ac = app.allChars;
+  if (!ac?.on()) return { fits: ((await app.esiFetch(`/characters/${token.character_id}/fittings/`)) || []).map((f) => ({ ...f, owner: token.character_id })), skip: [], chars: 1 };
+  const res = await Promise.all(ac.list().map((a) => (ac.can(a.id, FIT_SCOPE)
+    ? app.esiFetch(`/characters/${a.id}/fittings/`, { as: a.id }).then((l) => ({ a, l: l || [] }), (e) => ({ a, e }))
+    : { a, e: new Error('没有装配权限'), noScope: true })));
+  const ok = res.filter((r) => r.l);
+  if (!ok.length) throw res.find((r) => !r.noScope)?.e || res[0].e;
+  return { fits: ok.flatMap((r) => r.l.map((f) => ({ ...f, owner: r.a.id }))), skip: res.filter((r) => !r.l).map((r) => r.a.name), chars: ok.length };
+}
+const fitOwnerName = (id) => app.allChars?.list().find((a) => a.id === id)?.name || '';
+// 弹窗、舰船页、对战模拟共用一份列表：同一个选择同时只读一次；读完时选择已经变了就不存（返回 false）
+let esiLoad = null;   // { key, promise }
+function esiFitsFor(token, force = false) {
+  const key = esiFitKey(token);
+  if (!force && esiList.fits && esiList.key === key) return Promise.resolve(true);
+  if (!force && esiLoad?.key === key) return esiLoad.promise;
+  const promise = readEsiFits(token).then((r) => {
+    if (esiLoad?.promise !== promise) return false;
+    r.fits.sort((a, b) => (type(a.ship_type_id)?.name || '').localeCompare(type(b.ship_type_id)?.name || '', 'zh') || a.name.localeCompare(b.name, 'zh'));
+    Object.assign(esiList, { key, ...r, error: '' });
+    return true;
+  }).finally(() => { if (esiLoad?.promise === promise) esiLoad = null; });
+  esiLoad = { key, promise };
+  return promise;
+}
+
 // 对战模拟用：已绑定角色的游戏装配（转换成本工具的装配；与「游戏装配」弹窗共用列表）
 async function loadEsiFitList() {
-  const token = await app.getEsiToken();
-  if (!(esiList.fits && esiList.charId === token.character_id)) {
-    try {
-      const list = await app.esiFetch(`/characters/${token.character_id}/fittings/`);
-      Object.assign(esiList, { charId: token.character_id, fits: list || [], error: '' });
-    } catch (error) {
-      throw new Error(esiErrorText(error));
-    }
+  let token;
+  for (let i = 0; ; i++) {   // 读的时候换了角色：按新的选择再读
+    token = await app.getEsiToken();
+    let ok;
+    try { ok = await esiFitsFor(token); } catch (error) { throw new Error(esiErrorText(error)); }
+    if (ok) break;
+    if (i >= 2) throw new Error('角色切换中，请稍后再试');
   }
-  return esiList.fits.map((f) => { const r = fromEsiFit(f); return r.error ? null : { ...r.fit, esiId: f.fitting_id, name: f.name }; }).filter(Boolean);
+  // 全部角色时别的角色的装配编号前面带上角色 ID（当前角色的不变，对战模拟里选好的装配换模式后还在）
+  const many = esiList.chars > 1;
+  return esiList.fits.map((f) => { const r = fromEsiFit(f); return r.error ? null : { ...r.fit, esiId: f.owner === token.character_id ? f.fitting_id : `${f.owner}-${f.fitting_id}`, name: f.name, ...(many ? { by: fitOwnerName(f.owner) } : {}) }; }).filter(Boolean);
 }
 
 async function loadEsiFits(force = false) {
   let token;
   try { token = await app.getEsiToken(); } catch (error) { esiList.error = error.message; renderEsiList(); return; }
-  if (!force && esiList.fits && esiList.charId === token.character_id) { renderEsiList(); return; }
-  Object.assign(esiList, { charId: token.character_id, fits: null, loading: true, error: '' });
-  $('fitEsiTitle').textContent = `${token.character_name || '角色'} 的游戏装配`;
+  const key = esiFitKey(token);
+  $('fitEsiTitle').textContent = app.allChars?.on() ? '全部角色的游戏装配' : `${token.character_name || '角色'} 的游戏装配`;
+  $('fitEsiWho').innerHTML = app.allChars?.picker() || '';
+  $('fitEsiWho').hidden = !$('fitEsiWho').innerHTML;
+  if (!force && esiList.fits && esiList.key === key) { renderEsiList(); return; }
+  Object.assign(esiList, { loading: true, error: '' });
   renderEsiList();
+  let ok = false;
   try {
-    const list = await app.esiFetch(`/characters/${token.character_id}/fittings/`);
-    esiList.fits = (list || []).sort((a, b) => (type(a.ship_type_id)?.name || '').localeCompare(type(b.ship_type_id)?.name || '', 'zh') || a.name.localeCompare(b.name, 'zh'));
+    ok = await esiFitsFor(token, force);
   } catch (error) {
-    esiList.error = esiErrorText(error);
+    if (esiFitKey(token) === key) esiList.error = esiErrorText(error);
   }
+  if (!ok && !esiList.error) return;   // 读的时候换了角色：新的读取会接着画
   esiList.loading = false;
   renderEsiList();
 }
@@ -3604,7 +3647,9 @@ function renderEsiList() {
   $('fitEsiShipOnlyLabel').hidden = !ship;
   const shipOnly = ship && $('fitEsiShipOnly').checked;
   let list = esiList.fits.filter((f) => !shipOnly || f.ship_type_id === ship).filter((f) => !q || f.name.toLowerCase().includes(q) || (type(f.ship_type_id)?.name || '').toLowerCase().includes(q) || (type(f.ship_type_id)?.en || '').toLowerCase().includes(q));
-  $('fitEsiCount').textContent = `${esiList.fits.length} / 500`;
+  const many = esiList.chars > 1;
+  // 每个角色最多 500 套；全部角色时没读到的角色名跟在后面
+  $('fitEsiCount').textContent = (many ? `${esiList.fits.length} 套装配` : `${esiList.fits.length} / 500`) + (esiList.skip?.length ? ` · ${esiList.skip.join('、')} 没读到` : '');
   if (!list.length) {
     const text = !esiList.fits.length ? '游戏里还没有个人装配'
       : shipOnly && !q ? `游戏里没有${type(ship)?.name || '这艘船'}的个人装配`
@@ -3631,11 +3676,12 @@ function renderEsiList() {
   box.innerHTML = back + list.map((f) => {
     const ship = type(f.ship_type_id);
     const mods = (f.items || []).filter((it) => parseFlag(it.flag).slot).length;
+    const k = `${f.owner}:${f.fitting_id}`;
     return `<div class="fit-esi-row">
       <img src="${IMG(f.ship_type_id, 'icon', 32)}" alt="" width="32" height="32" loading="lazy">
-      <div class="fit-esi-main"><b>${app.esc(f.name)}</b><span>${app.esc(ship?.name || '未知舰船 ' + f.ship_type_id)} · ${mods} 个装备</span></div>
-      <button class="btn btn-ghost" data-esi-open="${f.fitting_id}"${ship ? '' : ' disabled'}>打开</button>
-      <button class="btn btn-ghost danger" data-esi-delete="${f.fitting_id}" title="从游戏中删除这个装配">删除</button>
+      <div class="fit-esi-main"><b>${app.esc(f.name)}</b><span>${app.esc(ship?.name || '未知舰船 ' + f.ship_type_id)} · ${mods} 个装备${many ? ` · <i translate="no">${app.esc(fitOwnerName(f.owner))}</i>` : ''}</span></div>
+      <button class="btn btn-ghost" data-esi-open="${k}"${ship ? '' : ' disabled'}>打开</button>
+      <button class="btn btn-ghost danger" data-esi-delete="${k}" title="从游戏中删除这个装配">删除</button>
     </div>`;
   }).join('');
 }
@@ -3648,7 +3694,7 @@ async function onEsiModalClick(e) {
   if ((x = el('[data-esi-ship]'))) { esiList.ship = Number(x.dataset.esiShip); renderEsiList(); $('fitEsiBody').scrollTop = 0; return; }
   if (el('[data-esi-back]')) { esiList.ship = null; renderEsiList(); return; }
   if ((x = el('[data-esi-open]'))) {
-    const f = esiList.fits.find((it) => it.fitting_id === Number(x.dataset.esiOpen));
+    const f = esiList.fits.find((it) => `${it.owner}:${it.fitting_id}` === x.dataset.esiOpen);
     const r = f && fromEsiFit(f);
     if (!r || r.error) { app.showToast(r?.error || '装配不存在', 'error'); return; }
     stashDraft(F.fit);
@@ -3661,14 +3707,14 @@ async function onEsiModalClick(e) {
     return;
   }
   if ((x = el('[data-esi-delete]'))) {
-    const id = Number(x.dataset.esiDelete);
-    const f = esiList.fits.find((it) => it.fitting_id === id);
+    const f = esiList.fits.find((it) => `${it.owner}:${it.fitting_id}` === x.dataset.esiDelete);
     if (!f || !confirm(`从游戏中删除装配「${f.name}」？此操作无法撤销。`)) return;
     x.disabled = true;
     try {
-      const token = await app.getEsiToken();
-      await app.esiFetch(`/characters/${token.character_id}/fittings/${id}/`, { method: 'DELETE' });
-      esiList.fits = esiList.fits.filter((it) => it.fitting_id !== id);
+      // 删的是这套装配所属角色的（全部角色时不一定是右上角的角色）
+      await app.esiFetch(`/characters/${f.owner}/fittings/${f.fitting_id}/`, { method: 'DELETE', as: f.owner });
+      esiList.fits = esiList.fits.filter((it) => it !== f);
+      FS.esi = null;
       renderEsiList();
       app.showToast('已从游戏中删除', 'success');
     } catch (error) {

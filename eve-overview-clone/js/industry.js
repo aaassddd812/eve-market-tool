@@ -23,7 +23,7 @@
 //          × 蓝图要求的专属技能（industry-data 的 skt：T2 要求的工程学 / 物理学、高级舰船建造研究等每级 1%）× 制造植入体（BX-801/802/804）
 //   发明成功率 = 基础 × (1 + 科学技能之和/30 + 加密技能/40) × 解码器倍数；发明安装费以产品 EIV 的 2% 为基数
 import { SERVER, HUB, HUB_NAME, serverKey } from './server.js?v=s4';
-import * as Plan from './ind-plan.js?v=v29';
+import * as Plan from './ind-plan.js?v=v30';
 import * as Chain from './ind-chain.js?v=8';
 import * as IS from './ind-structs.js?v=7';
 import { skPage } from './skeleton.js?v=v18';
@@ -121,7 +121,9 @@ export function initIndustry(context) {
   if (!RANK_SORT_DIR[F.rankSort]) { F.rankSort = 'ph'; F.rankDir = 'desc'; }
   if (!WHERE_SORT_DIR[F.whereSort]) { F.whereSort = F.idx || 'manufacturing'; F.whereDir = 'asc'; }
   if (F.matSort && !MAT_SORT_DIR[F.matSort]) F.matSort = null;   // 未点过表头时按蓝图原顺序
-  window.addEventListener('eve-all-chars', () => { if (!$('industryView').hidden && F.tab === 'mine') renderMine($('indBody')); });
+  // 个人中心 / 角色按钮 / 右上角换了角色或全部角色：库存、我有的蓝图、我的工业按新的选择重读
+  const onChars = () => { Plan.charsChanged(); if (!$('industryView').hidden && ['mine', 'plan', 'rank'].includes(F.tab)) renderTab(); };
+  window.addEventListener('eve-chars-change', onChars);
 }
 
 // 表头排序（与市场中心订单簿一致）：点击表头按该列排序，再点一次反向；首次点击用该列更有用的方向
@@ -1354,6 +1356,7 @@ function renderRank(body) {
           ${ctx.hasEsiToken() ? `<label class="pi-check" title="去掉当前角色在市场上有挂单（买单或卖单）的产品"><input type="checkbox" data-ind-rankf="rankNoOrders"${F.rankNoOrders ? ' checked' : ''}><span>排除我在挂单的${F.rankNoOrders ? (MO.ids ? `（${MO.ids.size}）` : MO.err && !MO.loading ? `（${esc(MO.err)}）` : '（读取中…）') : ''}</span></label>` : ''}
         </div>` : ''}
       </div>
+      ${F.rankOwned && ctx.hasEsiToken() && ctx.allChars.available() ? `<div class="ind-rank-row"><div class="pi-inline"><span>蓝图</span>${ctx.allChars.picker()}</div></div>` : ''}
       ${mkt ? `<div class="ind-rank-row">
         <label class="pi-inline"><span>日均成交至少</span><select class="pi-input" data-ind-rankn="rankVol">${[0, 1, 10, 100, 1000, 10000].map((v) => `<option value="${v}"${F.rankVol === v ? ' selected' : ''}>${v ? ctx.formatNumber(v) + ' 个' : '不限'}</option>`).join('')}</select></label>
         <label class="pi-inline" title="每小时利润 40%、日均成交额 30%、利润率 20%、买卖价差 10%（利润与成交额按对数刻度）"><span>综合评分至少</span><select class="pi-input" data-ind-rankn="rankScore">${[0, 20, 35, 50, 60, 70].map((v) => `<option value="${v}"${F.rankScore === v ? ' selected' : ''}>${v || '不限'}</option>`).join('')}</select></label>
@@ -1486,7 +1489,8 @@ async function renderMine(body) {
     return;
   }
   if (ctx.allChars.on()) { await renderMineAll(body); return; }
-  body.innerHTML = '<div class="pi-loading">读取工业任务与蓝图…</div>';
+  const gen = ++mineGen;
+  body.innerHTML = mineWho() + '<div class="pi-loading">读取工业任务与蓝图…</div>';
   const token = await ctx.ensureEsiToken();
   const id = token.character_id;
   let [jobs, bps, corp] = await Promise.all([
@@ -1497,7 +1501,7 @@ async function renderMine(body) {
       : ctx.esiAuthFetch(`/characters/${id}/blueprints/`).catch((e) => ({ error: e.message })),
     Plan.loadCorpBps()
   ]);
-  if (F.tab !== 'mine') return;
+  if (F.tab !== 'mine' || gen !== mineGen) return;
   // ESI 读不到蓝图时用粘贴导入的
   if (bps.error && pasted) bps = pasted.list;
   await drawMine(body, jobs, bps, bps === pasted?.list ? pasted : null, corp);
@@ -1547,18 +1551,20 @@ async function drawMine(body, jobs, bps, pasted, corp) {
   await fillNames([...(Array.isArray(jobs) ? jobs.map((j) => j.product_type_id || j.blueprint_type_id) : []), ...(Array.isArray(bps) ? bps.map((b) => b.type_id) : [])]);
   const redraw = async () => { const el = $('indMineBps'); if (el && F.tab === 'mine') el.innerHTML = bpTable(await Plan.mineBlueprintRows(bps)); };
   body.innerHTML = `
-    <div class="pi-card"><div class="pi-card-head"><h3>工业任务</h3><span class="toolbar-spacer"></span>${ctx.hasEsiToken() ? ctx.allChars.toggle() : ''}</div>${jobsHtml(jobs)}</div>
+    ${ctx.hasEsiToken() ? mineWho() : ''}<div class="pi-card"><div class="pi-card-head"><h3>工业任务</h3></div>${jobsHtml(jobs)}</div>
     <div class="pi-card"><div class="pi-card-head"><h3>我的蓝图</h3>${pasted ? '<span class="ind-tag-paste">粘贴导入</span>' : ''}</div>${await bpsHtml(bps, 'indMineBps', redraw)}</div>
     <div id="indCorpCard">${await corpBpsHtml(corp, () => redrawCorp(corp))}</div>
     ${pasteCard(Plan.pastedBps())}`;
   MINE.corp = corp;
 }
 
+// 最上面的角色按钮（和个人中心的角色栏同步）
+const mineWho = () => { const h = ctx.allChars.picker(); return h ? `<div class="valuation-toolbar">${h}</div>` : ''; };
 // 全部角色：每个角色一节（工业任务 + 蓝图），军团蓝图仍按当前角色
 let mineGen = 0;
 async function renderMineAll(body) {
   const gen = ++mineGen;
-  body.innerHTML = '<div class="pi-loading">读取工业任务与蓝图…</div>';
+  body.innerHTML = mineWho() + '<div class="pi-loading">读取工业任务与蓝图…</div>';
   const chars = ctx.allChars.list();
   const [rows, corp] = await Promise.all([
     Promise.all(chars.map(async (a) => {
@@ -1587,7 +1593,7 @@ async function renderMineAll(body) {
       <div class="pi-card"><div class="pi-card-head"><h3>蓝图</h3></div>${await bpsHtml(r.bps, 'indMineBps' + r.a.id, redraw)}</div></section>`);
   }
   if (gen !== mineGen) return;
-  body.innerHTML = `<div class="valuation-toolbar"><span class="toolbar-spacer"></span>${ctx.allChars.toggle()}</div>${groups.join('')}
+  body.innerHTML = `${mineWho()}${groups.join('')}
     <div id="indCorpCard">${await corpBpsHtml(corp, () => redrawCorp(corp))}</div>`;
   MINE.corp = corp;
 }

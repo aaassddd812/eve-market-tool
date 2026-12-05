@@ -3560,6 +3560,8 @@ body.fit-dragging, body.fit-dragging * { cursor: grabbing !important; user-selec
 
 /* 游戏装配（ESI）弹窗 */
 .fit-esi-tools { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; font-size: 0.8125rem; }
+.fit-esi-who { margin-bottom: 10px; }
+.fit-esi-main i { font-style: normal; }
 .fit-esi-search { flex: 1; min-width: 0; padding: 7px 10px; border: 1px solid var(--border-primary); border-radius: var(--radius-md); background: var(--bg-primary); color: var(--text-primary); font-size: 0.8125rem; }
 .fit-esi-search:focus { outline: none; border-color: var(--border-accent); }
 .fit-esi-list { max-height: min(60vh, 520px); overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
@@ -6259,6 +6261,7 @@ td .hc-sub { display: inline; margin-left: 6px; }
 .ind-gantt-bar.inv { background: #c4497a; }
 .ind-gantt-bar.cp { background: #5b6cc9; }
 .ind-stock-loc { flex-wrap: wrap; gap: 8px 16px; }
+.ind-stock-who { margin-bottom: 10px; }
 .pi-table td.warn { color: var(--warning); }
 .ind-shop-to { font-size: 0.75rem; color: var(--text-muted); max-width: 220px; }
 /* 购物清单单价：表头切换市场价种类，格子里改成自己的价格就是自定义价格 */
@@ -9223,7 +9226,13 @@ a.pz-name:hover { color: var(--accent-primary); }
 }
 
 /* ===== 全部角色：按角色分节（行星、资产、钱包、挖矿、研究、克隆） ===== */
-.ac-toggle.active { background: var(--accent-primary); color: #fff; border-color: transparent; }
+/* 角色按钮（制造库存、我的蓝图、游戏装配、我的工业、行星）：个人中心角色栏的小号版，选择互相同步 */
+.ac-pick { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.ac-pick .account-chip { height: 28px; max-width: 168px; gap: 6px; padding: 0 10px 0 3px; font-size: 0.75rem; }
+.ac-pick .account-chip img { width: 20px; height: 20px; }
+.ac-pick .account-all { padding-left: 9px; }
+.ac-pick .account-all svg, .ac-pick .account-chip.is-loc svg { width: 13px; height: 13px; }
+.ind-rank-row .pi-inline:has(> .ac-pick) { flex: 0 1 auto; min-width: 0; }   /* 利润排行「蓝图」一行：窄屏时角色按钮折行 */
 .ac-group { margin-top: 14px; padding: 12px 14px 14px; border-radius: 12px; background: var(--bg-secondary); }
 .ac-group .col-card { background: var(--bg-tertiary, var(--bg-primary)); border: 0; }
 .ac-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; font-size: 0.9375rem; }

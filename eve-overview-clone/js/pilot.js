@@ -108,6 +108,9 @@ let SYS = null, sysP = null;
 const loadSys = () => (sysP ||= fetch('pilot-systems.json?v=3').then((r) => (r.ok ? r.json() : null)).catch(() => null).then((d) => (SYS = d)));
 export function initPilot(context) {
   ctx = context;
+  // 换了角色或全部角色：游戏装配下次用到时重读
+  const resetEsi = () => { S.esiFits = null; };
+  window.addEventListener('eve-chars-change', resetEsi);
   loadSys();
   initTutor({
     S, root: () => root, esc, tr, store: ctx.store, view: () => S.view,
@@ -456,7 +459,7 @@ function fitChoices(ship) {
   const cur = currentFit();
   if (cur?.ship === ship) out.push(['current', '装配页当前装配']);
   for (const f of ctx.savedFits().filter((x) => x.ship === ship)) out.push(['saved:' + f.id, '我的装配 · ' + (f.name || '未命名')]);
-  for (const f of esiFlightFits().filter((x) => x.ship === ship)) out.push(['esi:' + f.esiId, '游戏装配 · ' + (f.name || '未命名')]);
+  for (const f of esiFlightFits().filter((x) => x.ship === ship)) out.push(['esi:' + f.esiId, '游戏装配 · ' + (f.name || '未命名') + (f.by ? '（' + f.by + '）' : '')]);
   if (S.set.pfit?.fit?.ship === ship) out.push(['pub', '分享的装配 · ' + (S.set.pfit.name || '未命名')]);
   out.push(['hull', '空船（无装备）']);
   return out;

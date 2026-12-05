@@ -1160,13 +1160,13 @@ async function getHubSellOrders(ids) {
 // 制造：首次进入时加载
 let industryLoading = null;
 function loadIndustryModule() {
-  if (!industryLoading) industryLoading = import('./industry.js?v=v90').then((m) => {
+  if (!industryLoading) industryLoading = import('./industry.js?v=v91').then((m) => {
     m.initIndustry({ addToCart, allChars,
       esc, formatISK, formatNumber, formatPrice, showToast, copyText, store, fetchESI,
       getHubPrices: getJitaPrices, getLiveHubPrices, getHubSellOrders, getCharacterSkills, getCharacterImplants, esiAuthFetch, esiAuthFetchPaged, ensureEsiToken,
       esiAccountFetch, esiAccountList, resolveTypeNames, hasScope, structureNameMap, saveStructureNames,
       // 角色资产：ESI 404 时用资产页粘贴导入的
-      readAssets: (id) => readAssetsOr404(id, () => esiAuthFetchPaged('/characters/' + id + '/assets/')),
+      readAssets: (id) => readAssetsOr404(id, () => esiAuthFetchPaged('/characters/' + id + '/assets/', 20, id)), pastedAssets,
       readToken: () => state.esiToken || readEsiToken(),
       hasEsiToken: () => Boolean((state.esiToken || readEsiToken())?.access_token),
       openEsiBind: (group) => { switchView('profile'); openEsiModal(group); },
@@ -1340,7 +1340,7 @@ function loadPiModule() {
       esc, formatISK, formatNumber, showToast, store, getMarketPriceMap, fetchESI,
       // 我的殖民地（pi-colonies.js，展开时才加载）
       renderColonies: async (box) => {
-        const c = await import('./pi-colonies.js?v=v5');
+        const c = await import('./pi-colonies.js?v=v6');
         c.initColonies({
           esc, formatISK, formatNumber, esiAccountFetch, allChars, fetchESI, resolveTypeNames, officialName, gameImage, valuationCard, valuation,
           hasScopeGroup, scopeNeededHtml, openMapSystem, tokenInfo: () => state.esiToken || readEsiToken()
@@ -1369,8 +1369,8 @@ async function openPi() {
 // 模拟装配：模块与数据（约 450 KB 压缩后）首屏后空闲时预加载，或首次进入时加载
 let fittingLoading = null;
 function loadFittingModule() {
-  if (!fittingLoading) fittingLoading = import('./fitting.js?v=v374').then((m) => {
-    m.initFitting({ addToCart,
+  if (!fittingLoading) fittingLoading = import('./fitting.js?v=v375').then((m) => {
+    m.initFitting({ addToCart, allChars,
       esc, formatNumber, formatISK, showToast, copyText, store, debounce, getMarketPriceMap, getInsurance, valuation, fetchESI,
       getCharacterSkills, getCharacterImplants, getCurrentShip, esiFetch: esiAuthFetch, getEsiToken: ensureEsiToken,
       hasEsiToken: () => Boolean((state.esiToken || readEsiToken())?.access_token),
@@ -4639,17 +4639,38 @@ const allChars = {
     const me = myCharacterId();
     return esiAccountList().sort((a, b) => (b.id === me) - (a.id === me));
   },
-  toggle: () => allChars.available()
-    ? `<button type="button" class="btn btn-ghost ac-toggle${allChars.on() ? ' active' : ''}" data-all-chars aria-pressed="${allChars.on()}">${icon('users')}<span>全部角色</span></button>` : '',
+  // 角色按钮：「全部角色」+ 每个绑定的角色，和个人中心那一排是同一个选择（单看某个角色时就是右上角的角色）
+  picker() {
+    if (!allChars.available()) return '';
+    const all = allChars.on(), me = myCharacterId();
+    return `<div class="ac-pick" role="group"><button type="button" class="account-chip account-all${all ? ' active' : ''}" data-ac-pick="all" aria-pressed="${all}">${icon('users')}<span>全部角色</span></button>` +
+      esiAccountList().map((a) => {
+        const active = !all && a.id === me, loc = all && a.id === me;
+        return `<button type="button" class="account-chip${active ? ' active' : ''}${loc ? ' is-loc' : ''}" data-ac-pick="${a.id}" aria-pressed="${active}" title="${active ? '当前角色' : loc ? '定位角色 · 点击只看这个角色' : '切换到 ' + esc(a.name)}">` +
+          `<img src="${gameImage('characters/' + a.id + '/portrait', 64)}" alt="" width="20" height="20" loading="lazy"><span translate="no">${esc(a.name)}</span>${loc ? icon('pin') : ''}</button>`;
+      }).join('') + '</div>';
+  },
   head: (a) => `<div class="ac-head"><img src="${gameImage('characters/' + a.id + '/portrait', 64)}" alt="" width="28" height="28" loading="lazy"><b translate="no">${esc(a.name)}</b></div>`,
   can: (id, scope) => hasScope(readEsiAccounts().find((a) => a.character_id === id), scope),
   canGroup: (id, group) => Boolean(SCOPE_GROUPS.find((x) => x.id === group)?.scopes.every((sc) => allChars.can(id, sc))),
   fetch: esiAccountFetch,
   paged: (id, path, max) => esiAuthFetchPaged(path, max, id)
 };
+// 点角色按钮：和个人中心的角色栏一样（全部角色 / 只看这个角色并切换过去）
 document.addEventListener('click', (e) => {
-  if (e.target.closest('[data-all-chars]')) allChars.set(!allChars.on());
+  const b = e.target.closest('[data-ac-pick]');
+  if (!b) return;
+  if (b.dataset.acPick === 'all') { if (!allChars.on()) allChars.set(true); return; }
+  if (allChars.on()) allChars.set(false);
+  switchEsiAccount(Number(b.dataset.acPick));
 });
+// 别处换了（个人中心、右上角、另一处按钮）时，页面上的角色按钮跟着变；各模块自己重读数据
+const redrawPickers = () => document.querySelectorAll('.ac-pick').forEach((el) => { el.outerHTML = allChars.picker(); });
+// 角色选择变了（全部角色开关、换了角色）：点一个角色按钮会先后来两个事件，合成一次 eve-chars-change 再让各模块重读，免得先按旧角色读一遍
+let charsTimer = 0;
+const charsChanged = () => { redrawPickers(); clearTimeout(charsTimer); charsTimer = setTimeout(() => window.dispatchEvent(new CustomEvent('eve-chars-change')), 0); };
+window.addEventListener('eve-all-chars', charsChanged);
+window.addEventListener('eve-account-change', charsChanged);
 
 // 已绑定角色的技能等级（skill_id -> 生效等级），缓存 10 分钟；跳跃规划与模拟装配共用
 let skillCache = null;   // { id, at, promise }
@@ -4765,7 +4786,7 @@ async function getCurrentShip() {
 }
 
 async function esiAuthFetch(path, options = {}) {
-  const token = await ensureEsiToken();
+  const token = options.as ? await accountToken(options.as) : await ensureEsiToken();   // as：用别的已绑定角色的令牌
   const url = ESI_BASE + path + (path.includes('?') ? '&' : '?') + 'datasource=' + SERVER.datasource;
   let res;
   try {

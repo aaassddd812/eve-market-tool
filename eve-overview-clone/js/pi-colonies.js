@@ -11,8 +11,8 @@ let lastBox = null;
 export function initColonies(context) {
   if (!ctx) {
     window.addEventListener('eve-account-change', () => cache.clear());
-    // 切换「全部角色」后重绘（殖民地面板还开着时）
-    window.addEventListener('eve-all-chars', () => { if (lastBox?.isConnected && lastBox.offsetParent) renderColonies(lastBox); });
+    // 换了角色或切换「全部角色」后重绘（殖民地面板还开着时）
+    window.addEventListener('eve-chars-change', () => { if (lastBox?.isConnected && lastBox.offsetParent) renderColonies(lastBox); });
   }
   ctx = context;
 }
@@ -87,6 +87,8 @@ function planetCard(p, layout, name, d) {
   </div>`;
 }
 
+// 角色按钮（和个人中心的角色栏同步）单独一行时
+const who = () => { const h = ctx.allChars.picker(); return h ? `<div class="valuation-toolbar">${h}</div>` : ''; };
 export async function renderColonies(box, force = false) {
   const { esc } = ctx;
   lastBox = box;
@@ -94,9 +96,9 @@ export async function renderColonies(box, force = false) {
   const all = ctx.allChars.on();
   const me = ctx.tokenInfo().character_id;
   const chars = all ? ctx.allChars.list() : [{ id: me }];
-  if (!all && !ctx.hasScopeGroup('planets')) { box.innerHTML = ctx.allChars.toggle() + ctx.scopeNeededHtml('planets', '查看我的殖民地'); return; }
+  if (!all && !ctx.hasScopeGroup('planets')) { box.innerHTML = who() + ctx.scopeNeededHtml('planets', '查看我的殖民地'); return; }
   const gen = (box.dataset.colGen = String(Number(box.dataset.colGen || 0) + 1));
-  box.innerHTML = '<div class="pi-loading">读取殖民地…</div>';
+  box.innerHTML = who() + '<div class="pi-loading">读取殖民地…</div>';
   // 每个角色：{ a, d } 或 { a, error } / { a, noScope }
   const rows = await Promise.all(chars.map(async (a) => {
     if (all && !ctx.allChars.canGroup(a.id, 'planets')) return { a, noScope: true };
@@ -107,7 +109,7 @@ export async function renderColonies(box, force = false) {
   const ok = rows.filter((r) => r.d);
   const layouts = ok.flatMap((r) => r.d.layouts);
   const count = ok.reduce((t, r) => t + r.d.list.length, 0);
-  if (!all && !count) { box.innerHTML = ctx.allChars.toggle() + '<div class="pi-card"><p class="text-muted">当前角色没有行星殖民地</p></div>'; return; }
+  if (!all && !count) { box.innerHTML = who() + '<div class="pi-card"><p class="text-muted">当前角色没有行星殖民地</p></div>'; return; }
   const now = Date.now();
   const expiries = layouts.flatMap((l) => (l.pins || []).filter((x) => x.extractor_details && x.expiry_time).map((x) => new Date(x.expiry_time).getTime()));
   const stopped = expiries.filter((t) => t <= now).length;
@@ -129,7 +131,7 @@ export async function renderColonies(box, force = false) {
       ctx.valuationCard('最早到期', next ? left(next - now) + '后' : '—', next ? new Date(next).toLocaleString('zh-CN', { hour12: false }) : '') +
       ctx.valuation.cards(val, '存量估值') +
     '</div>' +
-    `<div class="valuation-toolbar section-gap">${ctx.valuation.select('data-val-src', val.region)}<span class="toolbar-spacer"></span>${ctx.allChars.toggle()}<button class="btn btn-ghost" data-col-reload>刷新</button></div>` +
+    `<div class="valuation-toolbar section-gap">${ctx.valuation.select('data-val-src', val.region)}<span class="toolbar-spacer"></span>${ctx.allChars.picker()}<button class="btn btn-ghost" data-col-reload>刷新</button></div>` +
     (all ? rows.map(group).join('') : grid(ok[0].d));
   if (!box.dataset.colBound) {
     box.dataset.colBound = '1';

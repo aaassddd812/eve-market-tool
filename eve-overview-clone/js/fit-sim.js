@@ -14,7 +14,7 @@ import { IS_TQ } from './server.js?v=s4';
 import { createBattle, simulate } from './sim-engine.js?v=v53';
 import { initAt, openAt, loadAtData } from './sim-at.js?v=v1';
 import { bindUnit, battleUnit, pilotUnit, forcedOff, BURSTS, BURST_MULT, mean } from './sim-unit.js?v=v12';
-import * as NE from './native-engine.js?v=v14';
+import * as NE from './native-engine.js?v=v3';
 
 let ctx;   // data, FE, getFit, savedFits, parseEft, normalize, esc, formatNumber, formatISK, showToast, store, hasEsi, esiFits, openInFitting
 const $ = (id) => document.getElementById(id);
@@ -66,6 +66,9 @@ const SAVES_MAX = 20;
 
 export function initSim(context) {
   ctx = context;
+  // 换了角色或全部角色：游戏装配下次用到时重读
+  const resetEsi = () => { S.esi.fits = null; S.esi.error = ''; };
+  window.addEventListener('eve-chars-change', resetEsi);
   bindUnit(ctx, S.opt);
   initAt(ctx);
   const q = ctx.store.getJSON(Q_KEY, null);
@@ -554,7 +557,7 @@ function mountView(host) {
   host.classList.remove('is-off');
   host.closest('.sim-stage')?.classList.remove('is-off');
   loadBar(0, 0);
-  import('./sim-3d.js?v=v109').then((m) => {
+  import('./sim-3d.js?v=v97').then((m) => {
     if (BT.host !== host || !host.isConnected) return;
     BT.view = m.createView(host, {
       onPick: (i) => { BT.sel = i; updateBattleUi(); },
@@ -608,8 +611,7 @@ async function toggleNative(btn) {
   const label = (txt) => { btn = cur(); btn.textContent = txt; };
   if (NE.running()) { NE.disconnect(); return; }
   if (BT.nativeBusy) return;
-  const view = BT.view;
-  if (!view) { ctx.showToast('先打开 3D 画面，再开原生引擎', 'info', 4000); return; }
+  if (!BT.view) { ctx.showToast('先打开 3D 画面，再开原生引擎', 'info', 4000); return; }
   BT.nativeBusy = true;
   try {
     const st = await NE.status();
@@ -633,10 +635,8 @@ async function toggleNative(btn) {
       label('检查组件版本');
       try { await NE.install(progress); } catch { /* 用已装的版本 */ }
     }
-    if (BT.view !== view || NE.running()) return;
     label('启动中…');
-    const connected = await NE.connect(view, {
-      isCurrent: () => BT.view === view,
+    await NE.connect(BT.view, {
       onStatus: (m) => { if (NE.running()) label(m.busy ? `转换模型 ${m.busy.replace(/^\D+/, '')}` : `关闭原生引擎（${m.built}/${m.ships}）`); },
       onExit: (m) => {
         cur().classList.remove('on');
@@ -645,7 +645,8 @@ async function toggleNative(btn) {
       },
       onWarn: (t) => ctx.showToast(t, 'info', 6000),
     });
-    if (connected) { cur().classList.add('on'); label('关闭原生引擎'); }
+    cur().classList.add('on');
+    label('关闭原生引擎');
   } catch (e) {
     const [t, k, d] = NE.errorNotice(e);
     ctx.showToast(t, k, 10000, d);
@@ -1473,7 +1474,7 @@ function fitOptions(row) {
   const opts = hasBattle(row) ? [['battle', row.at ? 'AT 实际装配' : '本场阵亡装配'], ['kb', '最近常见装配']] : [['kb', '最近常见装配']];
   if (cur?.ship === row.ship) opts.push(['current', '当前装配']);
   for (const f of saved) opts.push(['saved:' + f.id, '我的装配：' + (f.name || '未命名')]);
-  for (const f of (S.esi.fits || []).filter((x) => x.ship === row.ship)) opts.push(['esi:' + f.esiId, '游戏装配：' + (f.name || '未命名')]);
+  for (const f of (S.esi.fits || []).filter((x) => x.ship === row.ship)) opts.push(['esi:' + f.esiId, '游戏装配：' + (f.name || '未命名') + (f.by ? '（' + f.by + '）' : '')]);
   opts.push(['hull', '空船（无装备）']);
   // EFT、详情面板里选的装配、游戏装配还没读到时：保留当前这一项
   if (!opts.some(([v]) => v === row.src)) opts.splice(opts.length - 1, 0, [row.src, row.label || (row.src === 'eft' ? 'EFT 装配' : '已选装配')]);
@@ -2295,7 +2296,7 @@ async function candidates(row) {
   for (const f of ctx.savedFits().filter((x) => x.ship === row.ship)) mine.push({ key: 'saved:' + f.id, fit: f, label: f.name || '未命名', meta: '我的装配' });
   if (mine.length) groups.push({ title: '我的装配', items: mine });
   if (ctx.hasEsi?.()) {
-    const items = (S.esi.fits || []).filter((x) => x.ship === row.ship).map((f) => ({ key: 'esi:' + f.esiId, fit: f, label: f.name || '未命名', meta: '游戏装配' }));
+    const items = (S.esi.fits || []).filter((x) => x.ship === row.ship).map((f) => ({ key: 'esi:' + f.esiId, fit: f, label: f.name || '未命名', meta: f.by ? '游戏装配 · ' + f.by : '游戏装配' }));
     groups.push({ title: '游戏装配', items, note: S.esi.loading ? '读取中…' : S.esi.error ? '读取失败：' + S.esi.error : items.length ? '' : '游戏里没有这型船的装配' });
   }
   groups.push({ title: '其他', items: [{ key: 'hull', fit: emptyFit(row.ship), label: '空船（无装备）', meta: '' }] });
@@ -2606,7 +2607,6 @@ export async function pilotRow(ship, fit = null, label = '', prep = null, o = {}
     }
   }
   prep?.(row.fit);   // 驾驶模拟：装配里没激活的无人机按带宽激活（击杀记录装配的无人机都在舱里）
-  if (o.prepareEnemyAmmo?.(row.fit)) row.label = [row.label, '已补训练弹药'].filter(Boolean).join(' · ');
   // 装配里「在线」（关着）的主动装备也算进来，开关组合（variant）：sim-unit pilotUnit（匹配服务器同一份）
   const so = S.sideOpt.A || sideDefaults();
   const skills = so.skills === 'esi' && S.esiSkills ? S.esiSkills.levels : 'max';
