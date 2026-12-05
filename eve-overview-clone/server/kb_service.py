@@ -658,14 +658,39 @@ CREATE INDEX IF NOT EXISTS kmfit_ship ON km_fits(ship, time);
 """
 
 
+class WriteLock:
+    """Store 的写锁（with store.write_lock: …）。块里出错时把本线程连接上没提交的事务回滚：
+    sqlite3 在增删改前自动开事务，语句失败（等锁超时）后事务还开着，这个连接就停在旧快照上，
+    之后每次写都立刻报 database is locked、直到重启（2026-12-03 起托管预警就这样 1.5 天存不了状态）"""
+
+    def __init__(self, local):
+        self.lock = threading.Lock()
+        self.local = local
+
+    def __enter__(self):
+        self.lock.acquire()
+        return self
+
+    def __exit__(self, et, ev, tb):
+        try:
+            c = getattr(self.local, "conn", None) if et is not None else None
+            if c is not None and c.in_transaction:
+                c.rollback()
+        except sqlite3.Error:
+            pass
+        finally:
+            self.lock.release()
+        return False
+
+
 class Store:
     def __init__(self, path, system_regions, retention_days, server="tq"):
         self.path = path
         self.server = server                     # tq / serenity / infinity：各服务器一个库，击杀 ID 互不相干
         self.system_regions = system_regions
         self.retention = retention_days          # 0 = 永久保存（国服默认）
-        self.write_lock = threading.Lock()
         self.local = threading.local()
+        self.write_lock = WriteLock(self.local)
         conn = self.conn()
         if "raw" in {r[1] for r in conn.execute("PRAGMA table_info(killmails)")}:
             self.migrate(conn)
