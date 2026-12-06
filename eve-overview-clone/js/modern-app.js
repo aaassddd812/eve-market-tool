@@ -3,12 +3,12 @@ import * as CS from './cloud-sync.js?v=3';
 import * as TF from './trade-fees.js?v=v7';
 import { initHubCompare, renderHubCompare, refreshHubCompare, loadVolumes, loadHubs } from './hub-compare.js?v=v16';
 import { initHubRank, showHubRank, refreshHubRank, prefetchHubRank } from './hub-rank.js?v=v48';
-import * as SM from './struct-markets.js?v=v8';
+import * as SM from './struct-markets.js?v=v9';
 import { initAlertCenter, openAlertCenter, setTabState } from './alert-center.js?v=v24';
 import * as AH from './alert-host.js?v=v9';
 import * as AP from './alert-push.js?v=v16';
 import * as BN from './back-nav.js?v=v1';
-import { initMobileNav, syncMobileNav } from './mobile-nav.js?v=v9';
+import { initMobileNav, syncMobileNav } from './mobile-nav.js?v=v10';
 import { initMobileProfile, profileEntered } from './mobile-profile.js?v=v1';
 import * as ST from './standings.js?v=v6';
 import * as FF from './float-feed.js?v=v11';
@@ -538,7 +538,7 @@ function initNavigation() {
 // 下拉悬停即展开（离开稍等再收），点按钮也能开关，Esc / 点外面关闭。面板用 fixed 定位，不被导航栏的横向滚动裁掉。
 // 按钮是原来的元素搬进去的，点击、高亮逻辑不变；手机底栏仍从 .header-nav 里读按钮。
 const NAV_MAIN = ['market', 'arb', 'map', 'kb', 'fit', 'appraisal', 'plaza', 'ai', 'profile'];
-const NAV_MORE = [['交易', ['arb', 'appraisal', 'contracts', 'courier', 'lp', 'abyss', 'bazaar']], ['生产', ['industry', 'pi', 'sov']], ['宇宙与战斗', ['sim', 'pilot', 'war', 'wh']], ['其他', ['plaza', 'guide']]];
+const NAV_MORE = [['交易', ['arb', 'appraisal', 'contracts', 'courier', 'lp', 'abyss', 'bazaar']], ['生产', ['industry', 'pi', 'sov']], ['宇宙与战斗', ['sim', 'pilot', 'war', 'wh']], ['其他', ['plaza', 'news', 'guide']]];
 // 可调整的小按钮：id → 名称（菜单里显示）；api 是 .api-link
 const ACT_ITEMS = [['cartBtn', '购物车'], ['killAlertBtn', '预警'], ['contactBtn', '联系'], ['desktopDlBtn', '下载'], ['langToggle', '语言'], ['themeToggle', '切换主题'], ['prefsBtn', '个性化设置'], ['shortcutHelpBtn', '快捷键'], ['api', '开放 API 文档']];
 const ACT_TOP = ['cartBtn', 'killAlertBtn', 'contactBtn', 'desktopDlBtn'];
@@ -731,8 +731,8 @@ function initMenuLayoutEditor() {
 }
 
 // 各视图在地址栏里的 hash 前缀（市场中心为空或 #type=）
-const VIEW_HASH = { map: '#map', kb: '#kb', sim: '#sim', pilot: '#fly', fit: '#fit', pi: '#pi', industry: '#ind', lp: '#lp', appraisal: '#appr', courier: '#courier', contracts: '#contracts', war: '#war', sov: '#sov', abyss: '#abyss', bazaar: '#bazaar', wh: '#wh', plaza: '#plaza', guide: '#guide', ai: '#ai' };
-const VIEW_IDS = { market: 'marketView', profile: 'profileView', map: 'mapView', kb: 'kbView', sim: 'simView', pilot: 'pilotView', fit: 'fitView', pi: 'piView', industry: 'industryView', lp: 'lpView', appraisal: 'appraisalView', courier: 'courierView', contracts: 'contractsView', war: 'warView', sov: 'sovView', abyss: 'abyssView', bazaar: 'bazaarView', wh: 'whView', plaza: 'plazaView', guide: 'guideView', ai: 'aiView' };
+const VIEW_HASH = { map: '#map', kb: '#kb', sim: '#sim', pilot: '#fly', fit: '#fit', pi: '#pi', industry: '#ind', lp: '#lp', appraisal: '#appr', courier: '#courier', contracts: '#contracts', war: '#war', sov: '#sov', abyss: '#abyss', bazaar: '#bazaar', wh: '#wh', plaza: '#plaza', news: '#news', guide: '#guide', ai: '#ai' };
+const VIEW_IDS = { market: 'marketView', profile: 'profileView', map: 'mapView', kb: 'kbView', sim: 'simView', pilot: 'pilotView', fit: 'fitView', pi: 'piView', industry: 'industryView', lp: 'lpView', appraisal: 'appraisalView', courier: 'courierView', contracts: 'contractsView', war: 'warView', sov: 'sovView', abyss: 'abyssView', bazaar: 'bazaarView', wh: 'whView', plaza: 'plazaView', news: 'newsView', guide: 'guideView', ai: 'aiView' };
 // 离开视图时记住地址栏 hash 与滚动位置，切回来时恢复，页面保持离开前的样子
 const viewHashes = {};
 const viewScroll = {};
@@ -878,6 +878,7 @@ function switchView(view) {
   if (view === 'bazaar') openBazaar();
   if (view === 'wh') openWormhole();
   if (view === 'plaza') openPlaza();
+  if (view === 'news') openNews();
   if (view === 'guide') openGuides();
   if (view === 'ai') openAi();
 }
@@ -886,7 +887,7 @@ function switchView(view) {
 const PAGE_SKELETON = {
   pi: ['piMain', { cards: 4, rows: 6 }], industry: ['industryMain', { tabs: 6, cards: 4, rows: 8 }], lp: ['lpMain', { tabs: 3, rows: 10 }],
   courier: ['courierMain', { tabs: 2, rows: 10 }], war: ['warMain', { tabs: 2, cards: 4, rows: 8 }], sov: ['sovMain', { cards: 4, rows: 6 }],
-  abyss: ['abyssMain', { tabs: 3, grid: 6 }], bazaar: ['bazaarMain', { rows: 10 }], wh: ['whMain', { tabs: 6, cards: 4, rows: 6 }], plaza: ['plazaMain', { tabs: 5, cards: 2, rows: 6 }], guide: ['guideMain', { tabs: 3, rows: 8 }],
+  abyss: ['abyssMain', { tabs: 3, grid: 6 }], bazaar: ['bazaarMain', { rows: 10 }], wh: ['whMain', { tabs: 6, cards: 4, rows: 6 }], plaza: ['plazaMain', { tabs: 5, cards: 2, rows: 6 }], news: ['newsMain', { tabs: 6, cards: 3, rows: 4 }], guide: ['guideMain', { tabs: 3, rows: 8 }],
   appraisal: ['apMain', { cards: 3, rows: 4 }], contracts: ['ctMain', { tabs: 2, rows: 10 }]
 };
 function showPageSkeleton(view) {
@@ -973,10 +974,28 @@ async function openPlaza() {
   }
 }
 
+// 官网动态（宁静服）：官网 RSS 的公告、活动、优惠，优惠文章按 PLEX 市价算；首次进入时加载
+let newsLoading = null;
+function loadNewsModule() {
+  if (!newsLoading) newsLoading = import('./ccp-news.js?v=1').then((m) => {
+    m.initNews({ esc, formatISK, formatNumber, showToast, store, getHubPrices: getJitaPrices, server: SERVER.id });
+    return m;
+  }).catch((error) => { newsLoading = null; throw error; });
+  return newsLoading;
+}
+async function openNews() {
+  try {
+    const m = await loadNewsModule();
+    await m.showNews(location.hash.startsWith('#news') ? location.hash : '#news');
+  } catch (error) {
+    showToast('官网动态加载失败：' + error.message, 'error', 4000);
+  }
+}
+
 // AI 助手：首次进入时加载；工具在浏览器里执行（装配引擎、击杀记录接口、ESI）
 let aiLoading = null;
 function loadAiModule() {
-  if (!aiLoading) aiLoading = import('./ai.js?v=v27').then((m) => {
+  if (!aiLoading) aiLoading = import('./ai.js?v=v28').then((m) => {
     m.initAi({
       esc, formatISK, formatNumber, showToast, copyText, store, server: SERVER, fetchESI, esiAuthFetch, esiAuthFetchPaged, resolveTypeNames, resolveNames,
       hasEsiToken: () => Boolean((state.esiToken || readEsiToken())?.access_token),
@@ -1160,7 +1179,7 @@ async function getHubSellOrders(ids) {
 // 制造：首次进入时加载
 let industryLoading = null;
 function loadIndustryModule() {
-  if (!industryLoading) industryLoading = import('./industry.js?v=v91').then((m) => {
+  if (!industryLoading) industryLoading = import('./industry.js?v=v92').then((m) => {
     m.initIndustry({ addToCart, allChars,
       esc, formatISK, formatNumber, formatPrice, showToast, copyText, store, fetchESI,
       getHubPrices: getJitaPrices, getLiveHubPrices, getHubSellOrders, getCharacterSkills, getCharacterImplants, esiAuthFetch, esiAuthFetchPaged, ensureEsiToken,
@@ -1228,7 +1247,7 @@ async function openEftFit(text) {
 // 快递合同：首次进入时加载
 let courierLoading = null;
 function loadCourierModule() {
-  if (!courierLoading) courierLoading = import('./courier.js?v=v15').then((m) => {
+  if (!courierLoading) courierLoading = import('./courier.js?v=v16').then((m) => {
     m.initCourier({
       esc, formatISK, formatNumber, showToast, copyText, store, esiAuthFetch, officialName, loadNpcNames, resolveNames, openMapSystem, openEftFit, game: gameActions,
       // 公开拍卖（快递页的「拍卖」模式，auctions.js 首次切换时加载）
@@ -1302,7 +1321,7 @@ async function openContracts() {
 // 估价（市场 / 化矿）：首次进入时加载
 let appraisalLoading = null;
 function loadAppraisalModule() {
-  if (!appraisalLoading) appraisalLoading = import('./appraisal.js?v=v32').then((m) => {
+  if (!appraisalLoading) appraisalLoading = import('./appraisal.js?v=v33').then((m) => {
     m.initAppraisal({ addToCart, favStar: favStarHtml,
       structs: { readable: SM.readableStructs, hasScope: SM.hasStructScope, open: SM.openStructManager, market: (id) => structureMarket(id, SM.PICKED_PAGES) },
       esc, formatISK, formatNumber, showToast, copyText, store, fetchESIPaged, regionOrders, prefetchHubOrders, getMarketPriceMap,
@@ -1480,12 +1499,14 @@ async function openKbSystem(id) {
 // ===== 手游模式：端游才有的页面入口和小按钮收起来 =====
 // 页面入口挪进一个隐藏的容器（顶栏、左侧菜单、手机底栏和「全部」面板都只从 .header-nav 里取按钮，按 id 找按钮的代码照常找得到）；
 // 购物车、预警、下载、开放 API 文档直接隐藏
+// 收起用不上的顶栏入口：移进隐藏的 #pcOnlyNav，顶栏、「更多工具」、手机面板、桌面左栏就都没有它
+function stashNav(test) {
+  let stash = $('pcOnlyNav');
+  if (!stash) { stash = document.createElement('div'); stash.id = 'pcOnlyNav'; stash.hidden = true; document.body.appendChild(stash); }
+  document.querySelectorAll('.header-nav .nav-btn').forEach((b) => { if (test(b)) stash.appendChild(b); });
+}
 function hidePcOnly() {
-  const stash = document.createElement('div');
-  stash.id = 'pcOnlyNav';
-  stash.hidden = true;
-  document.body.appendChild(stash);
-  document.querySelectorAll('.header-nav .nav-btn').forEach((b) => { if (b.hasAttribute('data-arb') || !ECHOES_VIEWS.has(b.dataset.view)) stash.appendChild(b); });
+  stashNav((b) => b.hasAttribute('data-arb') || !ECHOES_VIEWS.has(b.dataset.view));
   for (const id of ['cartBtn', 'killAlertBtn', 'desktopDlBtn']) { const el = $(id); if (el) el.hidden = true; }
   document.querySelector('.header-actions .api-link')?.setAttribute('hidden', '');
 }
@@ -1545,7 +1566,7 @@ function openKbPage(restored = false) {
 
 let kbPageLoading = null;
 function loadKbPageModule() {
-  if (!kbPageLoading) kbPageLoading = import('./kb-page.js?v=v129').then((m) => {
+  if (!kbPageLoading) kbPageLoading = import('./kb-page.js?v=v130').then((m) => {
     m.initKbPage({
       esiUrl, esc, formatISK, formatNumber, officialName, loadNpcNames, resolveNames, resolveTypeNames,
       fetchESI, debounce, showToast, copyText, loadKillboard, openMapSystem,
@@ -1609,7 +1630,7 @@ function loadKillboard() {
 let starMapModule = null;
 let starMapLoading = null;
 function loadStarMapModule() {
-  if (!starMapLoading) starMapLoading = import('./star-map.js?v=v70').then((m) => {
+  if (!starMapLoading) starMapLoading = import('./star-map.js?v=v71').then((m) => {
     m.initStarMap({
       fetchESI, esc, formatNumber, formatISK, loadNpcNames, officialName, resolveNames, resolveTypeNames,
       showToast, copyText, store, debounce, isTypingTarget, getMarketPriceMap,
@@ -2461,6 +2482,7 @@ async function selectItem(typeId, { updateHash = true } = {}) {
   const category = state.categories.get(entry.groupId);
   const same = state.selectedItem?.id === typeId;
   state.selectedItem = { ...entry.type, categoryId: entry.groupId, categoryName: category.name };
+  if (typeId !== PLEX_ID) { $('plexCardCard').hidden = true; $('statsGrid').classList.remove('has-plex'); }   // 一卡价格只有伊甸币有，不等新行情读完
 
   $$('[data-type-id].active').forEach((el) => el.classList.remove('active'));
   $$(`[data-type-id="${typeId}"]`).forEach((el) => el.classList.add('active'));
@@ -2666,6 +2688,7 @@ function setLoading(loading) {
 // 订单上的空间站仍是挂单的真实地点，但在任何地方都能直接买卖，所以不分星域、不按交易中心筛选。
 const GLOBAL_MARKET_REGION = 19000001;
 const GLOBAL_MARKET_TYPES = new Set([44992]);
+const PLEX_ID = 44992, PLEX_CARD = 500;   // 一卡 = 500 个伊甸币（PLEX）
 
 // ===== 物品行情缓存与预取 =====
 // 每个星域的订单、历史分别按「星域:物品」缓存 5 分钟（ESI 订单本身约 5 分钟更新一次），市场中心、交易中心比价、自选看板共用；刷新按钮强制重读。
@@ -3315,6 +3338,14 @@ function renderStats() {
   $('maxBuyCard').title = maxBuy === null ? '' : `${formatPrice(maxBuy)} ISK · 点击复制`;
   setStat('midPrice', mid === null ? '—' : formatStatPrice(mid), 'midMeta', mid === null ? '卖单、买单都有才算' : minSell < maxBuy ? '买卖倒挂' : `价差 ${(((minSell - maxBuy) / mid) * 100).toFixed(2)}%`);
   $('midCard').title = mid === null ? '' : `（最低卖价 + 最高买价）÷ 2 = ${formatPrice(mid)} ISK · 点击复制`;
+  // 伊甸币（PLEX）：一卡 = 500 个，按最低卖价算，下面是按最高买价卖掉的价
+  const plex = state.selectedItem?.id === PLEX_ID;
+  $('plexCardCard').hidden = !plex;
+  $('statsGrid').classList.toggle('has-plex', plex);
+  if (plex) {
+    setStat('plexCardPrice', minSell === null ? '—' : formatStatPrice(minSell * PLEX_CARD), 'plexCardMeta', maxBuy === null ? '无买单' : `收单 ${formatStatPrice(maxBuy * PLEX_CARD)}`);
+    $('plexCardCard').title = minSell === null ? '' : `${PLEX_CARD} × ${formatPrice(minSell)} = ${formatPrice(minSell * PLEX_CARD)} ISK · 点击复制`;
+  }
 
   if (minSell !== null && maxBuy !== null) {
     const spread = minSell - maxBuy;
@@ -3632,6 +3663,9 @@ function initOrderTables() {
   });
   $('midCard').addEventListener('click', () => {
     if (state.bestPrices?.mid != null) copyText(state.bestPrices.mid.toFixed(2), '买卖中间价已复制');
+  });
+  $('plexCardCard').addEventListener('click', () => {
+    if (state.bestPrices?.sell != null) copyText((state.bestPrices.sell * PLEX_CARD).toFixed(2), '一卡价格已复制');
   });
   $('spreadCard').addEventListener('click', () => TF.openFeeDialog());
 
@@ -3951,6 +3985,7 @@ function initHashRouting() {
     if (location.hash.startsWith('#bazaar')) { if (state.currentView !== 'bazaar') switchView('bazaar'); else openBazaar(); return; }
     if (location.hash.startsWith('#wh')) { if (state.currentView !== 'wh') switchView('wh'); else openWormhole(); return; }
     if (location.hash.startsWith('#plaza')) { if (state.currentView !== 'plaza') switchView('plaza'); else openPlaza(); return; }
+    if (location.hash.startsWith('#news')) { if (state.currentView !== 'news') switchView('news'); else openNews(); return; }
     if (location.hash.startsWith('#guide')) { if (state.currentView !== 'guide') switchView('guide'); else openGuides(); return; }
     if (location.hash.startsWith('#ai')) { if (state.currentView !== 'ai') switchView('ai'); return; }
     if (location.hash.startsWith('#arb')) { openArb({ updateHash: false }); return; }
@@ -6743,7 +6778,7 @@ function loadSkillsModule() {
 // 个人中心 · 克隆 / 挖矿 / 研究 / 舰队 / 军团：首次打开时加载
 let moreLoading = null;
 function loadMoreModule() {
-  if (!moreLoading) moreLoading = import('./profile-more.js?v=v17').then((m) => {
+  if (!moreLoading) moreLoading = import('./profile-more.js?v=v18').then((m) => {
     m.initProfileMore({
       allChars, esc, formatISK, formatPrice, formatNumber, fetchESI, esiAuthFetch, esiAuthFetchPaged, resolveTypeNames, resolveNames,
       resolveStructureNames, locationName, officialName, gameImage, valuationCard, valuation, getCharacterSkills, getMarketPriceMap,
@@ -8289,6 +8324,7 @@ function init() {
   });
   initTheme();
   if (ECHOES) hidePcOnly();
+  else if (!IS_TQ) stashNav((b) => b.dataset.view === 'news');   // 官网动态只有宁静服
   initServerSwitch();
   if (!ECHOES) initCharSwitch();   // 要在 initNavigation 之前：小按钮排在它后面
   if (!ECHOES) initBattleWatch();
@@ -8325,6 +8361,7 @@ function init() {
   if (location.hash.startsWith('#bazaar')) switchView('bazaar'); // 角色交易
   if (location.hash.startsWith('#wh')) switchView('wh'); // 虫洞
   if (location.hash.startsWith('#plaza')) switchView('plaza'); // 广场
+  if (location.hash.startsWith('#news')) switchView('news'); // 官网动态
   if (location.hash.startsWith('#guide')) switchView('guide'); // 教程
   if (location.hash.startsWith('#ai')) switchView('ai'); // AI 助手
   renderFavorites();
@@ -8399,6 +8436,7 @@ const PAGE_PRELOAD = {
   bazaar: () => loadBazaarModule().then((m) => m.preload()),
   wh: () => loadWormholeModule().then((m) => m.preload()),
   plaza: () => loadPlazaModule().then((m) => m.preload()),
+  news: () => loadNewsModule(),
   guide: () => loadGuidesModule().then((m) => m.preload()),
   appraisal: () => loadAppraisalModule()
 };

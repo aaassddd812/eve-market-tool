@@ -19,11 +19,12 @@ const NO_JUMP_REASON = { 10000070: '波赫文', 10001000: '扎尔扎克', 100000
 
 // 可跳跃的舰船分组（顺序即下拉框顺序）
 export const SHIP_GROUPS = [
-  [547, '航空母舰'], [485, '无畏舰'], [4594, '枪骑兵级无畏舰'], [1538, '战力辅助舰'],
+  [547, '航空母舰'], [5120, '指挥航母'], [485, '无畏舰'], [4594, '枪骑兵级无畏舰'], [1538, '战力辅助舰'],
   [659, '超级航母'], [30, '泰坦'], [898, '黑隐特勤舰'], [902, '战略货舰'], [883, '旗舰级工业舰']
 ];
 
-const SHIP_CACHE_KEY = 'eve-jump-ships-v1';
+// v2：加了指挥航母；按服务器分开（晨曦、曙光有国服独有的船），读取有失败时不缓存
+const SHIP_CACHE_KEY = serverKey('eve-jump-ships-v2');
 const STRUCTURE_CACHE_KEY = serverKey('eve-public-structures-v1');
 const ESI_BASE = SERVER.esi;
 const DS = 'datasource=' + SERVER.datasource;
@@ -42,7 +43,7 @@ const FETCH_TIMEOUT = 20000;              // 单个 ESI 请求超时：CCP 偶�
 
 // ---------- 停靠规则 ----------
 // 舰船停靠等级：战略货舰虽需旗舰操作技能，但不算旗舰，可停靠中型建筑
-const DOCK_CLASS = { 547: 'capital', 485: 'capital', 4594: 'capital', 1538: 'capital', 883: 'rorqual', 659: 'super', 30: 'super', 902: 'freighter', 898: 'subcap' };
+const DOCK_CLASS = { 547: 'capital', 5120: 'capital', 485: 'capital', 4594: 'capital', 1538: 'capital', 883: 'rorqual', 659: 'super', 30: 'super', 902: 'freighter', 898: 'subcap' };
 const ALL = ['subcap', 'freighter', 'capital', 'rorqual', 'super'];
 // NPC 空间站：超级航母、泰坦不能停靠
 export const NPC_DOCK = new Set(['subcap', 'freighter', 'capital', 'rorqual']);
@@ -290,22 +291,21 @@ export async function loadJumpShips(fetchESI) {
     const cached = JSON.parse(localStorage.getItem(SHIP_CACHE_KEY) || 'null');
     if (cached && Date.now() - cached.at < 7 * 86400e3 && cached.ships?.length) return cached.ships;
   } catch { /* 本地存储不可用时直接请求 */ }
-  const groups = await Promise.all(SHIP_GROUPS.map(([id]) => fetchESI(`/universe/groups/${id}/`).catch(() => ({ types: [] }))));
-  const ids = groups.flatMap((g, gi) => (g.types || []).map((t) => [t, SHIP_GROUPS[gi][0]]));
+  // 失败的请求再试一次；还是失败就这次照样显示读到的，但不缓存，下次进来重读（原来整组读失败会被缓存 7 天，下拉框里少一类船）
+  let failed = 0;
+  const get = (path) => fetchESI(path).catch(() => new Promise((r) => setTimeout(r, 1500)).then(() => fetchESI(path))).catch(() => { failed += 1; return null; });
+  const groups = await Promise.all(SHIP_GROUPS.map(([id]) => get(`/universe/groups/${id}/`)));
+  const ids = groups.flatMap((g, gi) => (g?.types || []).map((t) => [t, SHIP_GROUPS[gi][0]]));
   const ships = (await Promise.all(ids.map(async ([typeId, group]) => {
-    try {
-      const t = await fetchESI(`/universe/types/${typeId}/?language=zh`);
-      if (!t.published) return null;
-      const a = Object.fromEntries((t.dogma_attributes || []).map((x) => [x.attribute_id, x.value]));
-      if (!a[867]) return null;
-      return { id: typeId, name: t.name, group, range: a[867], fuel: a[868] || 0, fuelType: a[866] || 0, fatigue: a[1971] || 1 };
-    } catch {
-      return null;
-    }
+    const t = await get(`/universe/types/${typeId}/?language=zh`);
+    if (!t?.published) return null;
+    const a = Object.fromEntries((t.dogma_attributes || []).map((x) => [x.attribute_id, x.value]));
+    if (!a[867]) return null;
+    return { id: typeId, name: t.name, group, range: a[867], fuel: a[868] || 0, fuelType: a[866] || 0, fatigue: a[1971] || 1 };
   }))).filter(Boolean);
   const order = new Map(SHIP_GROUPS.map(([id], i) => [id, i]));
   ships.sort((a, b) => order.get(a.group) - order.get(b.group) || a.name.localeCompare(b.name, 'zh-CN'));
-  try { localStorage.setItem(SHIP_CACHE_KEY, JSON.stringify({ at: Date.now(), ships })); } catch { /* 忽略 */ }
+  if (!failed) try { localStorage.setItem(SHIP_CACHE_KEY, JSON.stringify({ at: Date.now(), ships })); } catch { /* 忽略 */ }
   return ships;
 }
 

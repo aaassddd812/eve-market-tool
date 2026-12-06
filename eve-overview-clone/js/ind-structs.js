@@ -12,7 +12,7 @@
 // 估价页化矿设置、个人中心「建筑装配」也用这里：建筑列表（useStore 后不依赖制造页）、化矿基础化矿率 reprocBase、
 //   军团建筑装配 corpFittings（军团资产里装在建筑上的物品，按军团缓存 5 分钟）、改装件加成说明 rigEffects。
 import { serverKey } from './server.js?v=s4';
-import * as JP from './jump-planner.js?v=v17';
+import * as JP from './jump-planner.js?v=v18';
 import { serverExtra } from './server-extra.js?v=3';
 
 let X = null;   // industry.js 传入：ctx, D, sysLabel, onChange(列表或数值变化后重算)

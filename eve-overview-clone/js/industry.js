@@ -25,7 +25,7 @@
 import { SERVER, HUB, HUB_NAME, serverKey } from './server.js?v=s4';
 import * as Plan from './ind-plan.js?v=v30';
 import * as Chain from './ind-chain.js?v=8';
-import * as IS from './ind-structs.js?v=7';
+import * as IS from './ind-structs.js?v=8';
 import { skPage } from './skeleton.js?v=v18';
 import { exportCsv, exportBtnHtml } from './csv-export.js?v=2';
 import { loadVolumes } from './hub-compare.js?v=v16';
