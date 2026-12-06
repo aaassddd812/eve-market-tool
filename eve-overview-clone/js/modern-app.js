@@ -977,7 +977,7 @@ async function openPlaza() {
 // 官网动态（宁静服）：官网 RSS 的公告、活动、优惠，优惠文章按 PLEX 市价算；首次进入时加载
 let newsLoading = null;
 function loadNewsModule() {
-  if (!newsLoading) newsLoading = import('./ccp-news.js?v=1').then((m) => {
+  if (!newsLoading) newsLoading = import('./ccp-news.js?v=2').then((m) => {
     m.initNews({ esc, formatISK, formatNumber, showToast, store, getHubPrices: getJitaPrices, server: SERVER.id });
     return m;
   }).catch((error) => { newsLoading = null; throw error; });

@@ -1,13 +1,15 @@
 // ===== 官网动态（宁静服）=====
 // 数据：www.eveonline.com 的 RSS（官网允许跨域，浏览器直接读，不经过本站）：/rss 是所有分类最新 8 篇，
 // /rss/<分类> 是这个分类最新 8 篇（offers 优惠促销、in-game-events 游戏活动、patch-notes 补丁说明、new-features 新功能、community 社区）。
-// 文章是英文原文（标题、正文不翻译），分类、日期和算出来的数字用中文。读到的列表 10 分钟内不重读；「最新」「优惠促销」还存在本机，进页面先显示上次的再刷新。
+// 文章是英文原文（有中文译文的显示译文，见下），分类、日期和算出来的数字用中文。读到的列表 10 分钟内不重读；「最新」「优惠促销」还存在本机，进页面先显示上次的再刷新。
 // 优惠文章里的价格表自动读出来（按表头认：Price / Total = 价格，Omega、Skill Points、MCT、Extractor、Accelerator = 内容；价格写成「原价 → 折后」）：
 //   美元买 PLEX 的礼包：每卡（500 PLEX）多少美元、按吉他最高收价卖掉合多少 ISK、每 1 美元合多少 ISK；
 //   美元买的其他礼包（Omega 等）：内容折合多少 ISK、每 1 美元合多少 ISK；
 //   商城（NES）按 PLEX 标价的：合几卡、到市场买这些 PLEX 要多少 ISK、内容折合多少 ISK、内容 ÷ 花费；
 //   内容估值：Omega 按商城原价每月 500 PLEX，技能点按大型技能注入器（每个 50 万点），技能提取器按市价；MCT、加速器不能在市场交易，只列数量。
 // 「优惠促销」最上面是计算器：填美元或 PLEX，按选的礼包单价折算 PLEX、卡数和 ISK。
+// 中文译文：站长要翻的时候整批翻一次放在站点根目录 ccp-news-zh.json（{ items: { 文章链接: { t: 标题, b: 正文 HTML } } }，每次都向服务器确认有没有新版）；
+// 中文界面有译文的文章显示中文（标题、摘要、全文，优惠表的名称取译文表格同一格），可切回英文原文；没有译文的新文章仍是英文。英文界面一律原文。
 
 let ctx;   // esc, formatISK, formatNumber, showToast, store, getHubPrices, server
 const $ = (id) => document.getElementById(id);
@@ -23,7 +25,20 @@ const PLEX = 44992, LSI = 40520, EXTRACTOR = 40519;
 const CARD = 500;                 // 一卡 = 500 PLEX
 const OMEGA_PLEX = 500;           // 商城 Omega 原价：每月 500 PLEX
 const LSI_SP = 500000;            // 大型技能注入器：50 万技能点
-const S = { tab: 'all', feeds: new Map(), px: null, pxLoading: null, open: new Set(), calc: { usd: '100', plex: '', from: 'usd', rate: '', card: '', picked: false } };
+const S = { tab: 'all', feeds: new Map(), px: null, pxLoading: null, open: new Set(), orig: new Set(), calc: { usd: '100', plex: '', from: 'usd', rate: '', card: '', picked: false } };
+
+const EN = () => window.I18N?.lang === 'en';
+const ZH = { map: null, loading: null };
+function loadZh() {
+  if (EN() || ZH.map || ZH.loading) return;
+  ZH.loading = fetch('ccp-news-zh.json', { cache: 'no-cache' })
+    .then((r) => (r.ok ? r.json() : {}))
+    .then((j) => { ZH.map = j?.items || {}; })
+    .catch(() => { ZH.map = {}; })
+    .finally(() => { ZH.loading = null; render(); });
+}
+// 这篇文章当前显示的译文（英文界面、没有译文、点了「英文原文」时为 null）
+const zhOf = (it) => (!EN() && !S.orig.has(it.link) && ZH.map?.[it.link]) || null;
 
 export function initNews(context) {
   ctx = context;
@@ -47,6 +62,7 @@ export async function showNews(hash) {
     $('nwBody').innerHTML = '<div class="pi-card"><p class="text-muted">官网动态只有宁静服（国际服）有</p></div>';
     return;
   }
+  loadZh();
   render();
   await load(S.tab);
 }
@@ -143,15 +159,36 @@ function docOf(item) {
   return new DOMParser().parseFromString(item.html || '', 'text/html');
 }
 function bodyHtml(item) {
+  const z = zhOf(item);
+  if (z) {
+    if (item.zbody == null) { const d = new DOMParser().parseFromString(z.b || '', 'text/html'); cleanNode(d.body); item.zbody = d.body.innerHTML; }
+    return item.zbody;
+  }
   if (item.body == null) { const d = docOf(item); cleanNode(d.body); item.body = d.body.innerHTML; }
   return item.body;
 }
 function excerpt(item) {
+  const z = zhOf(item);
+  if (z) {
+    if (item.zex == null) {
+      const t = (new DOMParser().parseFromString(z.b || '', 'text/html').body.textContent || '').replace(/\s+/g, ' ').trim();
+      item.zex = t.length > 120 ? t.slice(0, 120) + '…' : t;
+    }
+    return item.zex;
+  }
   if (item.ex == null) {
     const t = (docOf(item).body.textContent || '').replace(/\s+/g, ' ').trim();
     item.ex = t.length > 240 ? t.slice(0, 240).replace(/\s+\S*$/, '') + '…' : t;
   }
   return item.ex;
+}
+const titleOf = (it) => zhOf(it)?.t || it.title;
+// 译文里的表格（每格文字），优惠表的名称列按同一张表、同一行取中文
+function zhTables(it) {
+  const z = zhOf(it);
+  if (!z?.b) return null;
+  if (!it.ztabs) it.ztabs = [...new DOMParser().parseFromString(z.b, 'text/html').querySelectorAll('table')].map((t) => [...t.rows].map((r) => [...r.cells].map((c) => c.textContent.replace(/\s+/g, ' ').trim())));
+  return it.ztabs;
 }
 
 // ---------- 优惠文章的价格表 ----------
@@ -186,7 +223,7 @@ const countOf = (s) => Number(/^\s*(\d+)/.exec(String(s || ''))?.[1] || 0);
 function tablesOf(item) {
   if (item.offer) return item.offer;
   const out = [];
-  for (const t of docOf(item).querySelectorAll('table')) {
+  for (const [ti, t] of [...docOf(item).querySelectorAll('table')].entries()) {
     const rows = [...t.rows].map((r) => [...r.cells].map((c) => c.textContent.replace(/\s+/g, ' ').trim()));
     if (rows.length < 2) continue;
     const head = rows[0].map((h) => h.toLowerCase());
@@ -196,11 +233,12 @@ function tablesOf(item) {
     const c = { omega: col(/omega/, /package|price/), sp: col(/skill points/), mct: col(/\bmct\b/, /package|price/), extr: col(/extractor/), acc: col(/accelerator/) };
     const h0 = head[0];
     const list = [];
-    for (const r of rows.slice(1)) {
+    for (const [ri, r] of rows.entries()) {
+      if (!ri) continue;
       const p = priceOf(r[price]);
       if (!p || !p.sale) continue;
       const name = r[0] || '';
-      const row = { name, ...p, usd: p.usd || /usd|\$/.test(head[price]),
+      const row = { name, ri, ...p, usd: p.usd || /usd|\$/.test(head[price]),
         plex: num(/([\d,]+)\s*PLEX/i.exec(name)?.[1] || 0),
         omegaDays: (c.omega > 0 ? daysOf(r[c.omega]) : 0) + (/omega/.test(h0) ? daysOf(name) : 0),
         mctMonths: /\bmct\b/.test(h0) ? monthsOf(name) : 0,
@@ -209,7 +247,7 @@ function tablesOf(item) {
     }
     if (!list.length) continue;
     const usd = list.some((x) => x.usd);
-    out.push({ kind: usd ? (list.every((x) => x.plex) ? 'plexUsd' : 'usd') : 'plex', head: rows[0][0], rows: list });
+    out.push({ kind: usd ? (list.every((x) => x.plex) ? 'plexUsd' : 'usd') : 'plex', head: rows[0][0], rows: list, ti, n: rows.length });
   }
   item.offer = out;
   return out;
@@ -238,32 +276,35 @@ function priceCell(r, money) {
   const off = r.base > r.sale ? Math.round((1 - r.sale / r.base) * 100) : 0;
   return `<b>${money(r.sale)}</b>${off ? ` <s>${money(r.base)}</s> <span class="nw-off">−${off}%</span>` : ''}`;
 }
-function offerTable(t) {
+// zt：译文里同一张表的文字（行数对得上才用，名称列显示中文）
+function offerTable(t, zt) {
+  const z = zt && zt.length === t.n ? zt : null;
+  const hd = z?.[0]?.[0] || t.head, nm = (r) => z?.[r.ri]?.[0] || r.name;
   const px = S.px || {};
   const P = px.plex?.sell, Pb = px.plex?.buy;
   const plexN = (v) => ctx.formatNumber(v);
   const basis = `Omega 按商城原价每月 ${OMEGA_PLEX} PLEX、技能点按大型技能注入器（每个 50 万点）、技能提取器按吉他卖价；MCT、加速器不能在市场交易，不计价`;
   let head, body;
   if (t.kind === 'plexUsd') {
-    head = `<th>${ctx.esc(t.head)}</th><th class="num">价格</th><th class="num" title="${CARD} PLEX 多少美元">每卡</th><th class="num" title="按吉他 PLEX 最高收价卖掉">卖掉合 ISK</th><th class="num">每 1 美元合 ISK</th>`;
+    head = `<th>${ctx.esc(hd)}</th><th class="num">价格</th><th class="num" title="${CARD} PLEX 多少美元">每卡</th><th class="num" title="按吉他 PLEX 最高收价卖掉">卖掉合 ISK</th><th class="num">每 1 美元合 ISK</th>`;
     body = t.rows.map((r) => {
       const sold = Pb ? r.plex * Pb : null;
-      return `<tr><td translate="no">${ctx.esc(r.name)}</td><td class="num">${priceCell(r, usd)}</td><td class="num">${usd((r.sale / r.plex) * CARD)}</td><td class="num">${isk(sold)}</td><td class="num">${isk(sold && sold / r.sale)}</td></tr>`;
+      return `<tr><td translate="no">${ctx.esc(nm(r))}</td><td class="num">${priceCell(r, usd)}</td><td class="num">${usd((r.sale / r.plex) * CARD)}</td><td class="num">${isk(sold)}</td><td class="num">${isk(sold && sold / r.sale)}</td></tr>`;
     }).join('');
   } else if (t.kind === 'usd') {
     const has = t.rows.some((r) => contents(r).parts.length);   // 官网表里只列了价格（比如美元买的精通礼包）就不放空的内容列
-    head = `<th>${ctx.esc(t.head)}</th><th class="num">价格</th>` + (has ? `<th class="nw-wrap">内容</th><th class="num" title="${basis}">内容折合 ISK</th><th class="num">每 1 美元合 ISK</th>` : '');
+    head = `<th>${ctx.esc(hd)}</th><th class="num">价格</th>` + (has ? `<th class="nw-wrap">内容</th><th class="num" title="${basis}">内容折合 ISK</th><th class="num">每 1 美元合 ISK</th>` : '');
     body = t.rows.map((r) => {
       const c = contents(r);
-      return `<tr><td translate="no">${ctx.esc(r.name)}</td><td class="num">${priceCell(r, usd)}</td>` + (has ? `<td class="nw-wrap">${partsHtml(c)}</td><td class="num">${isk(c.isk)}</td><td class="num">${isk(c.isk && c.isk / r.sale)}</td>` : '') + '</tr>';
+      return `<tr><td translate="no">${ctx.esc(nm(r))}</td><td class="num">${priceCell(r, usd)}</td>` + (has ? `<td class="nw-wrap">${partsHtml(c)}</td><td class="num">${isk(c.isk)}</td><td class="num">${isk(c.isk && c.isk / r.sale)}</td>` : '') + '</tr>';
     }).join('');
   } else {
-    head = `<th>${ctx.esc(t.head)}</th><th class="num">价格（PLEX）</th><th class="num">合几卡</th><th class="num" title="按吉他 PLEX 最低卖价从市场买">买 PLEX 要 ISK</th><th class="nw-wrap">内容</th><th class="num" title="${basis}">内容折合 ISK</th><th class="num" title="内容折合 ISK ÷ 买 PLEX 要的 ISK，大于 1 就比直接在市场上买划算">内容 ÷ 花费</th>`;
+    head = `<th>${ctx.esc(hd)}</th><th class="num">价格（PLEX）</th><th class="num">合几卡</th><th class="num" title="按吉他 PLEX 最低卖价从市场买">买 PLEX 要 ISK</th><th class="nw-wrap">内容</th><th class="num" title="${basis}">内容折合 ISK</th><th class="num" title="内容折合 ISK ÷ 买 PLEX 要的 ISK，大于 1 就比直接在市场上买划算">内容 ÷ 花费</th>`;
     body = t.rows.map((r) => {
       const c = contents(r);
       const cost = P ? r.sale * P : null;
       const ratio = c.isk && cost ? c.isk / cost : null;
-      return `<tr><td translate="no">${ctx.esc(r.name)}</td><td class="num">${priceCell(r, plexN)}</td><td class="num">${(r.sale / CARD).toFixed(r.sale % CARD ? 2 : 0)}</td><td class="num">${isk(cost)}</td><td class="nw-wrap">${partsHtml(c)}</td><td class="num">${isk(c.isk)}</td>` +
+      return `<tr><td translate="no">${ctx.esc(nm(r))}</td><td class="num">${priceCell(r, plexN)}</td><td class="num">${(r.sale / CARD).toFixed(r.sale % CARD ? 2 : 0)}</td><td class="num">${isk(cost)}</td><td class="nw-wrap">${partsHtml(c)}</td><td class="num">${isk(c.isk)}</td>` +
         `<td class="num${ratio ? (ratio >= 1 ? ' up' : ' down') : ''}">${ratio ? ratio.toFixed(2) : '—'}</td></tr>`;
     }).join('');
   }
@@ -287,7 +328,7 @@ function rates() {
         if (!base.some((x) => x.k === `${r.plex}:${r.base}`)) base.push(opt(r, r.base));
       }
     }
-    if (list.length) groups.push({ label: `${fmtDate(it.date)} ${it.title}`, list });
+    if (list.length) groups.push({ label: `${fmtDate(it.date)} ${titleOf(it)}`, list });
   }
   if (base.length) groups.push({ label: '原价', list: base.sort((a, b) => a.plex - b.plex) });
   return groups;
@@ -336,13 +377,14 @@ const fmtDate = (t) => (t ? new Date(t).toISOString().slice(0, 10) : '');
 function itemHtml(it) {
   const open = S.open.has(it.link);
   const offer = it.cats.includes('offers') ? tablesOf(it) : [];
+  const hasZh = !EN() && ZH.map?.[it.link], zt = zhTables(it);
   return `<article class="pi-card nw-item">
     <div class="nw-meta">${it.cats.map((c) => `<span class="nw-tag">${ctx.esc(CAT_ZH[c] || c)}</span>`).join('')}<span class="nw-date">${fmtDate(it.date)}</span></div>
-    <h3 class="nw-title" translate="no"><a href="${ctx.esc(it.link)}" target="_blank" rel="noopener">${ctx.esc(it.title)}</a></h3>
+    <h3 class="nw-title" translate="no"><a href="${ctx.esc(it.link)}" target="_blank" rel="noopener">${ctx.esc(titleOf(it))}</a></h3>
     ${open ? '' : `<p class="nw-ex" translate="no">${ctx.esc(excerpt(it))}</p>`}
-    ${offer.map(offerTable).join('')}
+    ${offer.map((t) => offerTable(t, zt?.[t.ti])).join('')}
     ${open ? `<div class="nw-body" translate="no">${bodyHtml(it)}</div>` : ''}
-    <div class="nw-actions"><button type="button" class="btn btn-ghost btn-sm" data-nw-open="${ctx.esc(it.link)}">${open ? '收起' : '展开全文'}</button><a class="btn btn-ghost btn-sm" href="${ctx.esc(it.link)}" target="_blank" rel="noopener">官网原文</a></div>
+    <div class="nw-actions"><button type="button" class="btn btn-ghost btn-sm" data-nw-open="${ctx.esc(it.link)}">${open ? '收起' : '展开全文'}</button>${hasZh ? `<button type="button" class="btn btn-ghost btn-sm" data-nw-orig="${ctx.esc(it.link)}">${S.orig.has(it.link) ? '看中文' : '英文原文'}</button>` : ''}<a class="btn btn-ghost btn-sm" href="${ctx.esc(it.link)}" target="_blank" rel="noopener">官网原文</a></div>
   </article>`;
 }
 function render() {
@@ -378,6 +420,13 @@ function onClick(e) {
     S.open.has(k) ? S.open.delete(k) : S.open.add(k);
     render();
     if (!S.open.has(k)) open.closest('.nw-item')?.scrollIntoView({ block: 'nearest' });
+    return;
+  }
+  const orig = t.closest('[data-nw-orig]');
+  if (orig) {
+    const k = orig.dataset.nwOrig;
+    S.orig.has(k) ? S.orig.delete(k) : S.orig.add(k);
+    render();
     return;
   }
   if (t.closest('[data-nw-retry]')) load(S.tab, true);
