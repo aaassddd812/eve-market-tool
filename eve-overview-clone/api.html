@@ -189,15 +189,15 @@
           fields: [['updated', '合同快照更新时间'], ['types.{id}.o', '原图：[[价格, 材料效率, 时间效率, 合同 ID, 星系 ID], ...]，按价格升序'], ['types.{id}.c', '拷贝：[[每流程价格, 流程数, 总价, 材料效率, 时间效率, 合同 ID, 星系 ID], ...]']] }
       ]],
       ['公开合同', [
-        { path: '/contracts', title: '公开合同存档', desc: 'EVE Ref 每 30 分钟抓一次全服公开合同，本站逐份比对并存档（已结束的保留 90 天）：在售 = 最新快照里还在；推测成交 = 到期前消失（物品交换 / 快递为被接受，拍卖为一口价；发起人手动删除也会这样，ESI 无法区分）或拍卖到期时有出价；过期 = 到期后消失且无人出价；撤单重发 = 同一发起人在同一份快照里发了物品完全相同的新合同。', example: '/contracts?status=done&item=40520',
-          params: [['status', false, 'open（默认）/ done / expired / repost / ended（已结束的全部）/ all'], ['type', false, 'item_exchange / auction / courier'], ['region / system / location / issuer', false, '星域、星系、空间站或建筑、发起人 ID'],
+        { path: '/contracts', title: '公开合同存档', desc: '宁静服：EVE Ref 每 30 分钟抓一次全服公开合同；晨曦 / 曙光（<code>server=serenity</code> / <code>infinity</code>）：本站每 30 分钟按星域读一遍网易 ESI（从本站接入那天起收录，玩家建筑里的合同没有 system_id）。本站逐份比对并存档（已结束的保留 90 天）：在售 = 最新快照里还在；推测成交 = 到期前消失（物品交换 / 快递为被接受，拍卖为一口价；发起人手动删除也会这样，ESI 无法区分）或拍卖到期时有出价；过期 = 到期后消失且无人出价；撤单重发 = 同一发起人在同一份快照里发了物品完全相同的新合同。', example: '/contracts?status=done&item=40520',
+          params: [['server', false, 'tq（默认）/ serenity / infinity'], ['status', false, 'open（默认）/ done / expired / repost / ended（已结束的全部）/ all'], ['type', false, 'item_exchange / auction / courier'], ['region / system / location / issuer', false, '星域、星系、空间站或建筑、发起人 ID'],
             ['item', false, '物品 ID，逗号分隔（最多 200 个）；合同提供的物品里有其中之一即匹配'], ['side', false, 'want：改为匹配合同索取的物品'], ['q', false, '标题包含的文字'], ['min / max', false, '价格范围（快递为报酬，推测成交为成交价）'],
             ['since', false, '只看最近 N 天发布或结束的'], ['sort', false, 'issued / ended / expires / price / value / ratio（价格 ÷ 估值）/ volume'], ['order', false, 'desc（默认）/ asc'], ['limit / offset', false, '每页最多 100 份']],
-          fields: [['total', '符合条件的合同数'], ['list[]', '合同：contract_id、type、status、region_id、system_id、location_id、issuer_id、title、price、reward、collateral、buyout、volume、issued、expires、first_seen、last_seen、ended（发现消失的快照时间）、final（推测成交价）、bids / top_bid、value（提供物品的吉他中间价估值）、want（索取物品估值）、n_items、main_type、repost（重发后的新合同）、items（[[物品, 数量, 是否提供]]，最多 8 项）'],
+          fields: [['total', '符合条件的合同数'], ['list[]', '合同：contract_id、type、status、region_id、system_id、location_id、issuer_id、title、price、reward、collateral、buyout、volume、issued、expires、first_seen、last_seen、ended（发现消失的快照时间）、final（推测成交价）、bids / top_bid、value（提供物品按该服主交易中心中间价的估值，曙光为索巴色基）、want（索取物品估值）、n_items、main_type、repost（重发后的新合同）、items（[[物品, 数量, 是否提供]]，最多 8 项）'],
             ['sold', '只查一种物品时：近 30 天只卖这一种物品的推测成交合同数与单价中位数 / 最低 / 最高'], ['counts', '各状态合同数'], ['snapshot', '最新处理的快照时间']] },
-        { path: '/contracts/{id}', title: '存档合同详情', desc: '一份存档合同的全部字段与物品（含蓝图流程、ME / TE）；撤单重发的合同带 repost（新合同）或 repost_of（旧合同）。', example: '/contracts/237498854',
+        { path: '/contracts/{id}', title: '存档合同详情', desc: '一份存档合同的全部字段与物品（含蓝图流程、ME / TE）；撤单重发的合同带 repost（新合同）或 repost_of（旧合同）。国服合同加 <code>server=</code>。', example: '/contracts/237498854',
           fields: [['items[]', '{type_id, quantity, is_included, is_blueprint_copy, runs, me, te}'], ['repost_status', '重发后的新合同当前状态']] },
-        { path: '/contracts/status', title: '存档进度', desc: '最新处理的快照、补历史进度与各状态合同数。', example: '/contracts/status' }
+        { path: '/contracts/status', title: '存档进度', desc: '最新处理的快照、补历史进度（国服为首次读取进度）与各状态合同数；可加 <code>server=</code>。', example: '/contracts/status' }
       ]],
       ['击杀记录', [
         { path: '/kills', title: '击杀列表', desc: '按时间倒序列出击杀，可按舰船、星系、星域、人物 / 军团 / 联盟筛选，用 cursor 翻页。只查保留期内的记录。', example: '/kills?limit=5&region=10000002',
@@ -268,11 +268,12 @@
           fields: [['types[]', '{id, name, attributes[], model}'], ['attributes[]', '{id, key, name, unit, unit_id, high_is_good, best, worst, is_derived, is_virtual}；is_derived 为 MutaMarket 推算的属性（如 DPS 提升），is_virtual 不是真实突变属性'], ['model', '同 /abyssal/models，没有为 null']] },
         { path: '/abyssal/models', title: '估价模型列表', desc: 'MutaMarket 各深渊装备类型的模型统计，缓存 24 小时。', example: '/abyssal/models',
           fields: [['models[]', '{type_id, data_count, r2, mae, nmae, last_trained_at}，按类型 ID 排序']] },
-        { path: '/abyssal/estimate', method: 'POST', title: '估价（任意属性）', desc: '一次最多 50 件。给 <code>item_id</code> 时先查 MutaMarket 已有的估价（只读，不会导入），MutaMarket 没有的再用<b>本站模型</b>；只给 <code>attrs</code>（如装配里自定义的属性）时直接用本站模型。本站模型算法照搬 MutaMarket 的估价器（MIT 许可），以 EVE Ref 公开合同快照里的单件深渊装备合同训练，见下一个接口。',
+        { path: '/abyssal/estimate', method: 'POST', title: '估价（任意属性）', desc: '一次最多 50 件。给 <code>item_id</code> 时先查 MutaMarket 已有的估价（只读，不会导入），MutaMarket 没有的再用<b>本站模型</b>；只给 <code>attrs</code>（如装配里自定义的属性）时直接用本站模型。本站模型算法照搬 MutaMarket 的估价器（MIT 许可），以 EVE Ref 公开合同快照里的单件深渊装备合同训练，见下一个接口。晨曦 / 曙光加 <code>"server"</code>：只用该服自己的本站模型（以本站读到的国服公开合同训练），不查 MutaMarket，属性读网易 ESI。',
           body: '{"items": [{"type_id": 49738, "item_id": 1034743152796}, {"type_id": 47408, "attrs": {"6": 270, "20": -54, "30": 165, "50": 46, "554": 590}}]}',
-          params: [['items[].type_id', true, '深渊装备类型 ID'], ['items[].item_id', false, '物品 ID；本站没有属性时向 ESI /dogma/dynamic/items/ 读取'], ['items[].attrs', false, '{属性ID: 值}（原始数值，与 ESI 相同）；缺的属性按 0 计，最好带上原装备的全部属性'], ['mutamarket', false, 'false 时跳过 MutaMarket，只用本站模型']],
-          fields: [['results[]', '与 items 一一对应：{type_id, item_id?, value, source, model, error?}'], ['source', 'mutamarket（MutaMarket 模型）/ model（本站模型）'], ['model', 'MutaMarket：同 /abyssal/models；本站：{data_count, sold, listed, r2, mae, nmae, trained_at}'], ['error', '没有估价的原因（不是深渊装备、该类型数据不足、ESI 读不到属性等）；value 为 null']] },
-        { path: '/abyssal/estimator', title: '本站估价模型', desc: '本站模型各类型的训练数据量与 5 折交叉验证指标。每种深渊装备一个随机森林（100 棵树、最大深度 20、每叶至少 2 个样本），在 ln(1+价格) 上拟合；数据为 EVE Ref 公开合同快照（约 30 分钟一份）中只卖一件深渊装备的合同，保留 180 天：到期前消失的（疑似成交）权重加倍，其余按挂牌价，因此整体偏向挂牌价；对数价格偏离中位数超过 3.5 个 MAD 的去掉。每 6 小时重训，少于 50 条的类型不建模。', example: '/abyssal/estimator',
+          params: [['items[].type_id', true, '深渊装备类型 ID'], ['items[].item_id', false, '物品 ID；本站没有属性时向 ESI /dogma/dynamic/items/ 读取'], ['items[].attrs', false, '{属性ID: 值}（原始数值，与 ESI 相同）；缺的属性按 0 计，最好带上原装备的全部属性'], ['mutamarket', false, 'false 时跳过 MutaMarket，只用本站模型'], ['server', false, 'tq（默认）/ serenity / infinity']],
+          fields: [['results[]', '与 items 一一对应：{type_id, item_id?, source_type_id?, value, source, model, error?}；source_type_id 为原型装备（按 item_id 读属性时才有）'], ['source', 'mutamarket（MutaMarket 模型）/ model（本站模型）'], ['model', 'MutaMarket：同 /abyssal/models；本站：{data_count, sold, listed, r2, mae, nmae, trained_at}'], ['error', '没有估价的原因（不是深渊装备、该类型数据不足、ESI 读不到属性等）；value 为 null']] },
+        { path: '/abyssal/estimator', title: '本站估价模型', desc: '本站模型各类型的训练数据量与 5 折交叉验证指标。每种深渊装备一个随机森林（100 棵树、最大深度 20、每叶至少 2 个样本），在 ln(1+价格) 上拟合；数据为 EVE Ref 公开合同快照（约 30 分钟一份）中只卖一件深渊装备的合同，保留 180 天：到期前消失的（疑似成交）权重加倍，其余按挂牌价，因此整体偏向挂牌价；对数价格偏离中位数超过 3.5 个 MAD 的去掉。每 6 小时重训，少于 50 条的类型不建模。晨曦 / 曙光加 <code>server=</code> 看该服的模型（数据来自本站读的国服公开合同，从接入那天起积累）。', example: '/abyssal/estimator',
+          params: [['server', false, 'tq（默认）/ serenity / infinity']],
           fields: [['enabled', '服务器有 numpy 时为 true'], ['models[]', '{type_id, data_count, sold, listed, r2, mae, nmae, trained_at, features}；features 为模型用到的属性 ID'], ['data', '{类型ID: 训练数据条数}'], ['features', '{类型ID: [属性ID]}，与 MutaMarket 每个类型的特征相同（去掉派生属性）']] }
       ]],
       ['装配', [

@@ -1035,7 +1035,7 @@ async function openAi() {
 // 深渊市场（MutaMarket 数据）：首次进入时加载
 let abyssLoading = null;
 function loadAbyssModule() {
-  if (!abyssLoading) abyssLoading = import('./abyss.js?v=v7').then((m) => {
+  if (!abyssLoading) abyssLoading = import('./abyss.js?v=v8').then((m) => {
     m.initAbyss({
       esc, formatISK, formatNumber, showToast, copyText, store, resolveTypeNames, getHubPrices: getJitaPrices, fetchESI,
       game: gameActions, openDynamicItem, loadAbyssal, dogmaNames, fmtAttr,
@@ -1289,15 +1289,17 @@ async function openCourier() {
 }
 
 // 合同（公开合同存档 + 我的个人 / 军团 / 联盟合同）：首次进入时加载
+// 公开合同存档：宁静服用 EVE Ref 快照，晨曦 / 曙光由击杀记录服务自己读网易 ESI（kb_service EsiContractArchive）
+const PC_ARCHIVE = Boolean(SERVER.kb) || SERVER.id === 'serenity' || SERVER.id === 'infinity';
 let contractsLoading = null;
 function loadContractsModule() {
-  if (!contractsLoading) contractsLoading = import('./contracts.js?v=v16').then((m) => {
+  if (!contractsLoading) contractsLoading = import('./contracts.js?v=v17').then((m) => {
     m.initContracts({
       esc, formatISK, formatPrice, formatNumber, fetchESI, resolveTypeNames, resolveNames, officialName, locationName, loadNpcNames, typeName,
       valuation, valuationCard, store, game: gameActions, regions: REGIONS, marketRegions: () => state.marketRegions, loadMarketRegions,
       getTypeIndex: async () => { if (!state.catalog && state.catalogReady) await state.catalogReady; return state.typeIndex; },
       resolveStructures: (ids) => resolveStructureNames(ids),
-      archive: Boolean(SERVER.kb), esiBase: ESI_BASE, datasource: SERVER.datasource, icon: (id) => `${IMAGE_BASE}/${id}/icon?size=32`,   // 蓝图没有 icon，图片加载失败时由 contracts.js 换成 /bp
+      archive: PC_ARCHIVE, server: SERVER.id, esiBase: ESI_BASE, datasource: SERVER.datasource, icon: (id) => `${IMAGE_BASE}/${id}/icon?size=32`,   // 蓝图没有 icon，图片加载失败时由 contracts.js 换成 /bp
       esiAuthFetch, esiAuthFetchPaged, hasScopeGroup, scopeNeededHtml,
       hasEsiToken: () => Boolean((state.esiToken || readEsiToken())?.access_token),
       tokenInfo: () => state.esiToken || readEsiToken(),
@@ -1388,7 +1390,7 @@ async function openPi() {
 // 模拟装配：模块与数据（约 450 KB 压缩后）首屏后空闲时预加载，或首次进入时加载
 let fittingLoading = null;
 function loadFittingModule() {
-  if (!fittingLoading) fittingLoading = import('./fitting.js?v=v375').then((m) => {
+  if (!fittingLoading) fittingLoading = import('./fitting.js?v=v376').then((m) => {
     m.initFitting({ addToCart, allChars,
       esc, formatNumber, formatISK, showToast, copyText, store, debounce, getMarketPriceMap, getInsurance, valuation, fetchESI,
       getCharacterSkills, getCharacterImplants, getCurrentShip, esiFetch: esiAuthFetch, getEsiToken: ensureEsiToken,
@@ -2498,9 +2500,9 @@ async function selectItem(typeId, { updateHash = true } = {}) {
   document.title = `${entry.type.name} · ${ECHOES ? 'EVE 手游资料' : 'EVE 市场总览'}`;
   renderBreadcrumb(entry.groupId);
   syncLossesTab(entry.groupId);
-  // 舰船可在装配页打开；公开合同存档只有宁静服有
+  // 舰船可在装配页打开；公开合同存档三个服都有
   $('fitShipBtn').hidden = rootGroupId(entry.groupId) !== SHIP_ROOT_GROUP;
-  $('contractSearchBtn').hidden = !SERVER.kb;
+  $('contractSearchBtn').hidden = !PC_ARCHIVE;
   if (state.contentTab === 'hubs') renderHubCompare($('hubsBody'), typeId);
   updateFavButton();
   pushRecent(typeId);
@@ -5739,7 +5741,7 @@ function fmtAttr(v, unit, units) {
 // 深渊装备估价（MutaMarket，经 kb_service 代理）：突变属性弹窗与估价页共用，首次用到时加载
 let abyssalLoading = null;
 function loadAbyssal() {
-  if (!abyssalLoading) abyssalLoading = import('./abyssal.js?v=v3').then((m) => {
+  if (!abyssalLoading) abyssalLoading = import('./abyssal.js?v=v4').then((m) => {
     m.initAbyssal({ esc, formatISK, formatNumber, resolveTypeNames, openDynamicItem });
     return m;
   }).catch((error) => { abyssalLoading = null; throw error; });
@@ -5849,7 +5851,9 @@ function bindAssetToolbar(region, tab = 'assets') {
 }
 
 // ===== 资产里的深渊装备估价：默认不估，点按钮后开启（记在本机）=====
-// 每件先看 MutaMarket 已有的估价（只读，不会导入），MutaMarket 没有的再用本站模型（kb_service AbyssalModel）
+// 每件先看 MutaMarket 已有的估价（只读，不会导入），MutaMarket 没有的再用本站模型（kb_service AbyssalModel）；
+// 晨曦 / 曙光只有本站模型（用本站读的国服公开合同训练，服务器按 server 选模型）
+const ABY_EST = Boolean(SERVER.kb) || SERVER.id === 'serenity' || SERVER.id === 'infinity';
 const ABY_ASSET_KEY = 'eve-abyss-assets';
 let abyAssetForce = null;   // 本次会话里点过的开关（无痕模式下 localStorage 不可用时也生效）
 const abyAssetOn = () => { if (abyAssetForce != null) return abyAssetForce; try { return localStorage.getItem(ABY_ASSET_KEY) === '1'; } catch { return false; } };
@@ -5865,7 +5869,7 @@ function estimateAbyssalAssets(list) {
       const chunk = todo.slice(i, i + 50);
       try {
         const r = await fetch('/api/v1/abyssal/estimate', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ items: chunk.map((a) => ({ type_id: a.type_id, item_id: a.item_id })) }) });
+          body: JSON.stringify({ items: chunk.map((a) => ({ type_id: a.type_id, item_id: a.item_id })), server: SERVER.id }) });
         const body = await r.json().catch(() => ({}));
         if (!r.ok) throw new Error(body.error?.message || 'HTTP ' + r.status);
         chunk.forEach((a, j) => abyEst.set(a.item_id, body.results?.[j] || { error: '无结果' }));
@@ -5891,7 +5895,7 @@ function abySummary(list) {
 }
 // 资产估值卡片网格里的一张：未开启时是按钮，开启后是合计
 function abyAssetCard(list) {
-  if (!IS_TQ || !SERVER.kb) return '';
+  if (!ABY_EST) return '';
   const s = abySummary(list);
   if (!s.items.length) return '';
   if (!abyAssetOn()) {
@@ -5912,7 +5916,8 @@ function abyAssetPill(a) {
   if (!x) return ' <span class="pill aby-est-pill">估价中…</span>';
   if (!x.value) return ` <span class="pill aby-est-pill is-none" title="${esc(x.error || '')}">无估价</span>`;
   const src = x.source === 'mutamarket' ? 'MutaMarket' : '本站模型';
-  const tip = x.source === 'mutamarket' ? 'MutaMarket 模型估价' : `本站模型估价${x.model ? `（${x.model.data_count} 条合同数据，R² ${x.model.r2.toFixed(2)}）` : ''}`;
+  const tip = x.source === 'mutamarket' ? 'MutaMarket 模型估价' : x.model?.scaled ? `本站模型估价（宁静服模型按本服比例 ×${x.model.scaled.ratio.toFixed(2)} 折算）`
+    : `本站模型估价${x.model ? `（${x.model.data_count} 条合同数据，R² ${x.model.r2.toFixed(2)}）` : ''}`;
   return ` <span class="pill aby-est-pill" title="${esc(tip)}">≈ ${formatISK(x.value)} · ${src}</span>`;
 }
 function bindAbyAssets(box) {

@@ -4,7 +4,8 @@
 // 粘贴物品链接估价；各类型价格模型统计。
 // 数据经本站击杀记录服务代理（kb_service.py 的 Abyssal）：/api/v1/abyssal/{types,list,modules/{id},appraise,models}。
 // 地址栏：#abyss（上次的类型）· #abyss/t/<类型>?筛选（与 /api/v1/abyssal/list 的参数相同，可收藏分享）· #abyss/m/<物品ID> · #abyss/appraise · #abyss/stats
-// 只有宁静服：价格来自宁静服合同。
+// 在售市场 / 装备详情只有宁静服（MutaMarket 的数据来自宁静服合同）。晨曦 / 曙光只有「物品链接估价」和「价格模型统计」：
+// 用本站模型（kb_service 用本站读的该服公开合同训练，/api/v1/abyssal/estimate、/estimator 带 server）。
 import { SERVER, IS_TQ } from './server.js?v=s4';
 import { skPage, skGrid } from './skeleton.js?v=v18';
 
@@ -14,6 +15,8 @@ let A;     // abyssal.js（共用的估价卡片、时间格式）
 const $ = (id) => document.getElementById(id);
 const esc = (s) => ctx.esc(s);
 const STORE_KEY = 'eve-abyss-v1';
+const CN = SERVER.id === 'serenity' || SERVER.id === 'infinity';
+const MUTA = IS_TQ && SERVER.kb;
 const DEFAULT_TYPE = 52227;   // 深渊损伤控制
 const ICON = (id, size = 64) => `https://images.evetech.net/types/${id}/icon?size=${size}`;
 
@@ -62,10 +65,22 @@ async function api(path, init) {
 }
 async function loadBase() {
   if (D.types) return;
-  const [r, dogma, mod] = await Promise.all([api('types'), ctx.dogmaNames(), ctx.loadAbyssal()]);
+  const [r, dogma, mod, est] = await Promise.all([api('types'), ctx.dogmaNames(), ctx.loadAbyssal(), CN ? api('estimator?server=' + SERVER.id) : null]);
   A = mod;
   D.dogma = dogma;
   D.types = r.types.map((t) => ({ ...t, cat: catOf(t.name) }));
+  if (CN) {
+    // 类型列表与属性范围仍取 MutaMarket（游戏数据，各服相同），模型换成该服的本站模型
+    // 本服还没有模型的类型借宁静服模型折算（est.scaled）：样本数仍显示本服的，R² / 误差是宁静模型的
+    const ms = new Map((est.models || []).map((m) => [m.type_id, m]));
+    const sc = new Map((est.scaled || []).map((m) => [m.type_id, m]));
+    for (const t of D.types) {
+      const m = ms.get(t.id) || sc.get(t.id);
+      t.model = m ? { data_count: ms.has(t.id) ? m.data_count : est.data?.[t.id] || 0, r2: m.r2, mae: m.mae, nmae: m.nmae, last_trained_at: new Date(m.trained_at * 1000).toISOString(),
+        scaled: ms.has(t.id) ? null : { ratio: m.ratio, n: m.n, own: m.own } }
+        : { data_count: est.data?.[t.id] || 0, r2: null };
+    }
+  }
   for (const t of D.types) D.byId.set(t.id, t);
   await names(D.types.map((t) => t.id));
 }
@@ -156,7 +171,7 @@ function cardHtml(m, big = false) {
 // ---------- 入口与路由 ----------
 // 预加载（modern-app.js：悬停导航按钮或常用页面空闲时调用），只取数据不渲染，打开页面时直接用
 export async function preload() {
-  if (!IS_TQ || !SERVER.kb) return;
+  if (!MUTA) return;
   await loadBase();
   if (S.items.length || (PRE_LIST && Date.now() - PRE_LIST.at < LIST_FRESH)) return;
   const q = new URLSearchParams({ type: D.byId.has(S.type) ? S.type : DEFAULT_TYPE, sort: 'date-added', order: 'desc' });
@@ -173,11 +188,12 @@ export async function showAbyss(hash) {
     main.dataset.ready = '1';
     bind();
   }
-  if (!IS_TQ || !SERVER.kb) {
+  if (!MUTA && !CN) {
     $('abyssSide').innerHTML = '';
     main.innerHTML = `<div class="empty-state"><p>深渊市场仅支持宁静服（数据来自 MutaMarket）</p></div>`;
     return;
   }
+  $('abyssSearch').closest('.search-box').hidden = CN;   // 国服没有在售市场，不用选类型
   if (!D.types) main.innerHTML = skPage({ tabs: 3, grid: 6 });
   try { await loadBase(); } catch (e) { main.innerHTML = `<div class="empty-state"><p>深渊数据载入失败：${esc(e.message)}</p></div>`; return; }
   route(hash || location.hash);
@@ -185,6 +201,7 @@ export async function showAbyss(hash) {
 
 function route(hash) {
   const m = /^#abyss(?:\/(t|m)\/(\d+)|\/(appraise|stats))?(?:\?(.*))?$/.exec(hash) || [];
+  if (CN) { S.view = m[3] || 'appraise'; render(); return; }   // 国服：只有链接估价与模型统计
   if (m[1] === 'm') { S.view = 'item'; openItem(Number(m[2])); }
   else if (m[3]) { S.view = m[3]; render(); }
   else {
@@ -217,7 +234,7 @@ function render() {
 // ---------- 侧边栏：页面切换 + 类型选择 ----------
 function renderSide() {
   const side = $('abyssSide');
-  const nav = [['market', '在售市场'], ['appraise', '物品链接估价'], ['stats', '价格模型统计']].map(([k, name]) =>
+  const nav = (CN ? [['appraise', '物品链接估价'], ['stats', '价格模型统计']] : [['market', '在售市场'], ['appraise', '物品链接估价'], ['stats', '价格模型统计']]).map(([k, name]) =>
     `<button class="ind-side-item${S.view === k || (k === 'market' && S.view === 'item') ? ' active' : ''}" data-abyss-nav="${k}"><span>${name}</span></button>`).join('');
   const q = S.search.trim().toLowerCase();
   const cats = new Map();
@@ -235,7 +252,7 @@ function renderSide() {
       `<button class="ind-side-item${t.id === cur && S.view !== 'stats' && S.view !== 'appraise' ? ' active' : ''}" data-abyss-type="${t.id}" title="${esc(t.name)}">
         <img src="${ICON(t.id, 32)}" alt="" width="20" height="20" loading="lazy"><span>${esc(nameOf(t.id, t.name))}</span></button>`).join('')}</div></details>`;
   }).join('');
-  side.innerHTML = `<div class="ind-side-nav">${nav}</div><div class="ind-side-section">${groups || '<p class="ind-side-empty">没有匹配的深渊类型</p>'}</div>`;
+  side.innerHTML = `<div class="ind-side-nav">${nav}</div>` + (CN ? '' : `<div class="ind-side-section">${groups || '<p class="ind-side-empty">没有匹配的深渊类型</p>'}</div>`);
 }
 
 // ---------- 在售市场 ----------
@@ -581,16 +598,17 @@ function statsHtml() {
   const rows = D.types.slice().sort((a, b) => (b.model?.data_count || 0) - (a.model?.data_count || 0)).map((t) => {
     const m = t.model;
     const ok = m && m.r2 != null;
-    return `<tr data-abyss-type="${t.id}"><td><div class="aby-src"><img src="${ICON(t.id, 32)}" alt="" width="20" height="20" loading="lazy">${esc(nameOf(t.id, t.name))}</div></td>
+    return `<tr${CN ? '' : ` data-abyss-type="${t.id}"`}><td><div class="aby-src"><img src="${ICON(t.id, 32)}" alt="" width="20" height="20" loading="lazy">${esc(nameOf(t.id, t.name))}</div></td>
       <td>${t.cat}</td><td class="num">${m ? ctx.formatNumber(m.data_count || 0) : '—'}</td>
-      <td class="num">${ok ? A.confidence(m.r2) : '<span class="text-muted">暂无模型</span>'}</td><td class="num">${ok ? m.r2.toFixed(3) : '—'}</td>
+      <td class="num">${ok ? (m.scaled ? `<span title="${esc(A.scaledTitle(m.scaled))}">${esc(A.scaledText(m.scaled))}</span>` : A.confidence(m.r2)) : '<span class="text-muted">暂无模型</span>'}</td><td class="num">${ok ? m.r2.toFixed(3) : '—'}</td>
       <td class="num">${ok ? Math.round(m.nmae) + '%' : '—'}</td><td class="num">${ok ? ctx.formatISK(m.mae) : '—'}</td><td class="num">${ok ? A.fmtTime(m.last_trained_at) : '—'}</td></tr>`;
   }).join('');
-  const withModel = D.types.filter((t) => t.model?.r2 != null).length;
+  const withModel = D.types.filter((t) => t.model?.r2 != null && !t.model.scaled).length;
+  const scaled = D.types.filter((t) => t.model?.scaled).length;
   return `<section class="pi-page aby-page">
-    <div class="pi-head"><h2 title="每种深渊装备一个随机森林模型，按真实单件合同成交价训练；R² 为类型整体拟合度，平均误差为预测平均偏差比例">价格模型统计</h2><span class="text-muted">${D.types.length} 种深渊装备，${withModel} 种有估价模型</span></div>
+    <div class="pi-head"><h2 title="${CN ? '本站模型：每种深渊装备一个随机森林，用本站收录的本服公开合同里单件出售的深渊装备训练（按挂牌价，到期前消失的当成交、权重加倍），从接入那天起积累，每 6 小时重训，至少 50 笔才建模；还不够的类型借宁静服模型按本服比例折算' : '每种深渊装备一个随机森林模型，按真实单件合同成交价训练'}；R² 为类型整体拟合度，平均误差为预测平均偏差比例">价格模型统计</h2><span class="text-muted">${D.types.length} 种深渊装备，${withModel} 种有估价模型${CN ? `，${scaled} 种按宁静模型折算` : ''}</span></div>
     <div class="pi-card">
-      <div class="table-scroll"><table class="pc-mini-table aby-table aby-stats"><thead><tr><th>深渊装备</th><th>分类</th><th class="num">成交样本</th><th class="num">可信度</th><th class="num">R²</th><th class="num">平均误差</th><th class="num">平均绝对误差</th><th class="num">训练时间</th></tr></thead><tbody>${rows}</tbody></table></div></div></section>`;
+      <div class="table-scroll"><table class="pc-mini-table aby-table aby-stats"><thead><tr><th>深渊装备</th><th>分类</th><th class="num">${CN ? '合同样本' : '成交样本'}</th><th class="num">可信度</th><th class="num">R²</th><th class="num">平均误差</th><th class="num">平均绝对误差</th><th class="num">训练时间</th></tr></thead><tbody>${rows}</tbody></table></div></div></section>`;
 }
 
 // ---------- 事件 ----------

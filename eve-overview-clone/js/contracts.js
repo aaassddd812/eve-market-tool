@@ -1,5 +1,6 @@
 // ===== 合同中心 =====
-// 公开合同：击杀记录服务的公开合同存档（/api/kb/contracts，宁静服）。EVE Ref 每 30 分钟抓一次全服公开合同，服务逐份比对：
+// 公开合同：击杀记录服务的公开合同存档（/api/kb/contracts，国服带 server=）。宁静服由 EVE Ref 每 30 分钟抓一次全服公开合同，
+//   晨曦 / 曙光由服务自己每 30 分钟按星域读一遍网易 ESI（从接入那天起收录；玩家建筑里的合同只知道星域），服务逐份比对：
 //   在售 = 最新快照里还在；推测成交 = 到期前消失（物品交换 / 快递为被接，拍卖为一口价；发起人手动删除也会这样，无法区分）或拍卖到期有出价；
 //   过期 = 到期后消失且没人出价；撤单重发 = 同一发起人在同一份快照里发了物品完全相同的新合同。
 // 我的合同（绑定 ESI）：个人 /characters/{id}/contracts/，军团 /corporations/{id}/contracts/（「军团合同」权限）。
@@ -61,6 +62,7 @@ export function initContracts(context) {
 }
 const save = () => ctx.store.setJSON(KEY, { tab: S.tab, type: S.type, regions: S.regions, fav: S.favRegions });
 const isPublic = (tab = S.tab) => PUBLIC_TABS.some(([k]) => k === tab);
+const srvQs = (sep) => (ctx.server && ctx.server !== 'tq' ? sep + 'server=' + ctx.server : '');
 
 // ---------------- 小工具
 function ago(iso) {
@@ -80,11 +82,20 @@ function left(iso) {
 const fmtTime = (iso) => (iso ? new Date(iso).toLocaleString('zh-CN', { hour12: false, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '');
 const typeName = (id) => S.types.get(id) || ctx.typeName?.(id) || 'Type ' + id;
 const nameOf = (id) => S.names.get(id) || (id ? '#' + id : '—');
+// 位置名：曙光重新排布过，部分空间站不在官方中文表里（显示「位置 #ID」），这些和发起人一起向 ESI 查名称（fillNames）
+function locName(id) {
+  const n = ctx.locationName(id);
+  if (/^位置 #/.test(n)) { const e = S.names.get(Number(id)); if (e && !e.startsWith('#')) return e; }
+  return n;
+}
+const unnamedLocs = (list) => list.flatMap((c) => [c.location_id ?? c.start_location_id, c.end_location_id]).filter((id) => id && id < 1e12 && !ctx.officialName(id));
 function place(c) {
   const loc = c.location_id ?? c.start_location_id;
-  const n = loc ? ctx.locationName(loc) : '';
+  const n = loc ? locName(loc) : '';
   if (n && !/^\d+$/.test(n) && !n.startsWith('#') && !/^(建筑|位置) ?\d+/.test(n)) return n;
-  return c.system_id ? (ctx.officialName(c.system_id) || '星系 ' + c.system_id) + ' · 玩家建筑' : (n || '—');
+  if (c.system_id) return (ctx.officialName(c.system_id) || '星系 ' + c.system_id) + ' · 玩家建筑';
+  // 国服存档：玩家建筑里的合同 ESI 只给星域
+  return c.region_id && loc > 1e12 ? (ctx.officialName(c.region_id) || '星域 ' + c.region_id) + ' · 玩家建筑' : (n || '—');
 }
 // 价格列：物品交换为价格（收购合同为报酬）；拍卖为最高出价 / 起拍价；快递为报酬
 function priceOf(c) {
@@ -143,6 +154,7 @@ async function loadPublic(more) {
   if (S.order === 'asc') p.set('order', 'asc');
   try {
     if (S.itemIds && !S.itemIds.length) throw new Error('没有找到名称包含「' + S.item + '」的物品');
+    if (ctx.server && ctx.server !== 'tq') p.set('server', ctx.server);
     const r = await fetch('/api/kb/contracts?' + p);
     const data = await r.json();
     if (!r.ok) throw new Error(data.error || 'HTTP ' + r.status);
@@ -151,7 +163,7 @@ async function loadPublic(more) {
     S.total = data.total; S.counts = data.counts || {}; S.snapshot = data.snapshot; S.sold = data.sold || null;
     const ids = data.list.flatMap((c) => (c.items || []).map((i) => i[0]).concat(c.main_type || []));
     await Promise.all([fillTypes(ids), ctx.loadNpcNames?.()]);
-    fillNames(data.list.map((c) => c.issuer_id)).then((changed) => { if (changed && seq === S.seq) renderBody(); });
+    fillNames(data.list.map((c) => c.issuer_id).concat(unnamedLocs(data.list))).then((changed) => { if (changed && seq === S.seq) renderBody(); });
   } catch (error) {
     if (seq !== S.seq) return;
     S.error = error.message;
@@ -214,7 +226,7 @@ function publicRows() {
     const time = c.status === 'open' ? `<span>${esc(ago(c.issued))}</span><span class="cell-sub">${esc(left(c.expires))}</span>`
       : `<span>${esc(ago(c.ended))}</span><span class="cell-sub"><span>发布于</span> <span>${esc(ago(c.issued))}</span></span>`;
     return rowHtml(c, {
-      attr: `data-ct="${c.contract_id}"`, price, priceSub, time, value: c.value || 0, valueTip: '价格为估值（吉他中间价）的百分比',
+      attr: `data-ct="${c.contract_id}"`, price, priceSub, time, value: c.value || 0, valueTip: `价格为估值（${ctx.server === 'infinity' ? '索巴色基' : '吉他'}中间价）的百分比`,
       status: S.tab !== c.status ? `<span class="pill">${esc(STATUS_ZH[c.status] || c.status)}</span>` : '',
       place: `<span>${esc(place(c))}</span><span class="cell-sub">${ST.badge(ST.entById(c.issuer_id))}${esc(nameOf(c.issuer_id))}${c.for_corp ? ' · <span>军团</span>' : ''}</span>`
     });
@@ -269,6 +281,7 @@ async function loadEsi(kind, force) {
     list.sort((a, b) => new Date(b.date_issued) - new Date(a.date_issued));
     put({ list });
     await Promise.all([fillNames(list.flatMap((c) => [c.issuer_id, c.acceptor_id, c.assignee_id])), ctx.loadNpcNames?.()]);
+    await fillNames(unnamedLocs(list));
     const structs = [...new Set(list.map((c) => c.start_location_id).filter((id) => id > 1e12))];
     if (structs.length) ctx.resolveStructures(structs).then(() => renderBody()).catch(() => {});
   } catch (error) {
@@ -381,7 +394,7 @@ function esiRow(c, d = esiCalc(c)) {
     attr: `data-ct-esi="${c.contract_id}"`, price, priceSub, value, valueSub,
     valueTip: `价格为估值（${P.hub || '吉他'}中间价）的百分比`,
     status: `<span class="pill status-${st}">${esc(label)}</span>`,
-    place: `<span>${esc(ctx.locationName(c.start_location_id))}</span>${end ? `<span class="cell-sub">→ ${esc(ctx.locationName(end))}</span>` : ''}`
+    place: `<span>${esc(locName(c.start_location_id))}</span>${end ? `<span class="cell-sub">→ ${esc(locName(end))}</span>` : ''}`
       + `<span class="cell-sub">${ST.badge(ST.entById(c.issuer_id))}${esc(nameOf(c.issuer_id))}${c.for_corporation ? ' · <span>代表军团</span>' : ''} · <span>${esc(AVAIL_ZH[c.availability] || c.availability)}</span>${c.assignee_id && c.availability !== 'public' ? ' → ' + esc(nameOf(c.assignee_id)) : ''}</span>`,
     time: `<span>${esc(ago(c.date_issued))}</span><span class="cell-sub">${c.status === 'outstanding' ? esc(left(c.date_expired)) : esc(fmtTime(c.date_completed || c.date_accepted || c.date_expired))}</span>`
   });
@@ -583,14 +596,14 @@ async function openPublic(id) {
   $('ctTitle').setAttribute('translate', 'yes');
   $('ctDetail').innerHTML = '<div class="pi-loading">读取合同…</div>';
   try {
-    const r = await fetch('/api/kb/contracts/' + id);
+    const r = await fetch('/api/kb/contracts/' + id + srvQs('?'));
     const c = await r.json();
     if (!r.ok) throw new Error(r.status === 404 ? '存档里没有这份合同' : c.error || 'HTTP ' + r.status);
     let bids = null;
     if (c.type === 'auction' && c.status === 'open') {
       bids = await fetch(`${ctx.esiBase}/contracts/public/bids/${id}/?datasource=${ctx.datasource}`).then((x) => (x.status === 204 ? [] : x.ok ? x.json() : null)).catch(() => null);
     }
-    await Promise.all([fillNames([c.issuer_id, c.issuer_corp]), fillTypes(c.items.map((i) => i.type_id))]);
+    await Promise.all([fillNames([c.issuer_id, c.issuer_corp, ...unnamedLocs([c])]), fillTypes(c.items.map((i) => i.type_id))]);
     S.detail = { kind: 'public', c, items: c.items, bids };
     renderDetail(S.detail);
   } catch (error) {
@@ -609,7 +622,7 @@ async function openEsi(c) {
     if (P.got.get(c.contract_id)?.error) P.got.delete(c.contract_id);
     const got = await fetchParts(c);
     const items = got.items || [], bids = got.bids ?? null;
-    await Promise.all([fillNames([c.issuer_id, c.issuer_corporation_id, c.acceptor_id, c.assignee_id]), fillTypes(items.map((i) => i.type_id))]);
+    await Promise.all([fillNames([c.issuer_id, c.issuer_corporation_id, c.acceptor_id, c.assignee_id, ...unnamedLocs([c])]), fillTypes(items.map((i) => i.type_id))]);
     S.detail = { kind: 'esi', c, items, bids };
     renderDetail(S.detail);
   } catch (error) {
@@ -650,8 +663,8 @@ async function renderDetail(d) {
     kv('发起人', ST.badge(ST.entById(c.issuer_id)) + esc(nameOf(c.issuer_id)) + (pub && c.for_corp ? '<span>（代表军团）</span>' : '')) +
     kv('发起军团', esc(nameOf(pub ? c.issuer_corp : c.issuer_corporation_id))) +
     (pub ? '' : kv('指派对象', c.assignee_id ? esc(nameOf(c.assignee_id)) : '') + kv('接受人', c.acceptor_id ? esc(nameOf(c.acceptor_id)) : '')) +
-    kv(c.type === 'courier' ? '起点' : '地点', esc(pub ? place(c) : ctx.locationName(loc))) +
-    kv('终点', end ? esc(ctx.locationName(end)) : '') +
+    kv(c.type === 'courier' ? '起点' : '地点', esc(pub ? place(c) : locName(loc))) +
+    kv('终点', end ? esc(locName(end)) : '') +
     kv('完成期限', c.type === 'courier' && (c.days || c.days_to_complete) ? (c.days || c.days_to_complete) + ' 天' : '') +
     kv('体积', c.volume ? formatNumber(Math.round(c.volume)) + ' m³' : '') +
     kv('发布时间', esc(fmtTime(issued))) + kv('到期时间', esc(fmtTime(expires))) +

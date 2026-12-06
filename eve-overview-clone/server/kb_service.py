@@ -115,6 +115,7 @@ import smtplib
 import socket
 import sqlite3
 import ssl
+import statistics
 import sys
 import tarfile
 import threading
@@ -251,6 +252,8 @@ ABYSSAL_FEATURES = {
 }
 ABYSSAL_MIN_ROWS = 50          # 至少 50 条数据才训练（与 MutaMarket 相同）
 ABYSSAL_TRAIN_EVERY = 6 * 3600
+ABYSSAL_SCALE_MIN = 10         # 国服借宁静服模型折算：本服合计至少 10 条数据才折算
+ABYSSAL_SCALE_K = 5            # 各类型的比例向合计比例收缩：按 (n × 本类型 + K × 合计) / (n + K) 混合（对数），样本少的类型基本跟合计走
 ABYSSAL_SORTS = {"price", "value", "fraction", "contract-date", "date-added"}
 ABYSSAL_META_GROUPS = {"t1", "t2", "storyline", "faction", "officer", "deadspace"}
 ABYSSAL_FLAGS = {"goldbar", "brownbar", "diamondbar", "item-exchange", "auction", "no-multi-item-contracts", "contracts-only", "in-jita", "without-other-items"}
@@ -4852,11 +4855,18 @@ class Abyssal:
         self.missing = collections.OrderedDict()     # 对方没有的 item_id -> 时间（10 分钟内不重复问）
         self.lists = collections.OrderedDict()       # 上游路径 -> (时间, 结果)
         self.types_at, self.types_list = 0, []
+        self.models = {}                             # 各服务器的本站模型：宁静服用 EVE Ref 快照，国服用自己读的公开合同（EsiContractArchive）
 
     @staticmethod
     def check_server(server):
         if (server or "tq") != "tq":
-            raise ValueError("深渊估价只支持宁静服（MutaMarket 的价格来自宁静服合同）")
+            raise ValueError("深渊市场只支持宁静服（MutaMarket 的价格来自宁静服合同）；国服只有本站模型估价")
+
+    def model_for(self, server):
+        m = self.models.get(server or "tq") or (getattr(self, "model", None) if (server or "tq") == "tq" else None)
+        if m is None:
+            raise ValueError("server 只能是 " + " / ".join(self.models or ["tq"]))
+        return m
 
     def upstream(self, path, body=None):
         data = json.dumps(body).encode() if body is not None else None
@@ -5223,11 +5233,16 @@ def fit_abyssal(X, y):
 
 
 class AbyssalModel:
-    def __init__(self, store):
+    def __init__(self, store, base=None):
         self.store = store
         self.lock = threading.Lock()
         self.models = {}       # type_id -> (Forest, stats)
         self.trained_at = 0
+        # 国服：单件深渊合同太少，大多数类型攒不够 ABYSSAL_MIN_ROWS 条。没有本服模型的类型借宁静服模型（base）估价，
+        # 再乘本服比例——本服单件合同价 ÷ 宁静服模型对同一件的估价，取对数中位数（疑似成交权重加倍），
+        # 各类型自己的比例按条数向合计比例收缩（ABYSSAL_SCALE_K）；有了本服模型就用本服的
+        self.base = base
+        self.scale = {}        # type_id -> (比例, 条数)；键 0 为全部类型合计
         try:
             import numpy  # noqa: F401
             self.enabled = True
@@ -5236,6 +5251,8 @@ class AbyssalModel:
             log.warning("没有 numpy：本站深渊估价模型不可用")
         if self.enabled:
             self.load()
+            if base:
+                threading.Thread(target=self.calibrate, daemon=True).start()
 
     def load(self):
         import pickle
@@ -5246,8 +5263,9 @@ class AbyssalModel:
                 log.warning("深渊模型 %s 读取失败", type_id)
 
     # ---- 训练数据：每份合同快照调用一次
-    def ingest(self, rows, now):
-        """rows: [(contract_id, item_id, type_id, source, mutator, price, issued, expires, attrs dict)]"""
+    def ingest(self, rows, now, complete=None):
+        """rows: [(contract_id, item_id, type_id, source, mutator, price, issued, expires, attrs dict)]
+        complete：这份快照是否完整（不完整时不判断谁消失了）；不给时按条数猜（宁静服 EVE Ref 快照）"""
         conn = self.store.conn()
         now = int(now)
         conn.executemany(
@@ -5255,14 +5273,14 @@ class AbyssalModel:
                VALUES(?,?,?,?,?,?,?,?,?,?,0,?)
                ON CONFLICT(contract_id) DO UPDATE SET price = excluded.price, last_seen = excluded.last_seen, gone = 0""",
             [(c, i, t, s, m, p, iss, exp, now, now, json.dumps(a, separators=(",", ":"))) for c, i, t, s, m, p, iss, exp, a in rows])
-        if len(rows) > 500:   # 快照不完整时不判断谁消失了
+        if (len(rows) > 500) if complete is None else complete:   # 快照不完整时不判断谁消失了
             conn.execute("UPDATE abyssal_contracts SET gone = CASE WHEN expires > last_seen + 3600 THEN 1 ELSE 2 END WHERE gone = 0 AND last_seen < ?", (now,))
         conn.execute("DELETE FROM abyssal_contracts WHERE last_seen < ?", (now - 180 * 86400,))
         # 属性顺便存进单件缓存
         conn.executemany("INSERT OR IGNORE INTO abyssal_dyn(item_id, type_id, source_type_id, mutator_type_id, attrs) VALUES(?,?,?,?,?)",
                          [(i, t, s, m, json.dumps(a, separators=(",", ":"))) for c, i, t, s, m, p, iss, exp, a in rows])
         conn.commit()
-        log.info("深渊模型训练数据：本次 %d 份单件合同", len(rows))
+        log.info("深渊模型训练数据（%s）：本次 %d 份单件合同", self.store.server, len(rows))
         if self.enabled and time.time() - self.trained_at > ABYSSAL_TRAIN_EVERY:
             self.trained_at = time.time()
             threading.Thread(target=self.train_all, daemon=True).start()
@@ -5322,13 +5340,61 @@ class AbyssalModel:
                     ok += self.train_type(type_id, pool)
                 except Exception:
                     log.exception("深渊模型 %s 训练失败", type_id)
-        log.info("深渊模型：%d / %d 种已训练，用时 %.0f 秒", ok, len(ABYSSAL_FEATURES), time.time() - t0)
+        log.info("深渊模型（%s）：%d / %d 种已训练，用时 %.0f 秒", self.store.server, ok, len(ABYSSAL_FEATURES), time.time() - t0)
+        if self.base:
+            self.calibrate()
+
+    def calibrate(self):
+        """国服折算比例：本服单件合同价 ÷ 宁静服模型估价"""
+        try:
+            rows = self.store.conn().execute(
+                "SELECT type_id, price, gone, attrs FROM abyssal_contracts WHERE gone IN (0, 1) AND price >= 100000").fetchall()
+            by = collections.defaultdict(list)
+            for t, price, gone, attrs in rows:
+                if t in ABYSSAL_FEATURES:
+                    by[t].append((price, gone, json.loads(attrs)))
+            per, every, scale = {}, [], {}
+            for t, lst in by.items():
+                preds = self.base.predict_many(t, [a for _, _, a in lst])
+                if preds is None:
+                    continue
+                logs = [math.log(p / q) for (p, g, _), q in zip(lst, preds) if q > 0 for _ in range(2 if g == 1 else 1)]
+                if logs:
+                    per[t] = (statistics.median(logs), len(logs))
+                    every += logs
+            if len(every) >= ABYSSAL_SCALE_MIN:
+                g = statistics.median(every)
+                scale[0] = (math.exp(g), len(every))
+                for t, (m, n) in per.items():
+                    scale[t] = (math.exp((n * m + ABYSSAL_SCALE_K * g) / (n + ABYSSAL_SCALE_K)), n)
+            with self.lock:
+                self.scale = scale
+            log.info("深渊模型（%s）宁静折算：合计 %s，%d 种有本服数据", self.store.server,
+                     "×%.2f（%d 条）" % scale[0] if 0 in scale else "数据不足", len(scale) - (0 in scale))
+        except Exception:
+            log.exception("深渊模型折算比例（%s）失败", self.store.server)
+
+    def predict_many(self, type_id, attrs_list):
+        import numpy as np
+        with self.lock:
+            m = self.models.get(type_id)
+        if not m or not attrs_list:
+            return None
+        feats = ABYSSAL_FEATURES[type_id]
+        X = np.array([[float(a.get(str(f), a.get(f, 0.0))) for f in feats] for a in attrs_list])
+        return np.expm1(m[0].predict(X))
 
     def predict(self, type_id, attrs):
         import numpy as np
         with self.lock:
             m = self.models.get(type_id)
+            s = self.scale.get(type_id) or self.scale.get(0)
         if not m:
+            if self.base and s:
+                v, st = self.base.predict(type_id, attrs)
+                if v is not None:
+                    k, n = s
+                    return v * k, {**st, "mae": st["mae"] * k, "scaled": {"ratio": k, "n": n, "own": type_id in self.scale}}
             return None, None
         forest, stats = m
         x = np.array([[float(attrs.get(f, attrs.get(str(f), 0.0))) for f in ABYSSAL_FEATURES[type_id]]])
@@ -5339,8 +5405,17 @@ class AbyssalModel:
         with self.lock:
             rows = [{"type_id": t, **s} for t, (_, s) in sorted(self.models.items())]
         counts = dict(self.store.conn().execute("SELECT type_id, COUNT(*) FROM abyssal_contracts WHERE gone IN (0, 1) GROUP BY type_id").fetchall())
-        return {"enabled": self.enabled, "models": rows, "data": {str(k): v for k, v in counts.items()},
-                "features": {str(k): list(v) for k, v in ABYSSAL_FEATURES.items()}}
+        out = {"enabled": self.enabled, "models": rows, "data": {str(k): v for k, v in counts.items()},
+               "features": {str(k): list(v) for k, v in ABYSSAL_FEATURES.items()}}
+        if self.base:
+            # 国服：没有本服模型、借宁静服模型折算的类型
+            with self.lock:
+                scale, own = dict(self.scale), set(self.models)
+                base = {t: st for t, (_, st) in self.base.models.items()}
+            out["scaled"] = [{"type_id": t, **{k: st[k] for k in ("data_count", "r2", "nmae", "trained_at")}, "mae": st["mae"] * (scale.get(t) or scale[0])[0],
+                              "ratio": (scale.get(t) or scale[0])[0], "n": (scale.get(t) or scale[0])[1], "own": t in scale}
+                             for t, st in sorted(base.items()) if t not in own and (t in scale or 0 in scale)]
+        return out
 
     # ---- 单件属性：本站缓存 → ESI
     def dynamic(self, type_id, item_id):
@@ -5348,7 +5423,7 @@ class AbyssalModel:
         if row:
             return {"type_id": row[0], "source_type_id": row[1], "mutator_type_id": row[2], "attrs": json.loads(row[3])}
         try:
-            d, _ = get_json(f"{ESI}/dogma/dynamic/items/{type_id}/{item_id}/", timeout=20, retries=2)
+            d, _ = get_json(self.store.esi_url(f"/dogma/dynamic/items/{type_id}/{item_id}/"), timeout=20, retries=2)
         except urllib.error.HTTPError as e:
             if e.code in (400, 404):
                 raise KeyError("ESI 读不到这件装备的突变属性")
@@ -5362,13 +5437,15 @@ class AbyssalModel:
 
 
 def abyssal_estimate(abyssal, model, body):
-    """POST /api/v1/abyssal/estimate {items: [{type_id, item_id} | {type_id, attrs: {属性ID: 值}}], mutamarket: true}
-    每件：有 item_id 时先看 MutaMarket（只读，不导入），没有估价再用本站模型；只给属性时直接用本站模型"""
+    """POST /api/v1/abyssal/estimate {items: [{type_id, item_id} | {type_id, attrs: {属性ID: 值}}], mutamarket: true, server}
+    每件：有 item_id 时先看 MutaMarket（只读，不导入），没有估价再用本站模型；只给属性时直接用本站模型。
+    server=serenity / infinity：用该服自己的本站模型（国服公开合同训练），不查 MutaMarket，item_id 的属性读网易 ESI"""
     items = body.get("items")
     if not isinstance(items, list) or not 0 < len(items) <= 50:
         raise ValueError("items 应为 1 ~ 50 件")
-    use_muta = body.get("mutamarket", True) is not False
-    abyssal.check_server(body.get("server"))
+    server = body.get("server") or "tq"
+    model = abyssal.model_for(server) if server != "tq" else model
+    use_muta = server == "tq" and body.get("mutamarket", True) is not False
 
     def one(it):
         try:
@@ -5393,7 +5470,8 @@ def abyssal_estimate(abyssal, model, body):
                 except (KeyError, RuntimeError):
                     pass
             try:
-                attrs = model.dynamic(type_id, item_id)["attrs"]
+                dyn = model.dynamic(type_id, item_id)
+                attrs, out["source_type_id"] = dyn["attrs"], dyn.get("source_type_id")
             except KeyError as e:
                 return {**out, "error": str(e.args[0])}
             except Exception:
@@ -5407,7 +5485,7 @@ def abyssal_estimate(abyssal, model, body):
         value, stats = model.predict(type_id, attrs)
         if value is None:
             return {**out, "value": None, "source": "model", "error": "该类型数据不足，暂无本站模型"}
-        return {**out, "value": value, "source": "model", "model": {k: stats[k] for k in ("data_count", "sold", "listed", "r2", "mae", "nmae", "trained_at")}}
+        return {**out, "value": value, "source": "model", "model": {k: stats[k] for k in ("data_count", "sold", "listed", "r2", "mae", "nmae", "trained_at", "scaled") if k in stats}}
 
     with concurrent.futures.ThreadPoolExecutor(4) as pool:
         return {"results": list(pool.map(one, items))}
@@ -6585,17 +6663,22 @@ class ContractArchive:
                     cid, amt = int(b["contract_id"]), float(b["amount"] or 0)
                     n, top = bids.get(cid, (0, 0))
                     bids[cid] = (n + 1, max(top, amt))
-            open_ids = [cid for cid, st in self.status.items() if st == "open"]
-            # 抓取不完整的快照（合同数骤降）不判断消失，避免把大批合同误记为成交
-            partial = len(open_ids) > 5000 and len(snap) < len(open_ids) * 0.85
-            new = [cid for cid in snap if cid not in self.status]
-            new_set = set(new)
+            new_set = {cid for cid in snap if cid not in self.status}
             items = collections.defaultdict(list)
-            if new:
+            if new_set:
                 for it in rows("contract_items.csv"):
                     cid = int(it["contract_id"])
                     if cid in new_set:
                         items[cid].append(it)
+        self.apply(snap, bids, items, ts, started)
+
+    def apply(self, snap, bids, items, ts, started, partial=False):
+        """一份快照入库。snap：合同 ID -> 合同（EVE Ref contracts.csv 的字段，布尔值为 "true" / "false"）；
+        bids：合同 ID -> (出价次数, 最高出价)；items：新合同的物品（contract_items.csv 的字段）；partial：读取不完整，不判断消失"""
+        open_ids = [cid for cid, st in self.status.items() if st == "open"]
+        # 抓取不完整的快照（合同数骤降）不判断消失，避免把大批合同误记为成交
+        partial = partial or (len(open_ids) > 5000 and len(snap) < len(open_ids) * 0.85)
+        new = [cid for cid in snap if cid not in self.status]
         num = lambda r, k: float(r.get(k) or 0)
         intv = lambda v: int(float(v)) if v not in (None, "") else None
         c = self.conn()
@@ -6612,7 +6695,7 @@ class ContractArchive:
                     tid, qty = int(it["type_id"]), int(it["quantity"] or 1)
                     inc = it["is_included"] == "true"
                     bpc = it.get("is_blueprint_copy") == "true"
-                    v = 0.0 if bpc else self.store.price(tid) * qty
+                    v = 0.0 if bpc else self.value_price(tid) * qty
                     if inc:
                         value += v
                         if v > best:
@@ -6681,8 +6764,9 @@ class ContractArchive:
         self.state["snapshot"] = iso(ts)
         self.state["processed"] += 1
         kinds = collections.Counter(v[0] for v in ended.values())
-        log.info("公开合同快照 %s：%d 份在售，新增 %d，结束 %s%s（%.1f 秒）", iso(ts), len(snap), len(new),
+        log.info("公开合同快照（%s）%s：%d 份在售，新增 %d，结束 %s%s（%.1f 秒）", self.store.server, iso(ts), len(snap), len(new),
                  dict(kinds) or 0, "，快照不完整未判断消失" if partial else "", time.time() - started)
+        return new
 
     # ---------------- 查询
     @staticmethod
@@ -6786,6 +6870,247 @@ class ContractArchive:
 
     def info(self, q=None):
         return {**self.state, "counts": self.summary()}
+
+    def value_price(self, tid):
+        return self.store.price(tid)
+
+
+# ---------------------------------------------------------------- 国服公开合同存档
+# EVE Ref 只抓宁静服。晨曦 / 曙光由这里自己读网易 ESI：每个星域的 /contracts/public/{region}/（缓存 30 分钟、每页 1000 份），
+# 新合同再读一次物品，在售拍卖读出价，拼成和 EVE Ref 快照一样的字段交给 ContractArchive.apply 比对（成交 / 过期 / 撤单重发的判断都一样）。
+# 星域里各页的 Last-Modified 不一致（读到一半缓存刷新了，合同会在页间错位）就整个星域重读；仍有星域读不到时这一轮不判断消失。
+# 星系：NPC 空间站按星图换算；玩家建筑里的合同 ESI 只给星域。估值用该服交易中心价格（各服自己的 Store）。
+# 顺带把「只卖一件深渊装备」的物品交换合同交给该服的深渊估价模型（AbyssalModel）当训练数据，和宁静服用 EVE Ref 快照的做法相同。
+# 请求按 PCN_GAP 限速（晨曦、曙光两个存档的所有线程合计，网易 ESI 是同一个出口），网易 ESI 的错误额度剩得少时整体暂停到额度重置。
+PCN_GAP = 0.12          # 约 8 次 / 秒（两个国服合计）
+PCN_THREADS = 6
+PCN_EVERY = 30 * 60
+
+
+class EsiGone(Exception):
+    """合同已不在（403 / 404）"""
+
+
+class EsiContractArchive(ContractArchive):
+    gap_lock, gap_next = threading.Lock(), [0.0]     # 两个国服共用的限速
+
+    def __init__(self, store, path, keep_days, map_data):
+        super().__init__(store, path, 0, keep_days)
+        self.server = store.server
+        self.st_sys = {st: x[0] for x in map_data["systems"] if len(x) > 11 and isinstance(x[11], list) for st in x[11]}
+        self.map_regions = sorted(r[0] for r in map_data["regions"])
+        self.regions, self.regions_at = [], 0
+        self.aby = {}          # 在售的单件深渊装备合同：合同 ID -> (物品 ID, 类型 ID)
+        self.gone_items = {}   # 列表里有、读物品却 403 / 404 的新合同：合同 ID -> 连续次数（3 次后不带物品收进来，免得每轮都耗错误额度）
+        try:
+            self.aby = {cid: (item, tid) for cid, item, tid in store.conn().execute("SELECT contract_id, item_id, type_id FROM abyssal_contracts WHERE gone = 0")}
+        except sqlite3.Error:
+            pass
+
+    def value_price(self, tid):
+        # 国服很多物品没有全服均价：卖单比收单高 10 倍以上（多是天价挂单）时按收单价估，不取中间价（涂装等能差出几千倍）
+        p = self.store.prices.get(tid)
+        if p and p[0] and p[1] and p[0] > p[1] * 10 and not p[2]:
+            return p[1]
+        return self.store.price(tid)
+
+    def loop(self):
+        time.sleep(30)         # 先让该服的交易中心价格读好（新合同估值要用）
+        while True:
+            nxt = time.time() + PCN_EVERY
+            try:
+                nxt = self.crawl()
+            except Exception:
+                log.exception("国服公开合同（%s）读取失败", self.server)
+            time.sleep(max(300, nxt - time.time()))
+
+    # ---- ESI
+    def throttle(self):
+        with self.gap_lock:
+            now = time.time()
+            slot = max(self.gap_next[0], now)
+            self.gap_next[0] = slot + PCN_GAP
+        if slot > now:
+            time.sleep(slot - now)
+
+    def guard(self, headers):
+        """错误额度剩不到 15 次：所有线程停到额度重置"""
+        try:
+            remain = int(headers.get("X-ESI-Error-Limit-Remain"))
+            reset = int(headers.get("X-ESI-Error-Limit-Reset") or 60)
+        except (TypeError, ValueError, AttributeError):
+            return
+        if remain < 15:
+            with self.gap_lock:
+                self.gap_next[0] = max(self.gap_next[0], time.time() + reset + 1)
+            log.warning("网易 ESI 错误额度只剩 %d（%s 公开合同），暂停 %d 秒", remain, self.server, reset + 1)
+
+    def esi(self, path, **params):
+        """(数据, 响应头)；204 时数据为 None；合同已不在抛 EsiGone"""
+        self.throttle()
+        try:
+            data, headers = get_json(self.store.esi_url(path, **params), timeout=30, retries=3, fatal=(400, 403, 404))
+        except urllib.error.HTTPError as e:
+            self.guard(e.headers)
+            if e.code in (403, 404):
+                raise EsiGone()
+            raise
+        self.guard(headers)
+        return data, headers
+
+    def region_ids(self):
+        if not self.regions or time.time() - self.regions_at > 86400:
+            try:
+                d, _ = self.esi("/universe/regions/")
+                if d:
+                    self.regions, self.regions_at = sorted(r for r in d if r < 12000000), time.time()   # 不含深渊 / 虚空星域
+            except Exception as e:
+                log.warning("国服星域列表（%s）读取失败：%s", self.server, e)
+        return self.regions or self.map_regions
+
+    def region(self, rid):
+        """一个星域的全部在售合同：(合同列表, 缓存到期时间)；读不全返回 None"""
+        for attempt in range(3):
+            try:
+                data, h = self.esi(f"/contracts/public/{rid}/")
+            except EsiGone:
+                return [], None
+            except Exception:
+                time.sleep(5)
+                continue
+            out, lm, ok = list(data or []), h.get("Last-Modified"), True
+            for page in range(2, int(h.get("X-Pages") or 1) + 1):
+                try:
+                    d, h2 = self.esi(f"/contracts/public/{rid}/", page=page)
+                except Exception:
+                    ok = False
+                    break
+                if h2.get("Last-Modified") != lm:      # 读到一半缓存刷新了
+                    ok = False
+                    break
+                out += d or []
+            if ok:
+                return out, h.get("Expires")
+            time.sleep(5)
+        return None
+
+    def contract_items(self, cid):
+        """新合同的物品；读不到（网络错误）或合同已不在返回 None，这一轮先不收"""
+        out, page, pages = [], 1, 1
+        try:
+            while page <= pages:
+                d, h = self.esi(f"/contracts/public/items/{cid}/", page=page)
+                if not d:
+                    break
+                out += d
+                pages = int(h.get("X-Pages") or 1)
+                page += 1
+        except EsiGone:
+            n = self.gone_items.get(cid, 0) + 1
+            self.gone_items[cid] = n
+            if n < 3:
+                return None
+            out = []
+        except Exception:
+            return None
+        self.gone_items.pop(cid, None)
+        tf = lambda v: "true" if v else "false"
+        return [{**it, "is_included": tf(it.get("is_included")), "is_blueprint_copy": tf(it.get("is_blueprint_copy"))} for it in out]
+
+    def contract_bids(self, cid):
+        try:
+            d, _ = self.esi(f"/contracts/public/bids/{cid}/")
+        except Exception:
+            return None
+        return (len(d), max(float(b.get("amount") or 0) for b in d)) if d else None
+
+    # ---- 一轮
+    def crawl(self):
+        started = time.time()
+        first = not self.status
+        regions = self.region_ids()
+        snap, failed, biggest = {}, [], (0, None)
+        with concurrent.futures.ThreadPoolExecutor(PCN_THREADS) as pool:
+            for rid, res in zip(regions, pool.map(self.region, regions)):
+                if res is None:
+                    failed.append(rid)
+                    continue
+                lst, expires = res
+                for c in lst:
+                    snap[int(c["contract_id"])] = {**c, "for_corporation": "true" if c.get("for_corporation") else "false",
+                                                   "region_id": rid, "system_id": self.st_sys.get(c.get("start_location_id"))}
+                if len(lst) > biggest[0]:
+                    biggest = (len(lst), expires)
+            new = [cid for cid in snap if cid not in self.status]
+            items, done, skipped = {}, 0, 0
+            for cid, its in zip(new, pool.map(self.contract_items, new)):
+                done += 1
+                if first and done % 200 == 0:
+                    self.state["backfill"] = f"首次读取：合同物品 {done} / {len(new)}"
+                if its is None:
+                    snap.pop(cid, None)            # 下一轮再收
+                    skipped += 1
+                else:
+                    items[cid] = its
+            for cid in [c for c in self.gone_items if c not in snap and c not in new]:
+                del self.gone_items[cid]
+            if skipped:
+                log.info("国服公开合同（%s）：%d 份新合同的物品没读到，下一轮再收", self.server, skipped)
+            auctions = [cid for cid, r in snap.items() if r["type"] == "auction"]
+            bids = {cid: b for cid, b in zip(auctions, pool.map(self.contract_bids, auctions)) if b}
+        if failed:
+            log.warning("国服公开合同（%s）：%d 个星域没读到（%s），这一轮不判断消失", self.server, len(failed), ",".join(map(str, failed[:10])))
+        ts = int(time.time())
+        new = self.apply(snap, bids, items, ts, started, partial=bool(failed))
+        self.state["backfill"] = "完成"
+        try:
+            self.feed_abyssal(snap, items, new, ts, not failed)
+        except Exception:
+            log.exception("国服深渊模型训练数据（%s）失败", self.server)
+        # 下一轮（时间戳）：合同最多的星域缓存到期后半分钟，最晚 40 分钟
+        try:
+            exp = dt.datetime.strptime(biggest[1], "%a, %d %b %Y %H:%M:%S GMT").replace(tzinfo=dt.timezone.utc).timestamp()
+            return min(exp + 30, time.time() + 40 * 60)
+        except (TypeError, ValueError):
+            return started + PCN_EVERY
+
+    def feed_abyssal(self, snap, items, new, ts, complete):
+        model = getattr(self.store, "abyssal_model", None)
+        if not model:
+            return
+        for cid in new:
+            r, its = snap[cid], items.get(cid) or []
+            if (r["type"] == "item_exchange" and r["for_corporation"] != "true" and len(its) == 1 and its[0]["is_included"] == "true"
+                    and its[0].get("item_id") and int(its[0]["type_id"]) in ABYSSAL_FEATURES):
+                self.aby[cid] = (int(its[0]["item_id"]), int(its[0]["type_id"]))
+        for cid in [c for c in self.aby if c not in snap]:
+            del self.aby[cid]
+        todo = []
+        for cid, (item_id, tid) in self.aby.items():
+            r = snap[cid]
+            price, exp = float(r.get("price") or 0), epoch(r["date_expired"]) if r.get("date_expired") else 0
+            if price > 0 and not (exp and exp < ts):
+                todo.append((cid, item_id, tid, price, epoch(r["date_issued"]) if r.get("date_issued") else 0, exp))
+        ids = [x[1] for x in todo]
+        cached = set()
+        conn = self.store.conn()
+        for i in range(0, len(ids), 900):
+            part = ids[i:i + 900]
+            cached |= {x[0] for x in conn.execute(f"SELECT item_id FROM abyssal_dyn WHERE item_id IN ({','.join('?' * len(part))})", part)}
+
+        def one(x):
+            cid, item_id, tid, price, issued, exp = x
+            if item_id not in cached:
+                self.throttle()
+            try:
+                d = model.dynamic(tid, item_id)
+            except Exception:
+                return None
+            return (cid, item_id, tid, d.get("source_type_id") or 0, d.get("mutator_type_id") or 0, price, issued, exp, d["attrs"])
+        with concurrent.futures.ThreadPoolExecutor(PCN_THREADS) as pool:
+            rows = [x for x in pool.map(one, todo) if x]
+        with self.store.write_lock:
+            model.ingest(rows, ts, complete=complete and len(rows) >= len(todo) * 0.9)
 
 
 class MapKills:
@@ -10705,7 +11030,7 @@ def open_routes(api, industry, abyssal=None):
         (("abyssal", "models"), "abyssal_models", abyssal.models),
         (("abyssal", "types"), "abyssal_types", abyssal.types),
         (("abyssal", "list"), "abyssal_list", abyssal.list),
-        (("abyssal", "estimator"), "abyssal_estimator", lambda q: abyssal.model.stats(q)),
+        (("abyssal", "estimator"), "abyssal_estimator", lambda q: abyssal.model_for(q.get("server")).stats(q)),
     ] if abyssal else [])
 
 
@@ -10731,7 +11056,8 @@ def match_route(routes, parts):
 # ---------------------------------------------------------------- HTTP 服务
 # 击杀相关接口按 ?server= 分到各服务器的库（其余接口的 server 参数含义不变）
 KB_ROUTES = ("status", "live", "battles", "battles/history", "battles/pilot", "feed", "top", "summary", "leaderboard", "search", "br", "shipfits", "locate", "gank")
-V1_KB_ROUTES = {"kills", "live", "top", "kill", "summary", "battles", "battle_report", "leaderboard", "entity", "pilots", "pilot_mates", "search", "ship_fits"}
+V1_KB_ROUTES = {"kills", "live", "top", "kill", "summary", "battles", "battle_report", "leaderboard", "entity", "pilots", "pilot_mates", "search", "ship_fits",
+                "contracts", "contracts_status", "contract"}
 
 
 def kb_routes(api):
@@ -10749,7 +11075,7 @@ def make_handler(api, static_dir, industry, abyssal, cn_apis=None, bazaar=None, 
     bazaar = bazaar or Bazaar()
     cbg = cbg or Cbg()
     routes = {**kb_routes(api), "bpprices": api.bpprices, "couriers": api.couriers,
-              "contracts": lambda q: api.pc.list(q), "contracts/status": lambda q: api.pc.info(q), "obsvol": lambda q: api.obs.query(q),
+              "contracts": lambda q: pc_of(q).list(q), "contracts/status": lambda q: pc_of(q).info(q), "obsvol": lambda q: api.obs.query(q),
               "bazaar": bazaar.topics, "bazaar/topic": bazaar.topic, "bazaar/translate": bazaar.translate, "bazaar/skills": bazaar.skills,
               "bazaar/cbg": cbg.items, "bazaar/cbg/detail": cbg.detail,
               "bazaar/skillset": bazaar.skillset, "bazaar/cbg/skillset": cbg.skillset,
@@ -10763,6 +11089,13 @@ def make_handler(api, static_dir, industry, abyssal, cn_apis=None, bazaar=None, 
         if srv not in apis:
             raise ValueError("server 只能是 " + " / ".join(apis))
         return srv
+
+    def pc_of(q):
+        """公开合同存档：宁静服 EVE Ref 快照，国服自己读网易 ESI"""
+        pc = getattr(apis[kb_server(q)], "pc", None)
+        if pc is None:
+            raise ValueError("这个服务器没有公开合同存档")
+        return pc
     wallet_limiter = RateLimiter(WALLET_RATE)
     sync_limiter = RateLimiter(SYNC_RATE)
     sale_limiter = RateLimiter(SALE_RATE)
@@ -11477,7 +11810,7 @@ def make_handler(api, static_dir, industry, abyssal, cn_apis=None, bazaar=None, 
                 if len(parts) == 2 and parts[0] == "kill":
                     return self.send_json(200, apis[kb_server(q)].kill(int(parts[1]), q))
                 if len(parts) == 2 and parts[0] == "contracts" and parts[1].isdigit():
-                    return self.send_json(200, api.pc.detail(int(parts[1])))
+                    return self.send_json(200, pc_of(q).detail(int(parts[1])))
                 self.send_json(404, {"error": "not found"})
             except (KeyError, ValueError) as e:
                 msg = str(e.args[0]) if isinstance(e, KeyError) and e.args else str(e)   # KeyError 的 str() 带引号
@@ -11604,6 +11937,7 @@ def main():
     api.lite = LiteStats(store)
     abyssal = Abyssal(store)
     abyssal.model = store.abyssal_model
+    abyssal.models["tq"] = store.abyssal_model
     cn_apis = {}
     cn_dir = args.cn_db_dir or os.path.dirname(os.path.abspath(args.db))
     queue = args.cn_queue or "emt-" + hashlib.md5(os.path.abspath(args.db).encode()).hexdigest()[:10]
@@ -11613,8 +11947,14 @@ def main():
         cn_store = Store(os.path.join(cn_dir, f"kb-{name}.sqlite"), dict(system_regions), args.cn_days + 1 if args.cn_days else 0, server=name)
         cn_apis[name] = Api(cn_store)
         cn_apis[name].industry = industry
+        # 国服公开合同存档（自己读网易 ESI）与该服的深渊估价模型（训练数据来自这份存档）
+        cn_store.abyssal_model = AbyssalModel(cn_store, base=store.abyssal_model)
+        cn_apis[name].pc = EsiContractArchive(cn_store, os.path.join(cn_dir, f"contracts-{name}.sqlite"), args.contract_keep,
+                                              industry._load("map-data-infinity.json" if name == "infinity" else "map-data.json"))
+        abyssal.models[name] = cn_store.abyssal_model
         if not args.lite:
             CnWorkers(cn_store, queue).start()
+            cn_apis[name].pc.start()
             threading.Thread(target=cn_apis[name].warm, daemon=True).start()
     GLOSSARY.dirs = [args.static, os.path.dirname(here), "/opt/eve/dist"]
     CHAT_TR_KEYS["path"] = os.path.join(os.path.dirname(os.path.abspath(args.db)), "youdao.json")

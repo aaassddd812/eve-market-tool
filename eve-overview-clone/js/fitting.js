@@ -5,7 +5,7 @@
 // 智能装配（fit-auto.js）按目标与约束自动搜索装配；击杀记录装配（fit-kb.js）列出这艘船最近阵亡时的常见装配。
 // 手游模式（js/game.js）：同一个页面，数据和计算换成手游的（fit-echoes.js，对外和 fit-engine.js 一样），端游才有的功能（弹药、植入体、ESI、EFT、价格、突变、圆盘……）不显示。
 import * as FE_PC from './fit-engine.js?v=v51';
-import * as MU from './fit-mutate.js?v=v4';
+import * as MU from './fit-mutate.js?v=v5';
 import { initAutoFit, openAutoFit, openImplantAdvisor, counterFit, cancelCounterFit, aiAutoFit } from './fit-auto.js?v=v35';
 import { initKbFits, openKbFits, openPlazaFits, commonFit } from './fit-kb.js?v=v31';
 import { initSim, mountSim, pilotRow, pilotShipSearch, fitBody as simFitBody } from './fit-sim.js?v=v173';

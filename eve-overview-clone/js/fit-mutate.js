@@ -161,10 +161,12 @@ function refreshEst() { if ($('mutEst')) $('mutEst').innerHTML = estimateHtml();
 function refreshMarket() { if ($('mutMarket')) $('mutMarket').innerHTML = E.showMarket ? marketHtml() : ''; }
 
 // ---------- 深渊市场在售对比与参考估价 ----------
-const abySupported = () => IS_TQ && SERVER.kb;
+// 深渊市场在售（MutaMarket）只有宁静服；参考估价三个服都有：晨曦 / 曙光只用本站模型（该服公开合同训练，请求带 server）
+const abyMarket = () => IS_TQ && SERVER.kb;
+const abySupported = () => abyMarket() || SERVER.id === 'serenity' || SERVER.id === 'infinity';
 function loadList() {
   const type = E.muta?.result;
-  if (!type || !abySupported() || (E.list && E.list.type === type && E.list.state !== 'error')) return;
+  if (!type || !abyMarket() || (E.list && E.list.type === type && E.list.state !== 'error')) return;
   E.list = { type, state: 'loading', items: [] };
   fetch(`/api/v1/abyssal/list?type=${type}&sort=date-added&order=desc`).then(async (r) => {
     const body = await r.json().catch(() => ({}));
@@ -205,7 +207,7 @@ function requestModel() {
   clearTimeout(modelTimer);
   modelTimer = setTimeout(() => {
     fetch('/api/v1/abyssal/estimate', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ items: [{ type_id: type, attrs, source_type_id: E.base }] }) })
+      body: JSON.stringify({ items: [{ type_id: type, attrs, source_type_id: E.base }], server: SERVER.id }) })
       .then(async (r) => {
         const body = await r.json().catch(() => ({}));
         if (!r.ok) throw new Error(body.error?.message || 'HTTP ' + r.status);
@@ -243,12 +245,13 @@ function estimateHtml() {
   const v = ok ? est.value : est?.loading ? E.lastEst : null;   // 估算中保留上一个数，卡片不跳
   const st = est?.stats;
   const src = est?.loading ? '估算中…' : !est ? (E.list?.state === 'loading' ? '读取中…' : '暂无估价')
-    : est.src === 'item' ? 'MutaMarket 估价' : est.src === 'model' ? `本站模型${st ? ' · 可信度' + confText(st.r2) : ''}` : `相似在售 ${est.n} 件中位数`;
-  const tip = est?.src === 'model' && st ? `按当前属性估算 · ${st.data_count} 条合同数据 · R² ${st.r2.toFixed(2)} · 平均误差 ${Math.round(st.nmae)}%`
-    : est?.src === 'item' ? '套用的在售装备，属性未改' : '';
+    : est.src === 'item' ? 'MutaMarket 估价' : est.src === 'model' ? (st?.scaled ? `宁静模型 ×${st.scaled.ratio.toFixed(1)} 折算` : `本站模型${st ? ' · 可信度' + confText(st.r2) : ''}`) : `相似在售 ${est.n} 件中位数`;
+  const tip = est?.src === 'model' && st?.scaled ? `按当前属性用宁静服本站模型估价，再乘本服比例 ×${st.scaled.ratio.toFixed(2)}（本服单件合同价 ÷ 宁静模型估价的中位数，${st.scaled.own ? '这类装备本服' : '本服全部类型合计'} ${st.scaled.n} 条）· 宁静模型 R² ${st.r2.toFixed(2)} · 平均误差 ${Math.round(st.nmae)}%`
+    : est?.src === 'model' && st ? `按当前属性估算 · ${st.data_count} 条合同数据 · R² ${st.r2.toFixed(2)} · 平均误差 ${Math.round(st.nmae)}%`
+    : est?.src === 'item' ? '套用的在售装备，属性未改' : !est && E.model?.state === 'error' ? E.model.error : '';
   return `<div class="mut-est-main"><span>参考估价</span><b>${v ? app.formatISK(v) + ' ISK' : '—'}</b><small${tip ? ` title="${app.esc(tip)}"` : ''}>${src}</small></div>
     <label class="mut-check"><input type="checkbox" data-mut-include${E.include ? ' checked' : ''}${v ? '' : ' disabled'}>计入总价</label>
-    <button class="btn btn-sm${E.showMarket ? ' btn-primary' : ''}" data-mut-market>深渊市场在售</button>`;
+    ${abyMarket() ? `<button class="btn btn-sm${E.showMarket ? ' btn-primary' : ''}" data-mut-market>深渊市场在售</button>` : ''}`;
 }
 function cardHtml(x) {
   const attrs = E.muta.attrs.map((a) => {
