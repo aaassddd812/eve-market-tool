@@ -292,6 +292,8 @@ POLL_GAP = 1.2              # 轮询模式：两次 zKillboard 请求的间隔�
 CACHE_TTL = 600             # 排行 / 统计结果缓存（秒）
 KM_CACHE = 500              # 击杀详情内存缓存条数
 ZKILL_GAP = 1.0             # 任意两次 zKillboard 请求的最小间隔（秒），轮询与用户查询共用
+EVEWHO = "https://evewho.com/api"   # 军团成员进出记录（开源：github.com/zKillboard/evewho，翻页 /page/N，每页 500 条）
+EVEWHO_GAP = 1.0            # 两次 EVE Who 请求的最小间隔（秒）
 ZKILL_MAX_PAGE = 100        # zKillboard 每个查询最多翻到第 100 页（每页 200 条）
 LIVE_BUFFER = 300           # 实时缓冲保留最近的新击杀条数
 LIVE_MAX_AGE = 3 * 3600     # 发生超过 3 小时的击杀不进入实时推送
@@ -572,6 +574,11 @@ def epoch(iso):
 
 def iso(ts):
     return dt.datetime.fromtimestamp(ts, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def ew_time(s):
+    """EVE Who 的时间「2026/12/04 17:15」（UTC）"""
+    return calendar.timegm(time.strptime(s, "%Y/%m/%d %H:%M")) if s else None
 
 
 # ---------------------------------------------------------------- 存储
@@ -4950,9 +4957,11 @@ class Abyssal:
     def save(self, out):
         now = int(time.time())
         out["fetched_at"] = now
-        self.store.conn().execute("INSERT OR REPLACE INTO abyssal(item_id, type_id, data, fetched_at) VALUES(?,?,?,?)",
-                                  (out["item_id"], out["type_id"], json.dumps(out, ensure_ascii=False), now))
-        self.store.conn().commit()
+        conn = self.store.conn()
+        with self.store.write_lock:
+            conn.execute("INSERT OR REPLACE INTO abyssal(item_id, type_id, data, fetched_at) VALUES(?,?,?,?)",
+                         (out["item_id"], out["type_id"], json.dumps(out, ensure_ascii=False), now))
+            conn.commit()
         return out
 
     def cached(self, item_id):
@@ -5121,9 +5130,10 @@ class Abyssal:
         items = [self.normalize(d) for d in raw.get("data") or []]
         # 顺便存进单件缓存，打开详情不必再问上游
         conn = self.store.conn()
-        conn.executemany("INSERT OR REPLACE INTO abyssal(item_id, type_id, data, fetched_at) VALUES(?,?,?,?)",
-                         [(x["item_id"], x["type_id"], json.dumps({**x, "fetched_at": int(now)}, ensure_ascii=False), int(now)) for x in items])
-        conn.commit()
+        with self.store.write_lock:
+            conn.executemany("INSERT OR REPLACE INTO abyssal(item_id, type_id, data, fetched_at) VALUES(?,?,?,?)",
+                             [(x["item_id"], x["type_id"], json.dumps({**x, "fetched_at": int(now)}, ensure_ascii=False), int(now)) for x in items])
+            conn.commit()
         out = {"items": items, "next_cursor": (raw.get("meta") or {}).get("next_cursor"), "fetched_at": int(now)}
         with self.lock:
             self.lists[path] = (now, out)
@@ -5268,18 +5278,19 @@ class AbyssalModel:
         complete：这份快照是否完整（不完整时不判断谁消失了）；不给时按条数猜（宁静服 EVE Ref 快照）"""
         conn = self.store.conn()
         now = int(now)
-        conn.executemany(
-            """INSERT INTO abyssal_contracts(contract_id, item_id, type_id, source_type_id, mutator_type_id, price, issued, expires, first_seen, last_seen, gone, attrs)
-               VALUES(?,?,?,?,?,?,?,?,?,?,0,?)
-               ON CONFLICT(contract_id) DO UPDATE SET price = excluded.price, last_seen = excluded.last_seen, gone = 0""",
-            [(c, i, t, s, m, p, iss, exp, now, now, json.dumps(a, separators=(",", ":"))) for c, i, t, s, m, p, iss, exp, a in rows])
-        if (len(rows) > 500) if complete is None else complete:   # 快照不完整时不判断谁消失了
-            conn.execute("UPDATE abyssal_contracts SET gone = CASE WHEN expires > last_seen + 3600 THEN 1 ELSE 2 END WHERE gone = 0 AND last_seen < ?", (now,))
-        conn.execute("DELETE FROM abyssal_contracts WHERE last_seen < ?", (now - 180 * 86400,))
-        # 属性顺便存进单件缓存
-        conn.executemany("INSERT OR IGNORE INTO abyssal_dyn(item_id, type_id, source_type_id, mutator_type_id, attrs) VALUES(?,?,?,?,?)",
-                         [(i, t, s, m, json.dumps(a, separators=(",", ":"))) for c, i, t, s, m, p, iss, exp, a in rows])
-        conn.commit()
+        with self.store.write_lock:      # 不拿写锁时，别的线程长事务占着超过 busy_timeout 就报 database is locked
+            conn.executemany(
+                """INSERT INTO abyssal_contracts(contract_id, item_id, type_id, source_type_id, mutator_type_id, price, issued, expires, first_seen, last_seen, gone, attrs)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,0,?)
+                   ON CONFLICT(contract_id) DO UPDATE SET price = excluded.price, last_seen = excluded.last_seen, gone = 0""",
+                [(c, i, t, s, m, p, iss, exp, now, now, json.dumps(a, separators=(",", ":"))) for c, i, t, s, m, p, iss, exp, a in rows])
+            if (len(rows) > 500) if complete is None else complete:   # 快照不完整时不判断谁消失了
+                conn.execute("UPDATE abyssal_contracts SET gone = CASE WHEN expires > last_seen + 3600 THEN 1 ELSE 2 END WHERE gone = 0 AND last_seen < ?", (now,))
+            conn.execute("DELETE FROM abyssal_contracts WHERE last_seen < ?", (now - 180 * 86400,))
+            # 属性顺便存进单件缓存
+            conn.executemany("INSERT OR IGNORE INTO abyssal_dyn(item_id, type_id, source_type_id, mutator_type_id, attrs) VALUES(?,?,?,?,?)",
+                             [(i, t, s, m, json.dumps(a, separators=(",", ":"))) for c, i, t, s, m, p, iss, exp, a in rows])
+            conn.commit()
         log.info("深渊模型训练数据（%s）：本次 %d 份单件合同", self.store.server, len(rows))
         if self.enabled and time.time() - self.trained_at > ABYSSAL_TRAIN_EVERY:
             self.trained_at = time.time()
@@ -5316,17 +5327,20 @@ class AbyssalModel:
             with self.lock:
                 self.models.pop(type_id, None)
             conn = self.store.conn()
-            conn.execute("DELETE FROM abyssal_models WHERE type_id = ?", (type_id,))
-            conn.commit()
+            with self.store.write_lock:
+                conn.execute("DELETE FROM abyssal_models WHERE type_id = ?", (type_id,))
+                conn.commit()
             return False
         X, y, sold, listed = data
         trees, metrics = pool.submit(fit_abyssal, X, y).result()
         stats = {"data_count": len(y), "sold": int(sold), "listed": int(listed), **metrics,
                  "trained_at": int(time.time()), "features": list(ABYSSAL_FEATURES[type_id])}
         conn = self.store.conn()
-        conn.execute("INSERT OR REPLACE INTO abyssal_models(type_id, model, stats, trained_at) VALUES(?,?,?,?)",
-                     (type_id, pickle.dumps(trees), json.dumps(stats), stats["trained_at"]))
-        conn.commit()
+        blob = pickle.dumps(trees)
+        with self.store.write_lock:      # 重启后第一轮训练常撞上别的长事务，不拿锁就等 30 秒后报 database is locked、新模型存不上
+            conn.execute("INSERT OR REPLACE INTO abyssal_models(type_id, model, stats, trained_at) VALUES(?,?,?,?)",
+                         (type_id, blob, json.dumps(stats), stats["trained_at"]))
+            conn.commit()
         with self.lock:
             self.models[type_id] = (Forest(trees), stats)
         return True
@@ -5430,9 +5444,10 @@ class AbyssalModel:
             raise
         attrs = {str(a["attribute_id"]): a["value"] for a in d.get("dogma_attributes") or []}
         conn = self.store.conn()
-        conn.execute("INSERT OR IGNORE INTO abyssal_dyn(item_id, type_id, source_type_id, mutator_type_id, attrs) VALUES(?,?,?,?,?)",
-                     (item_id, type_id, d.get("source_type_id"), d.get("mutator_type_id"), json.dumps(attrs, separators=(",", ":"))))
-        conn.commit()
+        with self.store.write_lock:
+            conn.execute("INSERT OR IGNORE INTO abyssal_dyn(item_id, type_id, source_type_id, mutator_type_id, attrs) VALUES(?,?,?,?,?)",
+                         (item_id, type_id, d.get("source_type_id"), d.get("mutator_type_id"), json.dumps(attrs, separators=(",", ":"))))
+            conn.commit()
         return {"type_id": type_id, "source_type_id": d.get("source_type_id"), "mutator_type_id": d.get("mutator_type_id"), "attrs": attrs}
 
 
@@ -7109,8 +7124,7 @@ class EsiContractArchive(ContractArchive):
             return (cid, item_id, tid, d.get("source_type_id") or 0, d.get("mutator_type_id") or 0, price, issued, exp, d["attrs"])
         with concurrent.futures.ThreadPoolExecutor(PCN_THREADS) as pool:
             rows = [x for x in pool.map(one, todo) if x]
-        with self.store.write_lock:
-            model.ingest(rows, ts, complete=complete and len(rows) >= len(todo) * 0.9)
+        model.ingest(rows, ts, complete=complete and len(rows) >= len(todo) * 0.9)   # ingest 自己拿写锁
 
 
 class MapKills:
@@ -10308,9 +10322,11 @@ class MemberCounts:
             c.execute("CREATE TABLE IF NOT EXISTS member_hist(kind TEXT, id INTEGER, day INTEGER, n INTEGER, PRIMARY KEY(kind, id, day)) WITHOUT ROWID")
             c.execute("CREATE TABLE IF NOT EXISTS member_watch(kind TEXT, id INTEGER, seen INTEGER, PRIMARY KEY(kind, id)) WITHOUT ROWID")
             c.commit()
+        self.backfill = MemberBackfill(self)
 
     def start(self):
         threading.Thread(target=self.loop, daemon=True, name="members").start()
+        threading.Thread(target=self.backfill.loop, daemon=True, name="members-bf").start()
 
     def touch(self, kind, eid):
         if (kind == "corporation" and eid >= 98000000) or (kind == "alliance" and eid >= 99000000):   # NPC 军团不记
@@ -10404,6 +10420,163 @@ class MemberCounts:
             except Exception as e:
                 log.warning("军团人数记录失败：%s", e)
             time.sleep(60)
+
+
+class MemberBackfill:
+    """军团 / 联盟以前的人数（宁静）：ESI 没有历史，按 EVE Who 记的成员进出时间倒推——
+    某天人数 = 现在人数 − 那天之后进来的 + 那天之后离开的（EVE Who 收录新人晚几天，误差一般几个人）。
+    军团补 CORP_DAYS 天；联盟 = 那天在联盟里的成员军团人数之和（各军团的联盟历史从 ESI 读），退盟的军团只能从本站击杀记录里找
+    （击杀库只留 180 天），所以联盟只补 ALLIANCE_DAYS 天，期间没打过架就退盟的小军团会漏掉。
+    只补有人打开过统计页的（member_watch），军团优先、最近打开的优先，每个补一次（表 member_bf）；联盟算过的成员军团一起存下、记为补过。
+    只填每天记录开始之前的日子，按每天 UTC 11:30 那一刻算，和每天记的对齐。EVE Who 请求一个接一个、间隔 EVEWHO_GAP 秒，出错停 10 分钟"""
+    CORP_DAYS, ALLIANCE_DAYS, RETRY = 365, 180, 3
+
+    def __init__(self, members):
+        self.store = members.store
+        self.last = 0.0
+        self.fails = {}
+        c = self.store.conn()
+        with self.store.write_lock:
+            c.execute("CREATE TABLE IF NOT EXISTS member_bf(kind TEXT, id INTEGER, done INTEGER, status TEXT, PRIMARY KEY(kind, id)) WITHOUT ROWID")
+            c.commit()
+
+    def ew(self, path):
+        wait = self.last + EVEWHO_GAP - time.time()
+        if wait > 0:
+            time.sleep(wait)
+        try:
+            data, _ = get_json(f"{EVEWHO}/{path}", timeout=60, retries=2)
+        finally:
+            self.last = time.time()
+        return data or {}
+
+    def pages(self, path, key, t0):
+        """EVE Who 按 key 倒序的列表：翻到这一页最后一条早于 t0 为止；返回 (记录, 总条数)"""
+        out, page = [], 1
+        while True:
+            data = self.ew(path + (f"/page/{page}" if page > 1 else ""))
+            rows = data.get("characters") or []
+            out += rows
+            total = int((data.get("pagination") or {}).get("total") or 0)
+            if not rows or len(out) >= total or (ew_time(rows[-1].get(key)) or 0) < t0:
+                return out, total
+            page += 1
+
+    def corp_counts(self, cid, days):
+        """{天: 人数}（升序天数 days，各取 UTC 11:30）；人数 = 现在 − 之后进来的 + 之后离开的。EVE Who 没有这个军团时返回 None"""
+        t0 = days[0] * 86400 + MemberCounts.START
+        try:
+            joined, total_j = self.pages(f"corpjoined/{cid}", "start_date", t0)
+            if len(joined) >= total_j:            # 一页就是全部：离开时间也在里面，不用再读 corpdeparted
+                left, total_d = [r for r in joined if r.get("end_date")], sum(1 for r in joined if r.get("end_date"))
+            else:
+                left, total_d = self.pages(f"corpdeparted/{cid}", "end_date", t0)
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return None
+            raise
+        now_n = total_j - total_d
+        starts = sorted(ew_time(r.get("start_date")) or 0 for r in joined)
+        ends = sorted(ew_time(r.get("end_date")) or 0 for r in left)
+        out = {}
+        for d in days:
+            t = d * 86400 + MemberCounts.START
+            n = now_n - (len(starts) - bisect.bisect_right(starts, t)) + (len(ends) - bisect.bisect_right(ends, t))
+            if n > 0 or out:                      # 军团成立之前的 0 不要
+                out[d] = max(n, 0)
+        return out
+
+    def days(self, kind, eid, n):
+        today = int(time.time() // 86400)
+        first = self.store.conn().execute("SELECT MIN(day) FROM member_hist WHERE kind=? AND id=?", (kind, eid)).fetchone()[0]
+        return list(range(today - n, min(first if first is not None else today, today)))
+
+    def save(self, kind, eid, counts, status="ok"):
+        c = self.store.conn()
+        with self.store.write_lock:
+            c.executemany("INSERT OR IGNORE INTO member_hist VALUES(?,?,?,?)", [(kind, eid, d, n) for d, n in counts.items()])
+            c.execute("INSERT OR REPLACE INTO member_bf VALUES(?,?,?,?)", (kind, eid, int(time.time()), status))
+            c.commit()
+
+    def corp(self, cid):
+        """补一个军团；返回它在 member_hist 里的 {天: 人数}（含每天记的）"""
+        c = self.store.conn()
+        if not c.execute("SELECT 1 FROM member_bf WHERE kind='corporation' AND id=? AND status != 'err'", (cid,)).fetchone():
+            days = self.days("corporation", cid, self.CORP_DAYS)
+            counts = self.corp_counts(cid, days) if days else {}
+            self.save("corporation", cid, counts or {}, "ok" if counts is not None else "none")
+        return dict(c.execute("SELECT day, n FROM member_hist WHERE kind='corporation' AND id=?", (cid,)).fetchall())
+
+    def alliance(self, aid):
+        days = self.days("alliance", aid, self.ALLIANCE_DAYS)
+        if not days:
+            self.save("alliance", aid, {})
+            return 0
+        t0 = days[0] * 86400
+        c = self.store.conn()
+        corps, _ = get_json(self.store.esi_url(f"/alliances/{aid}/corporations/"), timeout=30, retries=2)
+        ids = list(corps or [])
+        ids += [r[0] for r in c.execute("SELECT DISTINCT v_corp FROM killmails WHERE v_alliance=? AND time>=?", (aid, t0))]
+        ids += [r[0] for r in c.execute("SELECT DISTINCT corp FROM attackers WHERE alliance=? AND time>=?", (aid, t0))]
+        total, used = dict.fromkeys(days, 0), 0
+        for cid in dict.fromkeys(i for i in ids if i and not 1000000 <= i < 2000000):   # NPC 军团不算
+            try:
+                hist, _ = get_json(self.store.esi_url(f"/corporations/{cid}/alliancehistory/"), timeout=30, retries=2)
+            except urllib.error.HTTPError as e:
+                if e.code == 404:
+                    continue
+                raise
+            hist = sorted(hist or [], key=lambda h: h.get("start_date") or "")
+            spans = [(epoch(h["start_date"]), epoch(hist[i + 1]["start_date"]) if i + 1 < len(hist) else 9e18)
+                     for i, h in enumerate(hist) if h.get("alliance_id") == aid and h.get("start_date")]
+            if not any(b > t0 and a < time.time() for a, b in spans):
+                continue
+            series = self.corp(cid)
+            used += 1
+            for d in days:
+                t = d * 86400 + MemberCounts.START
+                if any(a <= t < b for a, b in spans):
+                    total[d] += series.get(d, 0)
+            time.sleep(0.05)
+        while days and total[days[0]] <= 0:      # 联盟成立之前
+            total.pop(days.pop(0))
+        self.save("alliance", aid, total)
+        return used
+
+    def todo(self):
+        now = int(time.time())
+        return self.store.conn().execute(
+            """SELECT w.kind, w.id FROM member_watch w LEFT JOIN member_bf b ON b.kind = w.kind AND b.id = w.id
+               WHERE w.seen >= ? AND (b.done IS NULL OR (b.status = 'err' AND b.done < ?))
+               ORDER BY w.kind = 'alliance', w.seen DESC LIMIT 1""",
+            (now - MemberCounts.WATCH_DAYS * 86400, now - 86400)).fetchone()
+
+    def loop(self):
+        time.sleep(120)
+        while True:
+            item = None
+            try:
+                item = self.todo()
+                if not item:
+                    time.sleep(60)
+                    continue
+                t0 = time.time()
+                kind, eid = item
+                if kind == "corporation":
+                    self.corp(eid)
+                    log.info("军团人数补历史：军团 %s（%.0f 秒）", eid, time.time() - t0)
+                else:
+                    n = self.alliance(eid)
+                    log.info("军团人数补历史：联盟 %s，%s 个成员军团（%.0f 秒）", eid, n, time.time() - t0)
+                self.fails.pop(item, None)
+            except Exception as e:
+                log.warning("军团人数补历史失败（%s）：%s", item, e)
+                if item:
+                    self.fails[item] = self.fails.get(item, 0) + 1
+                    if self.fails[item] >= self.RETRY:      # 连着失败几次：记下，一天后再试
+                        self.fails.pop(item)
+                        self.save(item[0], item[1], {}, "err")
+                time.sleep(600)
 
 
 class BrLink:
