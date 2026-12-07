@@ -10458,6 +10458,13 @@ class MemberCounts:
                 c.commit()
             self.run_once(day, list(seen))
 
+    @staticmethod
+    def done(c, kind, eid, day):
+        """当天记过了：联盟看 alliance_size（和 member_hist 一起写；只有 member_hist 的是上线排行榜前记的，要再记一次）"""
+        if kind == "alliance":
+            return c.execute("SELECT 1 FROM alliance_size WHERE id=? AND day=?", (eid, day)).fetchone()
+        return c.execute("SELECT 1 FROM member_hist WHERE kind=? AND id=? AND day=?", (kind, eid, day)).fetchone()
+
     def run_once(self, day, items, main=False):
         c = self.store.conn()
         if self.tried[0] != day:
@@ -10467,7 +10474,7 @@ class MemberCounts:
         for i, (kind, eid) in enumerate(items):
             if main and i % 20 == 0:
                 self.take_seen(day)          # 每天这一轮要几十分钟，新打开的穿插着记
-            if (kind, eid) in tried or c.execute("SELECT 1 FROM member_hist WHERE kind=? AND id=? AND day=?", (kind, eid, day)).fetchone():
+            if (kind, eid) in tried or self.done(c, kind, eid, day):
                 continue
             try:
                 self.record(kind, eid, day)
@@ -10491,8 +10498,8 @@ class MemberCounts:
                 now = time.time()
                 day = int(now // 86400)
                 self.take_seen(day)
-                # 刚上线还没记过联盟人数：不等 11:30，先记一轮，排行榜马上有数（当天的人数就是宕机前的）
-                first = not self.store.conn().execute("SELECT 1 FROM alliance_size LIMIT 1").fetchone()
+                # 联盟人数排行上线第一天（还没有前一天的联盟人数）：不等 11:30，先记一轮，排行榜马上有数；中途重启接着记
+                first = not self.store.conn().execute("SELECT 1 FROM alliance_size WHERE day < ?", (day,)).fetchone()
                 if now % 86400 >= self.START or first:
                     self.run_once(day, self.day_targets(day), main=True)
             except Exception as e:

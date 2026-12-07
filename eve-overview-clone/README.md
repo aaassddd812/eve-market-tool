@@ -1079,7 +1079,7 @@ node build_reprocess.mjs <SDE 解压目录>   # 输出 eve-overview-clone/reproc
     列人数、成员军团数、近 7 / 30 天增减（和那天之前最近一次记录比，最多再往前找 2 天；没有记录的显示「—」），可按名称或简称查找、导出 CSV。
     `MemberCounts` 每天除了下面「人数变化」那些，还记一次 ESI `/alliances/` 的全部联盟（约 3,600 个，连成员军团约 1.5 万个请求，一个接一个）：
     联盟人数 = 成员军团人数之和，当前人数和成员军团数存 `alliance_size`，名称和简称存 `alliance_info`（每个联盟只读一次），10 人以上的成员军团顺带记进 `member_hist`；
-    3 天没更新的（解散了）不列。刚上线 `alliance_size` 为空时不等 11:30 先记一轮。接口 `/leaderboard?side=members&metric=n|up|down&days=7|30&offset=&limit=&q=`，国服返回空表
+    3 天没更新的（解散了）不列。上线第一天（`alliance_size` 还没有前一天的数）不等 11:30 先记一轮，中途重启接着记；联盟当天记没记过看 `alliance_size`（上线前当天只记进 `member_hist` 的联盟会补记）。接口 `/leaderboard?side=members&metric=n|up|down&days=7|30&offset=&limit=&q=`，国服返回空表
 - **搜索**：两个搜索框分工。顶部的搜人物、军团、联盟（服务端）与舰船、星系、星座、星域（本地），选中就打开统计页；
   「全部击杀记录」上的也能搜这几类，选中只加进下面列表的筛选（不换页），舰船、地点、人物可同时使用
   - 人物 / 军团 / 联盟 → 统计页：人物为 zKillboard 生涯统计 + 最近 30 天；军团 / 联盟为最近 30 天，
