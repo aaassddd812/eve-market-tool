@@ -5,6 +5,8 @@
 // 各模块调用 play(类型, 几声)：几声表示急不急（击杀预警本星系 4 声、本地日志越近越多等），自己的音频文件只播一遍。
 // 个性化设置：settingsHtml() 画「提示音」一节，onEvent(e, root, toast, redraw) 处理里面的操作（modern-app.js 调用）。
 // 换回合成的声音时存的文件留着（再选「自己的音频文件」还能用），「恢复默认」才全部删掉。
+// 一直响到点收到（eve-prefs.snd.loop）：提醒响了以后隔一会儿再响一遍，直到点「收到」（网页顶部横条、悬浮窗里都有，modern-app.js / float-view.js），
+// 最多响 5 分钟；响着的时候来了新提醒，换成新提醒的声音并重新计时。onRing(fn) 在开始 / 停止时通知，stopRing() 停下。
 
 // 声音：名称、合成参数（wave 波形、f 依次循环的音高、step 每声间隔、peak 响度、dur 每声长度；
 // flat 不做淡入淡出（自选看板、订单原来的单声）；bell 带泛音的钟声；sweep 每声从低滑到高；max 最多几声）
@@ -59,6 +61,7 @@ function audio() {
   return ac;
 }
 
+// 返回这一遍要响几秒
 function synth(c, s, n, m) {
   const t = c.currentTime + 0.01;
   const count = Math.max(1, Math.min(n, s.max || 8));
@@ -76,6 +79,7 @@ function synth(c, s, n, m) {
       o.start(t0); o.stop(t0 + s.dur + (s.flat ? 0 : 0.02));
     }
   }
+  return (count - 1) * s.step + s.dur;
 }
 
 // ---------- 自己的音频文件（IndexedDB，按提醒类型各存一个） ----------
@@ -108,7 +112,7 @@ const decoded = new Map();   // 类型 -> { at, buf }
 
 async function playFile(c, type, m) {
   const rec = await fileGet(type);
-  if (!rec?.data) return false;
+  if (!rec?.data) return 0;
   let hit = decoded.get(type);
   if (!hit || hit.at !== rec.at) { hit = { at: rec.at, buf: await decode(c, rec.data) }; decoded.set(type, hit); }
   const src = c.createBufferSource(), g = c.createGain();
@@ -118,20 +122,51 @@ async function playFile(c, type, m) {
   const t0 = c.currentTime + 0.01;
   src.start(t0);
   if (hit.buf.duration > MAX_SECS) { g.gain.setValueAtTime(m, t0 + MAX_SECS - 0.3); g.gain.linearRampToValueAtTime(0, t0 + MAX_SECS); src.stop(t0 + MAX_SECS); }
-  return true;
+  return Math.min(hit.buf.duration, MAX_SECS) || 0.1;
 }
 
-// 播放：type 提醒类型，n 几声（越急越多）；浏览器不允许自动播放时什么都不做
-export async function play(type, n = 1, override) {
+// 响一遍：返回响了几秒（音量为 0、浏览器不支持时 0）
+async function sound(type, n = 1) {
   try {
     const c = cfg(), vol = volOf(c);
-    if (!vol) return;
+    if (!vol) return 0;
     const ctx = audio();
-    if (!ctx) return;
-    const key = override || soundOf(type, c);
-    if (key === 'custom' && await playFile(ctx, type, vol / 100).catch(() => false)) return;
-    synth(ctx, (SOUNDS[key] || SOUNDS[typeOf(type)[2]])[1], n, vol / VOL);
-  } catch { /* 浏览器不允许自动播放时忽略 */ }
+    if (!ctx) return 0;
+    const key = soundOf(type, c);
+    if (key === 'custom') { const secs = await playFile(ctx, type, vol / 100).catch(() => 0); if (secs) return secs; }
+    return synth(ctx, (SOUNDS[key] || SOUNDS[typeOf(type)[2]])[1], n, vol / VOL);
+  } catch { return 0; }   // 浏览器不允许自动播放时忽略
+}
+
+// 提醒响铃：type 提醒类型，n 几声（越急越多）；开了「一直响到点收到」就一遍遍地响
+export async function play(type, n = 1) {
+  if (!cfg().loop) { await sound(type, n); return; }
+  if (ringing) clearTimeout(ringing.timer);
+  ringing = { type, n, until: Date.now() + LOOP_MAX, since: ringing?.since || Date.now(), timer: 0 };
+  ringEmit();
+  loopTick(ringing);
+}
+
+// ---------- 一直响到点收到 ----------
+const LOOP_MAX = 5 * 60e3, LOOP_GAP = 1.5;   // 最多响 5 分钟；每遍之间停 1.5 秒
+let ringing = null;   // { type, n, until, since, timer }
+const ringFns = new Set();
+export const onRing = (fn) => ringFns.add(fn);
+export const ringState = () => (ringing ? { type: ringing.type, name: typeOf(ringing.type)[1], since: ringing.since } : null);
+function ringEmit() { const st = ringState(); ringFns.forEach((fn) => { try { fn(st); } catch { /* 单个监听出错不影响其他 */ } }); }
+async function loopTick(r) {
+  if (ringing !== r) return;
+  if (Date.now() > r.until) { stopRing(); return; }
+  const secs = await sound(r.type, r.n);
+  if (ringing !== r) return;
+  if (!secs) { stopRing(); return; }   // 没出声（音量调到 0）：不响就不用点收到
+  r.timer = setTimeout(() => loopTick(r), (secs + LOOP_GAP) * 1000);
+}
+export function stopRing() {
+  if (!ringing) return;
+  clearTimeout(ringing.timer);
+  ringing = null;
+  ringEmit();
 }
 
 // ---------- 个性化设置里的「提示音」一节 ----------
@@ -151,6 +186,7 @@ export function settingsHtml() {
   return `<section class="ml-section snd-section" id="prefsSound"><div class="ml-head"><b class="prefs-title">提示音</b><span class="toolbar-spacer"></span><button type="button" class="btn btn-ghost btn-sm" data-snd-reset${Object.keys(c).length ? '' : ' disabled'}>恢复默认</button></div>
     <p class="ml-tip">各类提醒开不开提示音在右上角铃铛「预警」里设置（自选看板、订单在各自页面）</p>
     <label class="snd-vol"><span>音量</span><input type="range" min="0" max="100" step="5" value="${vol}" data-snd-vol aria-label="音量"><b data-snd-vol-text>${vol}%</b></label>
+    <label class="snd-loop" title="提醒响了以后隔一会儿再响一遍，直到点网页顶部或悬浮窗里的「收到」；最多响 5 分钟"><input type="checkbox" data-snd-loop${c.loop ? ' checked' : ''}><span>一直响到点收到</span></label>
     <div class="snd-list">${rows}</div></section>`;
 }
 // 选了「自己的音频文件」的类型：显示文件名（本机没有文件时提示先用默认声音）
@@ -186,7 +222,7 @@ function pick(type, toast, redraw) {
       await filePut(type, { name: f.name, size: f.size, at: Date.now(), data });
       save({ [type]: 'custom' });
       toast(buf.duration > MAX_SECS ? `已换成 ${f.name}（超过 ${MAX_SECS} 秒的部分不播）` : `已换成 ${f.name}`, 'success');
-      play(type, 1);
+      sound(type, 1);
     } catch { toast('这个文件不能当提示音播放，换一个音频文件试试', 'info'); }
     redraw();
   };
@@ -201,23 +237,30 @@ export async function onEvent(e, root, toast, redraw) {
     root.querySelector('[data-snd-reset]').disabled = !Object.keys(cfg()).length;
     return false;
   }
-  if (e.type === 'change' && t.matches('[data-snd-vol]')) { play(TYPES[0][0], TYPES[0][3]); return false; }
+  if (e.type === 'change' && t.matches('[data-snd-vol]')) { sound(TYPES[0][0], TYPES[0][3]); return false; }
+  if (e.type === 'change' && t.matches('[data-snd-loop]')) {
+    save({ loop: t.checked || null });
+    if (!t.checked) stopRing();
+    root.querySelector('[data-snd-reset]').disabled = !Object.keys(cfg()).length;
+    return false;
+  }
   if (e.type === 'change' && t.matches('[data-snd-type]')) {
     const type = t.dataset.sndType;
     save({ [type]: t.value || null });
     // 选了「自己的音频文件」但本机还没有：直接打开选文件（读数据库只要几毫秒，还在这次操作的有效时间里）
     if (t.value === 'custom' && !(await fileGet(type))) { pick(type, toast, redraw); return true; }
-    play(type, typeOf(type)[3]);
+    sound(type, typeOf(type)[3]);
     return true;
   }
   if (e.type !== 'click') return false;
   const pl = t.closest('[data-snd-play]');
-  if (pl) { const type = pl.dataset.sndPlay; play(type, typeOf(type)[3]); return false; }
+  if (pl) { const type = pl.dataset.sndPlay; sound(type, typeOf(type)[3]); return false; }
   const pf = t.closest('[data-snd-pick-for]');
   if (pf) { pick(pf.dataset.sndPickFor, toast, redraw); return false; }
   if (t.closest('[data-snd-reset]')) {
     const c = cfg();
     for (const [type] of TYPES) if (c[type] === 'custom') fileDel(type);
+    stopRing();
     const p = prefsAll(); delete p.snd;
     try { localStorage.setItem('eve-prefs', JSON.stringify(p)); } catch { /* 忽略 */ }
     toast('提示音已恢复默认', 'success');

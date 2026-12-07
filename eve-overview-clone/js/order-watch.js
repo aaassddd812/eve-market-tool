@@ -17,7 +17,7 @@
 
 import * as TF from './trade-fees.js?v=v7';
 import * as AP from './alert-push.js?v=v16';
-import * as SND from './alert-sound.js?v=v1';
+import * as SND from './alert-sound.js?v=v2';
 import { L } from './alert-mail.js?v=v8';
 
 let ctx;   // esc, formatISK, formatPrice, formatNumber, showToast, copyText, addToCart, fetchESI, fetchESIPaged, esiAuthFetch, ensureEsiToken, hasEsiToken, hasScope, typeName, locationName, resolveTypeNames, selectItem, store, serverKey, isActive, openPush

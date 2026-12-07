@@ -43,10 +43,25 @@ if (bc) {
     else if (m.t === 'snap' && KINDS[m.kind]) { data[m.kind] = m.data; gotAny = true; if (m.kind === kind) render(); }
     else if ((m.t === 'hello' || m.t === 'alive') && KINDS[m.kind] && m.id) others.set(m.id, { kind: m.kind, at: Date.now() });
     else if (m.t === 'alert' && KINDS[m.kind]) onAlert(m.kind);
+    else if (m.t === 'ring') showRing(Boolean(m.on), String(m.name || ''));
+    else if (m.t === 'ring-ack') showRing(false);
     else if (m.t === 'layout' && m.layout) { layout = cleanLayout(m.layout); applyLayout(); if (m.show?.win === WIN && KINDS[m.show.kind]) setKind(m.show.kind); }
     else if (m.t === 'tab-drop' && SPLIT && m.from !== WIN && hits(m.sx, m.sy)) post({ t: 'tab-hit', rid: m.rid, win: WIN });
     else if (m.t === 'tab-hit' && pending && m.rid === pending.rid && !pending.hit) pending.hit = m.win;
   };
+}
+// 主页面开了「一直响到点收到」、提示音正在响：标题栏下面一条「收到」，点了让所有标签页停下（主页面停了会再发 on: false）
+let ringEl = null;
+function showRing(on, name) {
+  if (!on) { ringEl?.remove(); ringEl = null; return; }
+  if (!ringEl) {
+    ringEl = document.createElement('div');
+    ringEl.className = 'fl-ring';
+    ringEl.setAttribute('role', 'alert');
+    ringEl.addEventListener('click', (e) => { if (e.target.closest('[data-fl-ring]')) { post({ t: 'ring-ack' }); showRing(false); } });
+    $('fl').insertBefore(ringEl, $('flBody'));
+  }
+  ringEl.innerHTML = `<span class="fl-ring-txt"><b>${esc(name)}</b> <span>提示音响着</span></span><button type="button" class="fl-ring-btn" data-fl-ring translate="no">${EN ? 'Got it' : '收到'}</button>`;
 }
 // 每 20 秒报一次还开着（主页面据此决定到价提醒要不要接着查价）
 setInterval(() => post({ t: 'alive', kind, id: ME }), 20e3);

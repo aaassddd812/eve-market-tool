@@ -73,6 +73,12 @@ html.fl-passing .fl-btn[data-fl-pass] { background: var(--accent); color: #fff; 
 .fl-foot { flex: none; padding: 4px 12px 8px; color: var(--muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .fl-foot:empty { display: none; }
 .fl-empty { color: var(--muted); text-align: center; padding: 24px 12px; margin: 0; }
+/* 一直响到点收到：标题栏下面一条红色实心横条 */
+.fl-ring { display: flex; align-items: center; gap: 8px; margin: 0 8px 6px; padding: 5px 5px 5px 10px; border-radius: 8px; background: var(--danger); color: #fff; font-size: 12px; flex: none; }
+.fl-ring-txt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fl-ring-txt span { opacity: 0.85; }
+.fl-ring-btn { flex: none; height: 24px; padding: 0 14px; border: 0; border-radius: 6px; background: #fff; color: var(--danger); font: inherit; font-weight: 700; cursor: pointer; }
+.fl-ring-btn:hover { background: rgba(255, 255, 255, 0.86); }
 .fl-warn { margin: 0 0 6px; padding: 6px 10px; border-radius: 8px; background: rgba(245, 158, 11, 0.14); color: var(--warn); font-size: 12px; }
 
 .fl-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }

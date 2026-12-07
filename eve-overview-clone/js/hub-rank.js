@@ -163,23 +163,55 @@ export async function prefetchHubRank() {
 
 // 勾选建筑的订单 → 每座建筑一张 物品 → 行情 表
 async function loadStructs(box) {
-  if (!ctx.structs?.count()) { S.sm = []; S.smKey = ''; S.smNote = ''; S.rows = null; return; }
+  if (!ctx.structs?.count()) { S.sm = []; S.smRaw = []; S.smKey = ''; S.smNote = ''; S.rows = null; return; }
   const quiet = S.sm.length > 0;   // 已有建筑数据（预加载过 / 后台刷新）：先用着，不显示「正在读取」
   if (!quiet) {
     S.smNote = '正在读取玩家建筑市场…';
     if (box) render(box);
   }
   const list = await ctx.structs.load((d, t) => { if (quiet) return; S.smNote = `正在读取玩家建筑市场 ${d}/${t}…`; const n = box?.querySelector('[data-hr-smnote]'); if (n) n.textContent = S.smNote; }).catch(() => []);
-  S.sm = list.map(({ s, byType }) => {
-    const quotes = new Map();
-    for (const [tid, orders] of byType) quotes.set(tid, ctx.structs.quote(orders));
-    return { s, quotes };
-  });
-  S.smKey = S.sm.map((x) => x.s.id).join(',') + '@' + Date.now();
+  S.smRaw = list;
+  await buildSm();
   const bad = list.failed || [];
   S.smNote = [list.length ? `含 ${list.length} 座玩家建筑` : '', ...bad.slice(0, 3).map(({ s, why }) => `${s.label} ${why}，没算进来`)].filter(Boolean).join('；') + (bad.length > 3 ? `；另有 ${bad.length - 3} 座没算进来` : '');
   S.rows = null;
   if (box) render(box);
+}
+
+// 同星域建筑合并（F.smMerge）：同一星域勾选的几座建筑把订单合在一起算一份行情（最低卖价、最高买价、挂单数量相加），
+// 当一个市场和交易中心、其他星域比；ID 是负数（同自定义市场的写法，星系位用 999999，不会撞上）。路线里写价格最好的那一座（sellIn / buyIn）
+const mergeable = () => { const n = new Map(); for (const { s } of S.smRaw || []) n.set(s.region, (n.get(s.region) || 0) + 1); return [...n.entries()].some(([r, c]) => r && c > 1); };
+async function buildSm() {
+  const raw = S.smRaw || [];
+  const merge = F.smMerge && mergeable();
+  if (merge && !S.regionNames) S.regionNames = await ctx.regionList().catch(() => null);
+  const groups = new Map();
+  for (const x of raw) {
+    const k = merge && x.s.region ? 'r' + x.s.region : 's' + x.s.id;
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(x);
+  }
+  S.sm = [...groups.values()].map((g) => {
+    const quotes = new Map();
+    if (g.length === 1) {
+      for (const [tid, orders] of g[0].byType) quotes.set(tid, ctx.structs.quote(orders));
+      return { s: g[0].s, quotes };
+    }
+    const all = new Map();
+    for (const { byType } of g) for (const [tid, orders] of byType) { const a = all.get(tid); if (a) a.push(...orders); else all.set(tid, [...orders]); }
+    const lab = new Map(g.map((x) => [x.s.id, x.s.label]));
+    for (const [tid, orders] of all) {
+      // 最低卖价、最高收价各在哪座建筑（路线里显示具体去哪座）
+      let bs = null, bb = null;
+      for (const o of orders) if (o.is_buy_order ? !bb || o.price > bb.price : !bs || o.price < bs.price) o.is_buy_order ? (bb = o) : (bs = o);
+      quotes.set(tid, { ...ctx.structs.quote(orders), sellIn: lab.get(bs?.location_id) || '', buyIn: lab.get(bb?.location_id) || '' });
+    }
+    const region = g[0].s.region;
+    const rn = S.regionNames?.find((r) => r.id === region)?.name || String(region);
+    return { s: { id: -((region % 1e6) * 1e6 + 999999), region, label: `${rn}（${g.length} 座建筑）`, merged: g.map((x) => x.s.label) }, quotes };
+  });
+  S.smKey = S.sm.map((x) => x.s.id).join(',') + '@' + Date.now();
+  S.rows = null;
 }
 
 // 自定义 NPC 市场：读星域全部挂单（X-Pages 分页，8 路并发），可只留一个星系，按物品汇总成报价
@@ -283,7 +315,7 @@ function hubsOf(row, names, id) {
     const k = S.data.hubs.indexOf(s.region);
     const h = k >= 0 ? row[k] : null;
     const own = S.sm.some((x) => x.s === s);   // 玩家建筑借用同星域交易中心的成交量，记下来源（自定义 NPC 市场本来就是星域成交量）
-    out.push({ id: s.id, name: s.label, struct: true, ...q, daily: h?.[6] ?? null, avg: h?.[7] ?? null, px: med(h), volFrom: own && h ? names[k] : '' });
+    out.push({ id: s.id, name: s.label, struct: true, merged: !!s.merged, ...q, daily: h?.[6] ?? null, avg: h?.[7] ?? null, px: med(h), volFrom: own && h ? names[k] : '' });
   }
   return out;
 }
@@ -762,7 +794,7 @@ function demandRow(x, i) {
     !x.soldOut && x.stock < TIGHT ? ['库存少', `目标市场的卖单按日成交量只够卖 ${x.stock.toFixed(1)} 天`, 'hot'] : null,
     x.trend >= RISING ? ['成交上涨', `近 7 天日均成交量是 30 天的 ${x.trend.toFixed(2)} 倍`, 'up'] : null,
     !x.soldOut && x.high >= HIGH ? ['卖价偏高', `现在的最低卖价比 30 天成交均价高 ${Math.round((x.high - 1) * 100)}%`, 'warn'] : null].filter(Boolean);
-  const how = r.mode === 'bs' ? (r.local ? '本地挂收单' : `${esc(String(r.a.name))} 挂收单`) : `${esc(String(r.a.name))} 直接买`;
+  const how = r.mode === 'bs' ? (r.local ? '本地挂收单' : `${esc(String(aName(r)))} 挂收单`) : `${esc(String(aName(r)))} 直接买`;
   const trend = x.trend == null ? '—' : `<span class="${x.trend >= RISING ? 'up' : x.trend <= 1 / RISING ? 'down' : ''}">${x.trend >= 1 ? '+' : ''}${Math.round((x.trend - 1) * 100)}%</span>`;
   return `<tr data-hr-open="${x.id}" data-hr-mode-open="${r.mode}"${x.off ? ` class="hr-off" title="不符合条件：${esc(r.miss)} · 点击查看物品详情"` : ' title="查看物品详情"'}>
       <td class="pi-rank pi-hide-sm">${i + 1}</td>
@@ -804,7 +836,7 @@ function rowFacts(x) {
     ['竞争', x.comp == null ? '—' : `${COMP_TAG[compLevel(x.comp)][0]} ${x.comp}`],
     x.perDay ? ['每天利润', formatISK(x.perDay), 'up'] : null].filter(Boolean);
   if (!r) return [];
-  const route = r.local ? `${r.a.name}（本地）` : `${r.a.name} → ${r.b.name}`;
+  const route = r.local ? `${localName(r)}（本地）` : `${aName(r)} → ${bName(r)}`;
   return [
     ['路线', route],
     ['进货价', px(r.buyAt)],
@@ -827,6 +859,10 @@ const structOrder = () => (isStruct(F.from) && F.mode[0] !== 's') || (isStruct(F
 const capOf = (r) => { const c = [r.capA, r.capB].filter((v) => v != null); return c.length ? Math.min(...c) : null; };
 // 挂单一侧的成交量借自同星域交易中心
 const volFrom = (r) => (F.mode[0] !== 's' && r.a.volFrom) || (F.mode[1] !== 'b' && r.b.volFrom) || '';
+// 合并的建筑：写价格最好的那一座（直接买 / 挂卖单看最低卖价，挂收单 / 直接卖看最高收价）
+const aName = (r) => (r.a.merged && ((r.mode || F.mode)[0] === 's' ? r.a.sellIn : r.a.buyIn)) || r.a.name;
+const bName = (r) => (r.b.merged && ((r.mode || F.mode)[1] === 'b' ? r.b.buyIn : r.b.sellIn)) || r.b.name;
+const localName = (r) => (aName(r) === bName(r) ? aName(r) : `${aName(r)} → ${bName(r)}`);
 // 可做数量：借用交易中心成交量的标「估」；挂单一侧算不出时显示直接成交一侧的上限「≤ N」
 function qtyCell(r) {
   const { formatNumber, esc } = ctx;
@@ -1010,7 +1046,6 @@ function html(all0) {
   const catName = F.cat ? catNameOf(F.cat) : '';
   const noVol = !all0.length && F.mode !== 'sb' && Object.values(S.data.types).every((r) => r.every((h) => !h || h[6] == null));
   const noHist = !all0.length && wantHist() && !hasHist();
-  const name = (h) => esc(String(h.name));
   const px = (v) => Math.abs(v) >= 1e6 ? formatISK(v) : formatPrice(v);   // 大额用 M / B，表格放得下
   const ok = list.filter((x) => !x.off).length;
   const sign = (v) => (v > 0 ? '+' : '') + px(v);
@@ -1023,7 +1058,7 @@ function html(all0) {
       <td class="pi-rank pi-hide-sm">${i + 1}</td>
       <td><div class="pi-prod"><img src="${ctx.iconUrl(x.id)}" data-item-pop="${x.id}" alt="" width="28" height="28" loading="lazy"><span>${esc(ctx.typeName(x.id))}<small>${esc(x.cat.name)}${mineTag(x.id)}${routeTags(r)}</small></span>
         <button type="button" class="hr-hide" data-hr-hide="${x.id}" title="排除这个物品（以后不在排行里出现，可在上方「已排除」里恢复）" aria-label="排除">×</button></div></td>
-      <td class="hr-route" title="${esc(r.local ? `${r.a.name}（本地）` : `${r.a.name} → ${r.b.name}`)}"><div>${r.local ? `${name(r.a)} <small class="hc-sub">本地</small>` : `${name(r.a)} <span class="hc-arrow">→</span> ${name(r.b)}`}</div></td>
+      <td class="hr-route" title="${esc(r.local ? `${localName(r)}（本地）` : `${aName(r)} → ${bName(r)}`)}"><div>${r.local ? `${esc(String(localName(r)))} <small class="hc-sub">本地</small>` : `${esc(String(aName(r)))} <span class="hc-arrow">→</span> ${esc(String(bName(r)))}`}</div></td>
       <td class="num pi-hide-sm">${px(r.buyAt)}</td>
       <td class="num pi-hide-sm">${px(r.sellAt)}</td>
       <td class="num ${cls}">${sign(r.unit)}</td>
@@ -1059,6 +1094,7 @@ function html(all0) {
         <div class="pi-inline"><span>买入</span>${select('from', hubOpts)}</div>
         <div class="pi-inline"><span>卖出</span>${select('to', hubOpts)}</div>
         <label class="pi-inline hr-check"><input type="checkbox" data-hr-local ${F.local ? 'checked' : ''}><span>含本地倒卖</span></label>
+        ${mergeable() ? `<label class="pi-inline hr-check" title="同一星域勾选的几座玩家建筑合成一个市场比价：取最低的卖价、最高的收价，挂单数量相加${F.smMerge ? ` · ${esc(S.sm.filter((x) => x.s.merged).map((x) => `${x.s.label}：${x.s.merged.join('、')}`).join('；'))}` : ''}"><input type="checkbox" data-hr-smmerge ${F.smMerge ? 'checked' : ''}><span>同星域建筑合并</span></label>` : ''}
         <button type="button" class="btn btn-ghost btn-sm" data-hr-plan title="读取角色现在开的船，按货舱容量规划这条路线买什么、买多少">按当前舰船规划</button>
         <label class="pi-inline hr-check" title="取消勾选后，亏损、算不出可做数量或没达到利润 / 成交量门槛的物品也列出来（灰色，排在后面）"><input type="checkbox" data-hr-strict ${F.strict ? 'checked' : ''}><span>只看符合条件的路线</span></label>
         ${F.excl.length ? `<button type="button" class="btn btn-ghost btn-sm" data-hr-excl-toggle>已排除 ${F.excl.length} 个物品</button>` : ''}
@@ -1115,13 +1151,13 @@ function exportRows() {
       ...(F.strict ? [] : [['不符合条件', (x) => (x.off ? x.miss || '' : '')]])];
   } else if (m === 'demand') {
     name = '交易中心倒卖排行-按销量选品';
-    cols = [...base, ['进货方式', (x) => (x.r.mode === 'bs' ? '挂收单' : '直接买')], ['进货地点', (x) => (x.r.local ? x.r.b.name : x.r.a.name)],
+    cols = [...base, ['进货方式', (x) => (x.r.mode === 'bs' ? '挂收单' : '直接买')], ['进货地点', (x) => aName(x.r)],
       ['进货价', (x) => x.r.buyAt], ['卖出价', (x) => x.r.sellAt], ['每天利润', (x) => x.r.perDay || 0], ['每件利润', (x) => x.r.unit], ['建议数量', (x) => x.r.qty || 0],
       ['日成交额', (x) => x.turnover], ['日均成交量', (x) => x.daily], ['趋势 %', (x) => pct(x.trend)], ['库存天数', (x) => (x.soldOut ? 0 : x.stock)],
       ['无卖单', (x) => (x.soldOut ? '是' : '')], ...loss, ...miss];
   } else {
     name = '交易中心倒卖排行-倒卖路线';
-    cols = [...base, ['买入地点', (x) => x.r.a.name], ['卖出地点', (x) => x.r.b.name], ['买入价', (x) => x.r.buyAt], ['卖出价', (x) => x.r.sellAt],
+    cols = [...base, ['买入地点', (x) => aName(x.r)], ['卖出地点', (x) => bName(x.r)], ['买入价', (x) => x.r.buyAt], ['卖出价', (x) => x.r.sellAt],
       ['每件利润', (x) => x.r.unit], ['利润率 %', (x) => x.r.margin * 100], ['每立方利润', (x) => x.r.perM3 ?? null], ['单件体积 m³', (x) => x.r.vol || null],
       ['可做数量', (x) => x.r.qty || 0], ['投入', (x) => (x.r.qty ? x.r.cost * x.r.qty : 0)], ['预计利润', (x) => x.r.total || 0],
       ['现价偏离', (x) => (devTip(x.r) ? '是' : '')], ['价格异常', (x) => (oddTip(x.r) ? '是' : '')], ...miss];
@@ -1421,6 +1457,21 @@ function bind(box) {
     if (e.target.matches('[data-hr-local]')) { F.local = e.target.checked; save(); render(box); return; }
     if (e.target.matches('[data-hr-strict]')) { F.strict = e.target.checked; save(); render(box); return; }
     if (e.target.matches('[data-hr-noship]')) { F.noShip = e.target.checked; save(); render(box); return; }
+    if (e.target.matches('[data-hr-smmerge]')) {
+      F.smMerge = e.target.checked;
+      buildSm().then(() => {
+        // 买入 / 卖出选的是被合并的建筑：换成合并后的那一项；取消合并时选的合并项回到「全部」
+        for (const k of ['from', 'to']) {
+          if (!F[k] || S.sm.some((x) => x.s.id === F[k])) continue;
+          const r = S.smRaw.find((y) => y.s.id === F[k])?.s.region;
+          const g = r && S.sm.find((x) => x.s.merged && x.s.region === r);
+          if (g) F[k] = g.s.id; else if (F[k] < 0 && F[k] % 1e6 === -999999) F[k] = 0;
+        }
+        save();
+        render(box);
+      });
+      return;
+    }
     if (e.target.matches('[data-hr-plan-cargo],[data-hr-plan-budget]') && S.plan) { S.plan[e.target.matches('[data-hr-plan-cargo]') ? 'cargo' : 'budget'] = Math.max(0, Number(e.target.value) || 0); render(box); return; }
     if (e.target.matches('[data-hr-maxvol]')) { F.maxVol = Math.max(0, Number(e.target.value) || 0); save(); render(box); return; }
     if (e.target.matches('[data-hr-rising]')) { F.rising = e.target.checked; save(); render(box); return; }

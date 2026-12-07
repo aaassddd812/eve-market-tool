@@ -28,9 +28,9 @@
 import { SERVER, IS_TQ, serverKey, esiUrl, kbSiteLink } from './server.js?v=s4';
 import * as AM from './alert-mail.js?v=v8';
 import * as AP from './alert-push.js?v=v16';
-import * as SND from './alert-sound.js?v=v1';
+import * as SND from './alert-sound.js?v=v2';
 import * as ST from './standings.js?v=v6';
-import * as FF from './float-feed.js?v=v11';
+import * as FF from './float-feed.js?v=v12';
 
 let ctx;   // esc, formatISK, showToast, eveImage, esiAuthFetch, tokenInfo, hasScope, gateGraph, bfsJumps, resolveTypeNames, resolveNames, officialName, openKill, openEsiModal
 const KEY = serverKey('eve-kill-alert-v1');
@@ -51,8 +51,10 @@ const T = { ...DEFAULTS };
 const S = {
   timerLoc: 0, timerKills: 0, system: 0, systemName: '', range: new Map(), status: '', cursor: null, busy: false,
   seen: new Set(), history: [], mailQueue: [], mailTimer: 0, snapshot: null, snapshotAt: '', charId: 0, hourly: false,
-  online: null, timerOnline: 0        // 角色是否在线（null = 不知道 / 没开这项）
+  online: null, timerOnline: 0,       // 角色是否在线（null = 不知道 / 没开这项）
+  backlog: null                       // 开启（或换人物）时实时缓冲里已有的击杀，读到位置后补进最近预警
 };
+const CATCHUP_AGE = 1800;              // 补旧击杀：时间条件「不限」时只补最近 30 分钟
 const TAB = Math.random().toString(36).slice(2);
 const LEADER_KEY = 'eve-kill-alert-leader';
 const LOC_POLL = 30e3;
@@ -155,7 +157,14 @@ export function initKillAlert(context) {
   ST.onStandings(renderPanel);
   AP.onPushChange(renderPanel);
   AM.registerSource('kill', { label: '击杀预警', on: () => T.mail, set: (on) => update({ mail: on }) });
-  window.addEventListener('eve-account-change', () => { S.system = 0; S.range = new Map(); S.charId = 0; restart(); });
+  // 换人物：上一个人物周边的击杀从最近预警里去掉（人物关注、星域监控、播报不看位置，留着），再按新人物重新补
+  window.addEventListener('eve-account-change', () => {
+    S.system = 0; S.range = new Map(); S.charId = 0;
+    S.history = S.history.filter((x) => x.watch || x.region || x.big);
+    S.seen = new Set(S.history.map((x) => x.id));
+    notify();
+    restart();
+  });
   // 多个标签页：只有「领头」的标签页发游戏邮件，避免重复
   setInterval(claimLeader, 10e3);
   claimLeader();
@@ -220,6 +229,7 @@ export function restart() {
   if (!T.on && !watch) { setStatus(T.on ? '' : '位置预警未开启'); return; }
   S.cursor = null;
   S.snapshot = null;
+  S.backlog = null;
   let area = T.on;
   // 位置预警要读角色位置；人物关注只用公开的实时击杀，不绑定也能用（游戏邮件提醒仍需绑定）
   if (area && !ctx.tokenInfo()) { setStatus('需要先绑定 ESI'); area = false; }
@@ -261,6 +271,7 @@ async function computeRange(systemId) {
   S.graph = graph;
   setStatus(i == null ? `角色在 ${S.systemName}（虫洞或无星门星系），只监控本星系` : `正在监控 ${S.systemName} 周边 ${T.jumps} 跳内 ${range.size} 个星系`);
   if (i == null) range.set(systemId, 0);
+  catchUp();
 }
 
 const sysName = (id) => {
@@ -329,7 +340,8 @@ async function pollLive() {
     }
     const data = await res.json();
     S.cursor = data.cursor;
-    if (first) return;   // 第一次只取游标，不提醒旧击杀
+    // 第一次只取游标，不提醒旧击杀；位置预警把其中范围内的补进最近预警（initial=0 时服务端返回整个实时缓冲，最近 300 条）
+    if (first) { S.backlog = { kills: data.kills || [], names: data.names || {} }; catchUp(); return; }
     // 人物关注优先（同一条击杀只提醒一次）；位置预警按跳数范围与太空舱设置
     const hits = [];
     for (const k of data.kills || []) {
@@ -356,17 +368,41 @@ async function pollLive() {
     for (const { k, w, region, big } of hits) {
       const st = big ? null : attStandings(k, affs);
       if (!w && st && !T.attSt.some((g) => st[g] > 0)) continue;   // 攻击者声望不符合（人物关注不过滤）
-      raise({
-        id: k.id, hash: k.hash, system: k.system_id, jumps: w || region || big ? jumpsTo(k.system_id) : S.range.get(k.system_id), time: k.time, value: k.value,
-        watch: w ? { id: w.id, name: w.name, role: w.role, kind: w.kind } : null, region: region || null,
-        big: big || false, regionName: big ? S.regionNames?.find((r) => r.id === k.region_id)?.name || '' : '',
-        ship: types.get(k.ship_type_id) || 'Type ' + k.ship_type_id,
-        victim: names[k.victim?.character_id] || names[k.victim?.corporation_id] || ctx.officialName(k.victim?.corporation_id) || '',
-        attackers: k.attackers, final: names[k.final?.character_id] || (k.final?.ship_type_id ? types.get(k.final.ship_type_id) : '') || '',
-        vEnt: entOf(k.victim), st
-      });
+      raise(killEntry(k, names, types, st, { w, region, big }));
     }
   } catch { /* 网络错误：下次再试 */ } finally { S.busy = false; }
+}
+
+function killEntry(k, names, types, st, { w, region, big } = {}) {
+  return {
+    id: k.id, hash: k.hash, system: k.system_id, jumps: w || region || big ? jumpsTo(k.system_id) : S.range.get(k.system_id), time: k.time, value: k.value,
+    watch: w ? { id: w.id, name: w.name, role: w.role, kind: w.kind } : null, region: region || null,
+    big: big || false, regionName: big ? S.regionNames?.find((r) => r.id === k.region_id)?.name || '' : '',
+    ship: types.get(k.ship_type_id) || 'Type ' + k.ship_type_id,
+    victim: names[k.victim?.character_id] || names[k.victim?.corporation_id] || ctx.officialName(k.victim?.corporation_id) || '',
+    attackers: k.attackers, final: names[k.final?.character_id] || (k.final?.ship_type_id ? types.get(k.final.ship_type_id) : '') || '',
+    vEnt: entOf(k.victim), st
+  };
+}
+
+// 开启预警（或换人物）之前已经发生的击杀：跳数范围内、符合过滤与时间条件的补进最近预警，按击杀时间排，不响铃、不推送。
+// 实时缓冲和角色位置哪个后到，就在那边补
+async function catchUp() {
+  const b = S.backlog;
+  if (!b || !T.on || !S.range.size) return;
+  S.backlog = null;
+  const maxAge = T.maxAge || CATCHUP_AGE;
+  const ks = b.kills.filter((k) => !S.seen.has(k.id) && S.range.has(k.system_id) && passes(k) && (Date.now() - new Date(k.time)) / 1000 <= maxAge)
+    .sort((x, y) => new Date(x.time) - new Date(y.time));
+  if (!ks.length) return;
+  ks.forEach((k) => S.seen.add(k.id));
+  const types = await ctx.resolveTypeNames(ks.flatMap((k) => [k.ship_type_id, k.final?.ship_type_id])).catch(() => new Map());
+  const affs = ST.ready() ? await ST.affiliation(ks.flatMap((k) => k.att || [])).catch(() => new Map()) : new Map();
+  for (const k of ks) {
+    const st = attStandings(k, affs);
+    if (st && !T.attSt.some((g) => st[g] > 0)) continue;
+    raise({ ...killEntry(k, b.names, types, st), old: true });
+  }
 }
 
 // ---------- 晨曦 / 曙光（击杀记录服务没有该服数据时）：各星系过去 1 小时击杀数的增量 ----------
@@ -431,14 +467,14 @@ function raise(a) {
   a.systemName = sysName(a.system);
   // 角色离线：只记进最近预警，不提醒（播报不受影响）
   if (muted() && !a.big) a.muted = true;
-  const entry = { ...a, at: Date.now() };
+  const entry = { ...a, at: a.old ? new Date(a.time).getTime() : Date.now() };   // 补进来的旧击杀按击杀时间显示「几分钟前」
   S.history.unshift(entry);
   // 播报只留最近 BIG_KEEP 条
   let nb = 0;
   S.history = S.history.filter((x) => !x.big || ++nb <= BIG_KEEP);
   S.history.length = Math.min(S.history.length, 30);
   notify();
-  if (!a.muted && !a.big) FF.alert('kill');   // 播报不把悬浮窗切过来
+  if (!a.muted && !a.big && !a.old) FF.alert('kill');   // 播报不把悬浮窗切过来
   // 受害者的历史：读到后补进最近预警、悬浮窗和还在显示的预警卡片
   if (!a.hourly && a.vEnt?.char) {
     victimHistory(a.vEnt.char).then((h) => {
@@ -449,7 +485,7 @@ function raise(a) {
       if (box) box.innerHTML = histLine(h);
     });
   }
-  if (a.muted) return;
+  if (a.muted || a.old) return;
   if (a.big) { if (T.bigWeb) bigCard(a); ring(a); return; }   // 播报：不发邮件、不推送
   if (T.web) webAlert(a);
   ring(a);

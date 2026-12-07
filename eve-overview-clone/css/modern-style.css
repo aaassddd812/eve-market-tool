@@ -3534,6 +3534,9 @@ body.fit-dragging, body.fit-dragging * { cursor: grabbing !important; user-selec
 .fit-resist td:nth-of-type(3) { --c: #9aa8bc; }
 .fit-resist td:nth-of-type(4) { --c: #e8b04a; }
 .fit-resist td.hp { background: none; text-align: right; color: var(--text-secondary); }
+.fit-resist tfoot td { background: none; color: var(--text-secondary); white-space: nowrap; }
+.fit-resist tfoot th { text-align: left; color: var(--text-secondary); }
+.fit-resist tfoot td.is-min { color: var(--danger, #ef4444); font-weight: 600; }
 .fit-hint { font-size: 0.6875rem; color: var(--text-muted); margin-top: 4px; }
 .fit-import-text { width: 100%; padding: 10px; border: 1px solid var(--border-primary); border-radius: var(--radius-md); background: var(--bg-primary); color: var(--text-primary); font-family: var(--font-mono); font-size: 0.8125rem; resize: vertical; }
 .fit-import-text:focus { outline: none; border-color: var(--border-accent); }
@@ -7654,6 +7657,18 @@ td .sov-auto-tag { margin-left: 4px; }
 .snd-vol { display: flex; align-items: center; gap: 10px; font-size: 0.8125rem; cursor: default; }
 .snd-vol input { flex: 1 1 auto; min-width: 0; margin: 0; accent-color: var(--accent-primary); cursor: pointer; }
 .snd-vol b { min-width: 3em; text-align: right; font-variant-numeric: tabular-nums; }
+.snd-loop { display: inline-flex; align-items: center; gap: 8px; font-size: 0.8125rem; cursor: pointer; }
+.snd-loop input { margin: 0; accent-color: var(--accent-primary); cursor: pointer; }
+/* 一直响到点收到：响着的时候页面顶部一条红色实心横条，点「收到」停 */
+.ring-bar { position: fixed; top: 12px; left: 50%; transform: translateX(-50%); z-index: 1600; display: flex; align-items: center; gap: 10px; max-width: calc(100vw - 24px); padding: 7px 7px 7px 14px; border-radius: var(--radius-lg); background: var(--danger); color: #fff; box-shadow: var(--shadow-lg); font-size: 0.875rem; }
+.ring-bar svg { width: 18px; height: 18px; flex: none; transform-origin: 50% 12%; animation: ring-shake 1.2s ease-in-out infinite; }
+.ring-txt { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.ring-txt b { white-space: nowrap; }
+.ring-txt span { opacity: 0.85; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ring-ack { flex: none; height: 30px; padding: 0 18px; border: 0; border-radius: var(--radius-md); background: #fff; color: var(--danger); font: inherit; font-weight: 700; cursor: pointer; }
+.ring-ack:hover { background: rgba(255, 255, 255, 0.86); }
+@keyframes ring-shake { 0%, 50%, 100% { transform: rotate(0); } 10%, 30% { transform: rotate(14deg); } 20%, 40% { transform: rotate(-14deg); } }
+@media (prefers-reduced-motion: reduce) { .ring-bar svg { animation: none; } }
 .snd-list { display: flex; flex-direction: column; gap: 6px; }
 .snd-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 200px) auto; align-items: center; gap: 4px 8px; }
 .snd-name { font-size: 0.8125rem; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -16,9 +16,9 @@
 // 总览预警（ov-watch.js）自己截画面，不受影响。
 
 import * as AP from './alert-push.js?v=v16';
-import * as SND from './alert-sound.js?v=v1';
+import * as SND from './alert-sound.js?v=v2';
 import * as ST from './standings.js?v=v6';
-import * as FF from './float-feed.js?v=v11';
+import * as FF from './float-feed.js?v=v12';
 import { SERVER, IS_TQ } from './server.js?v=s4';
 
 let ctx;   // esc, showToast, resolveNames, resolveTypeNames, selfNames()

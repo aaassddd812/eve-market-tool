@@ -18,7 +18,7 @@ export const AT = {
   shieldCapacity: 263, armorHP: 265, hp: 9, shieldRecharge: 479, capCapacity: 482, capRecharge: 55,
   maxVelocity: 37, agility: 70, warpSpeedMultiplier: 600, baseWarpSpeed: 1281, signatureRadius: 552,
   maxTargetRange: 76, scanResolution: 564, maxLockedTargets: 192, sensors: [208, 209, 210, 211],
-  shieldBonus: 68, armorDamageAmount: 84, structureDamageAmount: 83, chargedArmorDamageMultiplier: 1886,
+  shieldBonus: 68, armorDamageAmount: 84, structureDamageAmount: 83, chargedArmorDamageMultiplier: 1886, powerTransferAmount: 90,
   spoolMax: 2734,
   miningAmount: 77, miningWastedVolumeMultiplier: 3153, miningWasteProbability: 3154, miningCritChance: 5967, miningCritBonusYield: 5969,
   speedFactor: 20, speedBoostFactor: 567, massAddition: 796, signatureRadiusBonus: 554,
@@ -771,9 +771,11 @@ export function fitStats(calc, { profile = [0.25, 0.25, 0.25, 0.25] } = {}) {
     if (names.includes('fueledArmorRepair')) reps.armor += m.attr(AT.armorDamageAmount) * (m.charge ? m.attr(AT.chargedArmorDamageMultiplier) || 1 : 1) / dur;
     if (names.includes('structureRepair')) reps.hull += m.attr(AT.structureDamageAmount) / dur;
   }
+  // 只挨一种伤害时的 EHP（电磁、热能、动能、爆炸）：各层 HP ÷ 该伤害的抗性系数
+  const ehpBy = [0, 1, 2, 3].map((i) => [shield, armor, hull].reduce((s, l) => s + (l.resist[i] < 1 ? l.hp / (1 - l.resist[i]) : 0), 0));
   const defense = {
     shield, armor, hull,
-    ehp: shield.ehp + armor.ehp + hull.ehp,
+    ehp: shield.ehp + armor.ehp + hull.ehp, ehpBy,
     passiveRegen, passiveRegenEhp: shield.mean ? passiveRegen / shield.mean : passiveRegen,
     reps, repsEhp: {
       shield: shield.mean ? reps.shield / shield.mean : 0,
@@ -781,6 +783,33 @@ export function fitStats(calc, { profile = [0.25, 0.25, 0.25, 0.25] } = {}) {
       hull: hull.mean ? reps.hull / hull.mean : 0
     }
   };
+
+  // 给别人的：遥修（护盾 / 装甲 / 结构）与传电，按开着的装备和出击的后勤无人机算，HP（GJ）/秒和每轮；
+  // 辅助遥修装了纳米修复浆按装甲维修量倍数算，突变遥修按第一轮（不算越修越多）
+  const remote = { shield: [], armor: [], hull: [], cap: [] };
+  const give = (kind, src, amt, cycle, n = 1) => { if (amt > 0 && cycle > 0) remote[kind].push({ type: src.type.id, amt: amt * n, cycle, n }); };
+  for (const m of activeMods) {
+    const dur = m.attr(AT.duration) / 1000;
+    const names = m.type.effects.map((e) => data.effects.get(e)?.name);
+    if (names.includes('shipModuleRemoteShieldBooster') || names.includes('shipModuleAncillaryRemoteShieldBooster')) give('shield', m, m.attr(AT.shieldBonus), dur);
+    else if (names.includes('shipModuleRemoteArmorRepairer') || names.includes('ShipModuleRemoteArmorMutadaptiveRepairer')) give('armor', m, m.attr(AT.armorDamageAmount), dur);
+    else if (names.includes('shipModuleAncillaryRemoteArmorRepairer')) give('armor', m, m.attr(AT.armorDamageAmount) * (m.charge ? m.attr(AT.chargedArmorDamageMultiplier) || 1 : 1), dur);
+    else if (names.includes('shipModuleRemoteHullRepairer')) give('hull', m, m.attr(AT.structureDamageAmount), dur);
+    else if (names.includes('shipModuleRemoteCapacitorTransmitter')) give('cap', m, m.attr(AT.powerTransferAmount), dur);
+  }
+  for (const d of drones) {
+    if (!d.active) continue;
+    const dur = d.attr(AT.duration) / 1000;
+    const names = d.type.effects.map((e) => data.effects.get(e)?.name);
+    if (names.includes('npcEntityRemoteShieldBooster')) give('shield', d, d.attr(AT.shieldBonus), dur, d.active);
+    if (names.includes('npcEntityRemoteArmorRepairer')) give('armor', d, d.attr(AT.armorDamageAmount), dur, d.active);
+    if (names.includes('npcEntityRemoteHullRepairer')) give('hull', d, d.attr(AT.structureDamageAmount), dur, d.active);
+  }
+  for (const k of Object.keys(remote)) {
+    const list = remote[k];
+    remote[k] = { rate: sum(list, (x) => x.amt / x.cycle), list,
+      perCycle: list.length && list.every((x) => x.cycle === list[0].cycle) ? sum(list, (x) => x.amt) : null, cycle: list[0]?.cycle || 0 };
+  }
 
   // 电容：照 pyfa 的电容模拟（逐次激活，每个周期开始时扣电容；周期 = 最长的持续时间属性 + 重新激活延迟）
   const capacity = ship.attr(AT.capCapacity);
@@ -825,7 +854,7 @@ export function fitStats(calc, { profile = [0.25, 0.25, 0.25, 0.25] } = {}) {
   };
 
   return {
-    slots: slotCount, used, resources, weapon, weapons, droneDps, mining, defense, capacitor, navigation, targeting,
+    slots: slotCount, used, resources, weapon, weapons, droneDps, mining, defense, remote, capacitor, navigation, targeting,
     cargo: ship.attr(AT.capacity), problems: problems(calc, slotCount, used, resources)
   };
 }

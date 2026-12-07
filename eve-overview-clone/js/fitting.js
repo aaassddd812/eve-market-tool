@@ -4,7 +4,7 @@
 // 绑定 ESI 后可读取 / 保存游戏内的装配（esi-fittings.read_fittings.v1 / write_fittings.v1）。
 // 智能装配（fit-auto.js）按目标与约束自动搜索装配；击杀记录装配（fit-kb.js）列出这艘船最近阵亡时的常见装配。
 // 手游模式（js/game.js）：同一个页面，数据和计算换成手游的（fit-echoes.js，对外和 fit-engine.js 一样），端游才有的功能（弹药、植入体、ESI、EFT、价格、突变、圆盘……）不显示。
-import * as FE_PC from './fit-engine.js?v=v51';
+import * as FE_PC from './fit-engine.js?v=v52';
 import * as MU from './fit-mutate.js?v=v5';
 import { initAutoFit, openAutoFit, openImplantAdvisor, counterFit, cancelCounterFit, aiAutoFit } from './fit-auto.js?v=v35';
 import { initKbFits, openKbFits, openPlazaFits, commonFit } from './fit-kb.js?v=v31';
@@ -2476,6 +2476,23 @@ function renderStats() {
   if (F.preview) markStatDiff(box, statsHtml(F.stats));
 }
 
+// 防御表最后一行：只挨一种伤害时的 EHP，最低的标红；数字太长用 k / M，悬停看完整数值（data-v 给预览比较用）
+const shortN = (v) => (v >= 1e6 ? (v / 1e6).toFixed(2) + 'M' : v >= 1e5 ? (v / 1e3).toFixed(1) + 'k' : app.formatNumber(Math.round(v)));
+function ehpByRow(by) {
+  const min = Math.min(...by);
+  return `<tfoot><tr class="fit-ehp-by"><th title="只挨这一种伤害时的 EHP">EHP</th>${by.map((v, i) => `<td class="${v === min && by.some((x) => x !== min) ? 'is-min' : ''}" data-v="${Math.round(v)}" title="${['电磁', '热能', '动能', '爆炸'][i]} ${app.formatNumber(Math.round(v))} EHP">${shortN(v)}</td>`).join('')}<td></td></tr></tfoot>`;
+}
+// 遥修 / 传电（给别人的）：每秒，几个装备周期一样时再给每轮多少
+function remoteHtml(rm) {
+  if (!rm) return '';
+  const rows = [['shield', 'shield', '护盾遥修', 'HP'], ['armor', 'repair', '装甲遥修', 'HP'], ['hull', 'hull', '结构遥修', 'HP'], ['cap', 'cap', '传电', 'GJ']]
+    .filter(([k]) => rm[k].rate > 0)
+    .map(([k, icon, label, unit]) => [icon, label, `${fmt(rm[k].rate)} ${unit}/s${rm[k].perCycle != null ? ` · <span>每 ${+rm[k].cycle.toFixed(2)} 秒 ${app.formatNumber(Math.round(rm[k].perCycle))} ${unit}</span>` : ''}`, '', true]);
+  if (!rows.length) return '';
+  const hp = rm.shield.rate + rm.armor.rate + rm.hull.rate;
+  return `<section class="fit-stat-block"><h4>遥修 / 传电${hp ? `<b>${fmt(hp)} HP/s</b>` : ''}</h4>${ivs(rows)}</section>`;
+}
+
 // 预览时与当前装配逐项比较：变好标绿、变差标红，悬停看原来的数值
 const LOWER_BETTER = new Set(['CPU', '能量栅格', '校准值', '起跳时间', '信号半径', '质量', '充能时间', '消耗 / 峰值回充', '残渣']);
 const NO_DIFF = new Set(['炮台安装座', '发射器安装座']);
@@ -2495,6 +2512,7 @@ function markStatDiff(box, baseHtml) {
     root.querySelectorAll('[data-k]').forEach((el) => map.set('k:' + el.dataset.k, el.querySelector('b')));
     root.querySelectorAll('.fit-stat-block h4').forEach((h) => { const b = h.querySelector('b'); if (b) map.set('h:' + h.firstChild.textContent.trim(), b); });
     root.querySelectorAll('.fit-resist tbody tr').forEach((tr, r) => tr.querySelectorAll('td').forEach((td, c) => map.set(`r:${r}:${c}`, td)));
+    root.querySelectorAll('.fit-ehp-by td[data-v]').forEach((td, c) => map.set(`e:${c}`, td));
     return map;
   };
   const before = keyed(base);
@@ -2508,7 +2526,7 @@ function markStatDiff(box, baseHtml) {
       const a = old.textContent.includes('稳定'), b = el.textContent.includes('稳定');
       better = a !== b ? b : statNum(el.textContent) > statNum(old.textContent);
     } else {
-      const a = statNum(old.textContent), b = statNum(el.textContent);
+      const a = old.dataset.v ? Number(old.dataset.v) : statNum(old.textContent), b = el.dataset.v ? Number(el.dataset.v) : statNum(el.textContent);
       if (!Number.isFinite(a) || !Number.isFinite(b) || a === b) continue;
       better = LOWER_BETTER.has(label) ? b < a : b > a;
     }
@@ -2570,6 +2588,7 @@ function statsHtml(s) {
           ${resRow(ico('armor', '装甲'), d.armor.resist).replace('</tr>', `<td class="hp">${app.formatNumber(Math.round(d.armor.hp))}</td></tr>`)}
           ${resRow(ico('hull', '结构'), d.hull.resist).replace('</tr>', `<td class="hp">${app.formatNumber(Math.round(d.hull.hp))}</td></tr>`)}
         </tbody>
+        ${d.ehpBy ? ehpByRow(d.ehpBy) : ''}
       </table>
       ${ivs([
         ['recharge', '护盾自然回充峰值', `${d.passiveRegen.toFixed(1)} HP/s`, '', true],
@@ -2579,6 +2598,7 @@ function statsHtml(s) {
       ])}
       ${ECHOES ? '' : '<p class="fit-hint">EHP 按四种伤害各 25% 计算</p>'}
     </section>
+    ${remoteHtml(s.remote)}
     <section class="fit-stat-block">
       <h4>电容<b class="${cap.stable ? 'good' : 'bad'}">${cap.stable ? '稳定 ' + (cap.level * 100).toFixed(1) + '%' : '可维持 ' + duration(cap.lasts)}</b></h4>
       ${ivs([

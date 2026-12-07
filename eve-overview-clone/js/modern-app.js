@@ -2,7 +2,7 @@ import { skCards, skRows, skToolbar, skTitle, skPage, skPilot } from './skeleton
 import * as CS from './cloud-sync.js?v=3';
 import * as TF from './trade-fees.js?v=v7';
 import { initHubCompare, renderHubCompare, refreshHubCompare, loadVolumes, loadHubs } from './hub-compare.js?v=v16';
-import { initHubRank, showHubRank, refreshHubRank, prefetchHubRank } from './hub-rank.js?v=v48';
+import { initHubRank, showHubRank, refreshHubRank, prefetchHubRank } from './hub-rank.js?v=v49';
 import * as SM from './struct-markets.js?v=v9';
 import { initAlertCenter, openAlertCenter, setTabState } from './alert-center.js?v=v24';
 import * as AH from './alert-host.js?v=v9';
@@ -11,12 +11,12 @@ import * as BN from './back-nav.js?v=v1';
 import { initMobileNav, syncMobileNav } from './mobile-nav.js?v=v10';
 import { initMobileProfile, profileEntered } from './mobile-profile.js?v=v1';
 import * as ST from './standings.js?v=v6';
-import * as FF from './float-feed.js?v=v11';
+import * as FF from './float-feed.js?v=v12';
 import { SERVER, SERVER_LIST, IS_TQ, HUB_NAME, setServer, serverKey, esiUrl, eveImage, kbSiteLink } from './server.js?v=s4';
 import { serverExtra, cnTypeImage } from './server-extra.js?v=3';
 import { initItemPop, openItemPop } from './item-pop.js?v=6';
 import * as SR from './side-resize.js?v=v1';
-import * as SND from './alert-sound.js?v=v1';
+import * as SND from './alert-sound.js?v=v2';
 import { ECHOES, ECHOES_SERVER, ECHOES_SERVERS, ECHOES_VIEWS, isEchoesId, switchGame } from './game.js?v=1';
 
 // ===== 配置与常量 =====
@@ -1390,7 +1390,7 @@ async function openPi() {
 // 模拟装配：模块与数据（约 450 KB 压缩后）首屏后空闲时预加载，或首次进入时加载
 let fittingLoading = null;
 function loadFittingModule() {
-  if (!fittingLoading) fittingLoading = import('./fitting.js?v=v376').then((m) => {
+  if (!fittingLoading) fittingLoading = import('./fitting.js?v=v377').then((m) => {
     m.initFitting({ addToCart, allChars,
       esc, formatNumber, formatISK, showToast, copyText, store, debounce, getMarketPriceMap, getInsurance, valuation, fetchESI,
       getCharacterSkills, getCharacterImplants, getCurrentShip, esiFetch: esiAuthFetch, getEsiToken: ensureEsiToken,
@@ -2414,6 +2414,33 @@ function closeArbToCatalog() {
   $('mainContent').scrollTo({ top: 0 });
 }
 
+// 一直响到点收到（alert-sound.js）：响着的时候页面顶部一条「收到」，点了停（悬浮窗里也有）；别的标签页在响也显示，点了那边一起停。
+// 别的标签页关掉了收不到「停了」，5 分钟后（响铃最长时间）自己消失
+let ringRemote = null;
+function ringBar() {
+  if (ringRemote && Date.now() - ringRemote.at > 5 * 60e3) ringRemote = null;
+  const st = SND.ringState() || ringRemote;
+  let el = $('ringBar');
+  if (!st) { el?.remove(); return; }
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'ringBar';
+    el.className = 'ring-bar';
+    el.setAttribute('role', 'alert');
+    el.addEventListener('click', (e) => {
+      if (!e.target.closest('[data-ring-ack]')) return;
+      ringRemote = null;
+      SND.stopRing();
+      FF.ringAck();
+      ringBar();
+    });
+    document.body.appendChild(el);
+    if (ringRemote) setTimeout(ringBar, 5 * 60e3 + 1000);
+  }
+  el.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+    <span class="ring-txt"><b>${esc(st.name)}</b><span>提示音响着</span></span><button type="button" class="ring-ack" data-ring-ack translate="no">${window.I18N?.lang === 'en' ? 'Got it' : '收到'}</button>`;
+}
+
 // 倒卖排行（#arb）：市场中心里与物品详情并列的一页，所有物品一起比交易中心差价
 function openArb({ updateHash = true } = {}) {
   if (REGIONS.length < 2) return;
@@ -2434,7 +2461,7 @@ function openArb({ updateHash = true } = {}) {
 // 自选看板（#watch）：收藏物品的各交易中心价格与到价提醒（watch-board.js，首次打开或开了后台提醒时加载）
 let watchLoading = null;
 function loadWatchBoard() {
-  if (!watchLoading) watchLoading = import('./watch-board.js?v=v31').then((m) => {
+  if (!watchLoading) watchLoading = import('./watch-board.js?v=v32').then((m) => {
     m.initWatchBoard({
       regions: REGIONS, esc, formatISK, formatPrice, formatNumber, showToast, store, fetchESI, fetchESIPaged,
       isGlobal: (t) => GLOBAL_MARKET_TYPES.has(Number(t)),
@@ -6800,7 +6827,7 @@ function loadMoreModule() {
 // 个人中心 · 我的订单（改单小助手 + 订单变化报告）：打开订单页或开了后台监控时加载
 let orderWatchLoading = null;
 function loadOrderWatch() {
-  if (!orderWatchLoading) orderWatchLoading = import('./order-watch.js?v=v30').then((m) => {
+  if (!orderWatchLoading) orderWatchLoading = import('./order-watch.js?v=v31').then((m) => {
     m.initOrderWatch({
       esc, formatISK, formatPrice, formatNumber, showToast, copyText, addToCart, fetchESI, fetchESIPaged, esiAuthFetch, esiAuthFetchPaged, ensureEsiToken,
       hasEsiToken: () => Boolean((state.esiToken || readEsiToken())?.access_token),
@@ -8109,7 +8136,7 @@ function syncAlertBtn() {
 // ===== 本地日志 · 敌情预警（intel.js）：默认关闭；开启过的话页面打开时加载并尝试恢复监听 =====
 let intelModule = null;
 function loadIntel() {
-  if (!intelModule) intelModule = import('./intel.js?v=v37').then(async (m) => {
+  if (!intelModule) intelModule = import('./intel.js?v=v38').then(async (m) => {
     await m.initIntel({
       esc, showToast, gateGraph, bfsJumps, esiAuthFetch, esiUrl, openMapSystem,
       tokenInfo: () => state.esiToken || readEsiToken(),
@@ -8132,7 +8159,7 @@ function initIntelButton() {
 const KILL_ALERT_KEY = serverKey('eve-kill-alert-v1');
 let killAlertModule = null;
 function loadKillAlert() {
-  if (!killAlertModule) killAlertModule = import('./kill-alert.js?v=v50').then((m) => {
+  if (!killAlertModule) killAlertModule = import('./kill-alert.js?v=v51').then((m) => {
     m.initKillAlert({
       esc, formatISK, showToast, esiAuthFetch, gateGraph, bfsJumps, resolveTypeNames, resolveNames, officialName, eveImage,
       tokenInfo: () => state.esiToken || readEsiToken(),
@@ -8185,7 +8212,7 @@ function shipClassOf(typeId) {
 // ===== 本地红名（local-watch.js）：共享游戏画面看本地频道，出现红名报警；点到标签页或打开悬浮窗时才加载 =====
 let localModule = null;
 function loadLocal() {
-  if (!localModule) localModule = import('./local-watch.js?v=v36').then((m) => {
+  if (!localModule) localModule = import('./local-watch.js?v=v37').then((m) => {
     m.initLocalWatch({
       esc, showToast, resolveNames, resolveTypeNames,
       selfNames: () => readEsiAccounts().map((a) => a.character_name).filter(Boolean)
@@ -8201,7 +8228,7 @@ function loadLocal() {
 // ===== 总览预警（ov-watch.js）：看总览的类型一列，出现设定的东西就报警；点到标签页时才加载 =====
 let ovModule = null;
 function loadOv() {
-  if (!ovModule) ovModule = import('./ov-watch.js?v=15').then((m) => {
+  if (!ovModule) ovModule = import('./ov-watch.js?v=16').then((m) => {
     m.initOvWatch({ esc, showToast });
     const sync = () => { alertState.ov = m.status(); syncAlertBtn(); };
     m.onChange(sync);
@@ -8215,7 +8242,7 @@ function loadOv() {
 const SOS_WATCH_KEY = serverKey('eve-sos-watch-v1');
 let sosModule = null;
 function loadSosWatch() {
-  if (!sosModule) sosModule = import('./sos-watch.js?v=v14').then((m) => {
+  if (!sosModule) sosModule = import('./sos-watch.js?v=v15').then((m) => {
     m.initSosWatch({
       esc, formatISK, showToast, resolveNames, esiAuthFetch,
       tokenInfo: () => state.esiToken || readEsiToken(),
@@ -8254,8 +8281,12 @@ function initKillAlerts() {
       if (kind === 'kill') return (await loadKillboard()).killDetail(id, opt.val);
       if (kind === 'char') return (await loadKbPageModule()).charDetail(id);
       throw new Error('kind');
-    }
+    },
+    // 一直响到点收到：悬浮窗 / 别的标签页点了「收到」；别的标签页在响
+    ringAck: () => { ringRemote = null; SND.stopRing(); ringBar(); },
+    ringRemote: (on, name) => { ringRemote = on ? { name, at: Date.now() } : null; ringBar(); }
   });
+  SND.onRing((st) => { FF.ring(st); ringBar(); });
   FF.setLoader('kill', loadKillAlert);
   FF.setLoader('price', () => loadWatchBoard().then((m) => m.startFloat()));
   FF.setLoader('local', () => loadLocal().then((m) => m.startFloat()));
