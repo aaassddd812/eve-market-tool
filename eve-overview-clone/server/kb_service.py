@@ -26,6 +26,7 @@
   GET /api/kb/top?days=7&limit=8              指定天数内价值最高的损失
   GET /api/kb/summary?hours=24                指定小时内的总损失（含每小时分布）
   GET /api/kb/leaderboard?days=30&side=losses|kills&by=character|corporation|alliance&metric=value|count
+  GET /api/kb/leaderboard?side=members&metric=n|up|down&days=7|30   联盟人数排行（宁静，每天记一次）：按人数 / 7 或 30 天涨得最多 / 掉得最多
   GET /api/kb/search?q=                       搜索人物 / 军团 / 联盟
   GET /api/kb/entity/<kind>/<id>?days=30      人物 / 军团 / 联盟统计（含成员明细；军团 / 联盟另带每天记的人数 member_hist：[[UTC 天数, 人数]]）
   GET /api/kb/kill/<id>                       击杀邮件详情与逐项估价（原文按需取自 ESI，本地不保存）
@@ -2697,6 +2698,8 @@ class Api:
 
     # GET /leaderboard
     def leaderboard(self, q, force=False):
+        if q.get("side") == "members":
+            return self.member_board(q)
         days = min(float(q.get("days", 30)), 60)
         side = "kills" if q.get("side") == "kills" else "losses"
         by = q.get("by") if q.get("by") in ENTITY_COL else "character"
@@ -2725,6 +2728,37 @@ class Api:
                 result["names"] = {str(i): names[i] for i in extra_ids if names.get(i)}
             return result
         return self.cached(("lb", days, side, by, metric, limit, detail), run, force)
+
+    # GET /leaderboard?side=members：联盟人数排行（宁静，每天记一次）。metric = n（人数最多）/ up（涨得最多）/ down（掉得最多），
+    # days = 7 / 30（增减按几天算，只列有那天记录的联盟）；offset / limit 分页，q 按名称或简称筛选（排名不变）。国服没有人数记录，返回空表
+    def member_board(self, q):
+        sort = q.get("metric") if q.get("metric") in ("up", "down") else "n"
+        days = 30 if str(q.get("days")) == "30" else 7
+        offset = max(0, int(q.get("offset", 0) or 0))
+        limit = min(max(int(q.get("limit", 20) or 20), 1), 100)
+        text = (q.get("q") or "").strip().lower()
+        members = getattr(self, "members", None)
+        rows, info = members.ranking() if members else ([], {})
+        alliances, total, corps = len(rows), sum(r[1] for r in rows), sum(r[2] for r in rows)
+        day = max((r[3] for r in rows), default=None)
+        if sort != "n":
+            k = 4 if days == 7 else 5
+            rows = sorted((r for r in rows if r[k] is not None), key=lambda r: (-r[k] if sort == "up" else r[k], -r[1]))
+        idx = [i for i, r in enumerate(rows) if any(text in (x or "").lower() for x in info.get(r[0], ()))] if text else range(len(rows))
+
+        def item(i):
+            r = rows[i]
+            name, ticker = info.get(r[0], (None, None))
+            return {"rank": i + 1, "id": r[0], "name": name, "ticker": ticker, "n": r[1], "corps": r[2], "d7": r[4], "d30": r[5], "day": r[3]}
+        out = [item(i) for i in idx[offset:offset + limit]]
+        first = item(0) if rows else None
+        both = out + ([first] if first else [])
+        names = self.names_for([x["id"] for x in both if not x["name"]])
+        for x in both:
+            x["name"] = x["name"] or names.get(x["id"])
+        return {"side": "members", "by": "alliance", "metric": sort, "days": days, "offset": offset, "limit": limit, "q": text,
+                "entities": len(rows), "matched": len(idx), "first": first, "day": day,
+                "alliances": alliances, "members_total": total, "corps_total": corps, "rows": out}
 
     @staticmethod
     def leaderboard_sql(side, by, metric, limit=True):
@@ -10307,20 +10341,26 @@ B62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 
 class MemberCounts:
     """军团 / 联盟人数每天记一次（宁静）：ESI 只给当前人数、没有历史，从开始记的那天起才有曲线。
-    记哪些：最近 90 天有人打开过统计页的军团 / 联盟，加上最近 30 天损失最多的 200 个玩家军团、50 个联盟。
-    每天 UTC 11:30（宕机维护后）起记当天这一轮；新打开的不等，当天就补记。联盟人数 = 成员军团人数之和（成员军团顺带也记上）。
-    请求一个接一个发（ESI 缓存 1 小时，量不大）；连续出错就停下，下一分钟接着记还没记的"""
-    TOP_CORPS, TOP_ALLIANCES, WATCH_DAYS, START = 200, 50, 90, 11.5 * 3600
+    记哪些：最近 90 天有人打开过统计页的军团 / 联盟，最近 30 天损失最多的 200 个玩家军团、50 个联盟，再加上全部联盟（ESI /alliances/，给联盟人数排行榜）。
+    每天 UTC 11:30（宕机维护后）起记当天这一轮；新打开的不等，当天就补记（全部联盟那一轮要几十分钟，途中穿插着记）。
+    联盟人数 = 成员军团人数之和；成员军团 MIN_CORP 人以上的顺带记上（小军团太多，有人打开过的才单独记）。
+    联盟另存当前人数和成员军团数（alliance_size）、名称和简称（alliance_info，每个联盟只读一次）。
+    请求一个接一个发（ESI 缓存 1 小时；全部联盟一轮约 1.5 万个请求）；连续出错就停下，下一分钟接着记还没记的，解散 / 查不到的当天不再读"""
+    TOP_CORPS, TOP_ALLIANCES, WATCH_DAYS, START, MIN_CORP = 200, 50, 90, 11.5 * 3600, 10
 
     def __init__(self, store):
         self.store = store
         self.seen = {}                       # (kind, id) -> 时间：统计页打开时记下，后台线程写库
         self.lock = threading.Lock()
         self.targets = (None, [])            # (哪天, 当天要记的)
+        self.tried = (None, set())           # (哪天, 当天读过的)：读不到人数的（解散、查不到）当天不再反复读
+        self.rank = (0, [], {})              # 联盟人数排行：(算的时间, 行, {id: (名称, 简称)})
         c = store.conn()
         with store.write_lock:
             c.execute("CREATE TABLE IF NOT EXISTS member_hist(kind TEXT, id INTEGER, day INTEGER, n INTEGER, PRIMARY KEY(kind, id, day)) WITHOUT ROWID")
             c.execute("CREATE TABLE IF NOT EXISTS member_watch(kind TEXT, id INTEGER, seen INTEGER, PRIMARY KEY(kind, id)) WITHOUT ROWID")
+            c.execute("CREATE TABLE IF NOT EXISTS alliance_size(id INTEGER PRIMARY KEY, day INTEGER, n INTEGER, corps INTEGER)")
+            c.execute("CREATE TABLE IF NOT EXISTS alliance_info(id INTEGER PRIMARY KEY, name TEXT, ticker TEXT)")
             c.commit()
         self.backfill = MemberBackfill(self)
 
@@ -10342,8 +10382,9 @@ class MemberCounts:
         return int(n) if n is not None else None
 
     def record(self, kind, eid, day):
-        """读当前人数写库；联盟是成员军团人数之和，成员军团一起记"""
-        rows = []
+        """读当前人数写库；联盟是成员军团人数之和，成员军团（MIN_CORP 人以上）一起记，联盟当前人数另存 alliance_size"""
+        rows, size, info = [], None, None
+        c = self.store.conn()
         if kind == "corporation":
             n = self.corp_count(eid)
         else:
@@ -10358,15 +10399,30 @@ class MemberCounts:
                     m = None
                 if m is not None:
                     n += m
-                    rows.append(("corporation", cid, day, m))
+                    if m >= self.MIN_CORP:
+                        rows.append(("corporation", cid, day, m))
                 time.sleep(0.05)
             n = n if corps else None
+            if n is not None:
+                size = (eid, day, n, len(corps))
+                if not c.execute("SELECT 1 FROM alliance_info WHERE id=?", (eid,)).fetchone():
+                    try:                     # 名称和简称不会变，读一次；读不到下次再读
+                        a, _ = get_json(self.store.esi_url(f"/alliances/{eid}/"), timeout=30, retries=2)
+                        if (a or {}).get("name"):
+                            info = (eid, a["name"], a.get("ticker"))
+                    except Exception:
+                        pass
         if n is not None:
             rows.append((kind, eid, day, n))
-        if rows:
-            c = self.store.conn()
+        if rows or kind == "alliance":
             with self.store.write_lock:
                 c.executemany("INSERT OR REPLACE INTO member_hist VALUES(?,?,?,?)", rows)
+                if size:
+                    c.execute("INSERT OR REPLACE INTO alliance_size VALUES(?,?,?,?)", size)
+                elif kind == "alliance":        # 解散了（没有成员军团）：从排行里去掉
+                    c.execute("DELETE FROM alliance_size WHERE id=?", (eid,))
+                if info:
+                    c.execute("INSERT OR REPLACE INTO alliance_info VALUES(?,?,?)", info)
                 c.commit()
         return n
 
@@ -10378,22 +10434,49 @@ class MemberCounts:
         watch = c.execute("SELECT kind, id FROM member_watch WHERE seen >= ?", (now - self.WATCH_DAYS * 86400,)).fetchall()
         allis = [("alliance", r[0]) for r in c.execute("SELECT v_alliance, COUNT(*) n FROM killmails WHERE time >= ? AND v_alliance >= 99000000 GROUP BY v_alliance ORDER BY n DESC LIMIT ?", (now - 30 * 86400, self.TOP_ALLIANCES))]
         corps = [("corporation", r[0]) for r in c.execute("SELECT v_corp, COUNT(*) n FROM killmails WHERE time >= ? AND v_corp >= 98000000 GROUP BY v_corp ORDER BY n DESC LIMIT ?", (now - 30 * 86400, self.TOP_CORPS))]
-        # 联盟先记（成员军团顺带记上，后面的军团多半不用再读）
+        # 联盟先记（成员军团顺带记上，后面的军团多半不用再读），全部联盟放最后
         out = list(dict.fromkeys([tuple(x) for x in watch if x[0] == "alliance"] + allis + [tuple(x) for x in watch if x[0] == "corporation"] + corps))
+        try:
+            every, _ = get_json(self.store.esi_url("/alliances/"), timeout=60, retries=2)
+        except Exception as e:
+            every = None
+            log.warning("联盟列表读取失败：%s", e)
+        if not every:
+            return out                       # 不存，下一分钟再读联盟列表
+        out = list(dict.fromkeys(out + [("alliance", a) for a in every]))
         self.targets = (day, out)
         return out
 
-    def run_once(self, day, items):
+    def take_seen(self, day):
+        """新打开的统计页记进 member_watch，当天就记人数"""
+        with self.lock:
+            seen, self.seen = self.seen, {}
+        if seen:
+            c = self.store.conn()
+            with self.store.write_lock:
+                c.executemany("INSERT OR REPLACE INTO member_watch VALUES(?,?,?)", [(k, i, t) for (k, i), t in seen.items()])
+                c.commit()
+            self.run_once(day, list(seen))
+
+    def run_once(self, day, items, main=False):
         c = self.store.conn()
+        if self.tried[0] != day:
+            self.tried = (day, set())
+        tried = self.tried[1]
         fails = 0
-        for kind, eid in items:
-            if c.execute("SELECT 1 FROM member_hist WHERE kind=? AND id=? AND day=?", (kind, eid, day)).fetchone():
+        for i, (kind, eid) in enumerate(items):
+            if main and i % 20 == 0:
+                self.take_seen(day)          # 每天这一轮要几十分钟，新打开的穿插着记
+            if (kind, eid) in tried or c.execute("SELECT 1 FROM member_hist WHERE kind=? AND id=? AND day=?", (kind, eid, day)).fetchone():
                 continue
             try:
                 self.record(kind, eid, day)
                 fails = 0
+                tried.add((kind, eid))
             except urllib.error.HTTPError as e:
-                if e.code != 404:            # 404：军团 / 联盟已解散，跳过
+                if e.code == 404:            # 军团 / 联盟已解散，当天跳过
+                    tried.add((kind, eid))
+                else:
                     fails += 1
             except Exception:
                 fails += 1
@@ -10407,19 +10490,30 @@ class MemberCounts:
             try:
                 now = time.time()
                 day = int(now // 86400)
-                with self.lock:
-                    seen, self.seen = self.seen, {}
-                if seen:
-                    c = self.store.conn()
-                    with self.store.write_lock:
-                        c.executemany("INSERT OR REPLACE INTO member_watch VALUES(?,?,?)", [(k, i, t) for (k, i), t in seen.items()])
-                        c.commit()
-                    self.run_once(day, list(seen))       # 新打开的当天就记
-                if now % 86400 >= self.START:
-                    self.run_once(day, self.day_targets(day))
+                self.take_seen(day)
+                # 刚上线还没记过联盟人数：不等 11:30，先记一轮，排行榜马上有数（当天的人数就是宕机前的）
+                first = not self.store.conn().execute("SELECT 1 FROM alliance_size LIMIT 1").fetchone()
+                if now % 86400 >= self.START or first:
+                    self.run_once(day, self.day_targets(day), main=True)
             except Exception as e:
                 log.warning("军团人数记录失败：%s", e)
             time.sleep(60)
+
+    def ranking(self):
+        """联盟人数排行：[(id, 人数, 成员军团数, 哪天, 7 天增减, 30 天增减)]，按人数从多到少，和 {id: (名称, 简称)}；CACHE_TTL 内用上次算的。
+        增减 = 这天的人数 − 7 / 30 天前（那天没记就往前找，最多再早 2 天；没有就是 None）；3 天没更新的（解散了）不列"""
+        t, rows, info = self.rank
+        if t and time.time() - t < CACHE_TTL:
+            return rows, info
+        c = self.store.conn()
+        last = c.execute("SELECT MAX(day) FROM alliance_size").fetchone()[0] or 0
+        base = lambda back: (f"(SELECT n FROM member_hist h WHERE h.kind = 'alliance' AND h.id = s.id "
+                             f"AND h.day BETWEEN s.day - {back + 2} AND s.day - {back} ORDER BY h.day DESC LIMIT 1)")
+        rows = [(i, n, k, d, None if b7 is None else n - b7, None if b30 is None else n - b30) for i, n, k, d, b7, b30 in c.execute(
+            f"SELECT s.id, s.n, s.corps, s.day, {base(7)}, {base(30)} FROM alliance_size s WHERE s.day >= ? ORDER BY s.n DESC, s.id", (last - 2,))]
+        info = {i: (name, ticker) for i, name, ticker in c.execute("SELECT id, name, ticker FROM alliance_info")}
+        self.rank = (time.time(), rows, info)
+        return rows, info
 
 
 class MemberBackfill:

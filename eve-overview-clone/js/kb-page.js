@@ -314,7 +314,7 @@ async function renderHome() {
         <div class="kb-pickbar" hidden></div>
       </section>
       <aside class="kb-section kb-board">
-        <div class="kb-board-head"><h3 class="kb-section-title">排行榜 · 最近 30 天</h3>
+        <div class="kb-board-head"><h3 class="kb-section-title" id="kbBoardTitle">排行榜 · 最近 30 天</h3>
           <a class="kb-board-more" href="#kb/rank" data-kb-rank title="查看前 100 名的击杀、损失、效率与常用舰船">完整排行榜 ›</a></div>
         <div class="kb-board-controls" id="kbBoardControls"></div>
         <div id="kbBoard">${skBoard(10)}</div>
@@ -705,13 +705,19 @@ export function filterBySystem(id) {
 }
 
 // ---------- 排行榜 ----------
+// 「人数最多」：联盟人数排行（宁静，击杀服务每天记一次全部联盟），只有联盟，没有价值 / 数量和天数之分
+const RANK_SIDES = [['losses', '损失最多'], ['kills', '击杀最多'], ...(IS_TQ ? [['members', '人数最多']] : [])];
+const boardPath = () => (S.lb.side === 'members' ? 'leaderboard?side=members&metric=n&limit=20'
+  : `leaderboard?days=30&side=${S.lb.side}&by=${S.lb.by}&metric=${S.lb.metric}&limit=20`);
+
 function renderBoardControls() {
   const seg = (key, options) => `<div class="segmented" role="group">` +
     options.map(([v, label]) => `<button data-lb="${key}:${v}" class="${S.lb[key] === v ? 'active' : ''}">${label}</button>`).join('') + '</div>';
-  $('kbBoardControls').innerHTML =
-    seg('side', [['losses', '损失最多'], ['kills', '击杀最多']]) +
+  const members = S.lb.side === 'members';
+  if ($('kbBoardTitle')) $('kbBoardTitle').textContent = members ? '排行榜 · 联盟人数' : '排行榜 · 最近 30 天';
+  $('kbBoardControls').innerHTML = seg('side', RANK_SIDES) + (members ? '' :
     seg('by', [['character', '人物'], ['corporation', '军团'], ['alliance', '联盟']]) +
-    seg('metric', [['value', '按价值'], ['count', '按数量']]);
+    seg('metric', [['value', '按价值'], ['count', '按数量']]));
 }
 
 async function loadBoard() {
@@ -719,17 +725,21 @@ async function loadBoard() {
   const seq = ++S.boardSeq;
   box.innerHTML = skBoard(10);
   try {
-    const { side, by, metric } = S.lb;
-    const data = await api(`leaderboard?days=30&side=${side}&by=${by}&metric=${metric}&limit=20`);
+    const { side, metric } = S.lb;
+    const members = side === 'members';
+    const by = members ? 'alliance' : S.lb.by;
+    const data = await api(boardPath());
     for (const r of data.rows) if (r.name) S.names.set(r.id, r.name);
     if (seq !== S.boardSeq || !$('kbBoard')) return;
+    const value = (r) => (members ? `<b>${app.formatNumber(r.n)}</b><small>${app.formatNumber(r.corps)} 个军团</small>`
+      : `<b>${metric === 'value' ? app.formatISK(r.value) : app.formatNumber(r.count)}</b>
+          <small>${metric === 'value' ? r.count + ' 次' : app.formatISK(r.value) + ' ISK'}</small>`);
     box.innerHTML = data.rows.length ? '<ol class="kb-board-list">' + data.rows.map((r, n) => `
       <li><a class="kb-board-row" href="#kb/${by}/${r.id}" data-entity="${by}:${r.id}">
         <span class="kb-rank${n < 3 ? ' top' : ''}">${n + 1}</span>
         <img src="${avatar(by, r.id, 64)}" alt="" width="30" height="30" loading="lazy">
         <span class="kb-board-name" translate="no">${app.esc(r.name || partyName(r.id))}</span>
-        <span class="kb-board-value"><b>${metric === 'value' ? app.formatISK(r.value) : app.formatNumber(r.count)}</b>
-          <small>${metric === 'value' ? r.count + ' 次' : app.formatISK(r.value) + ' ISK'}</small></span>
+        <span class="kb-board-value">${value(r)}</span>
       </a></li>`).join('') + '</ol>' : '<p class="text-muted kb-empty">暂无数据</p>';
   } catch (error) {
     if (seq === S.boardSeq) box.innerHTML = '<p class="text-muted kb-empty">读取失败：' + app.esc(error.message) + '</p>';
@@ -749,14 +759,24 @@ function rankSize() {
   return RANK_SIZES.includes(v) ? v : 20;
 }
 
+// 联盟人数排行：#kb/rank/members/alliance/{n|up|down}/{7|30}/{page}，天数只用于「涨得最多 / 掉得最多」
+const MEMBER_SORTS = [['n', '当前人数'], ['up', '涨得最多'], ['down', '掉得最多']];
+const MEMBER_DAYS = [[7, '7 天'], [30, '30 天']];
+const MEMBER_BOARD = { side: 'members', by: 'alliance', metric: 'n', days: 7 };
+
 function parseRankHash(hash) {
-  const [, side, by, metric, days, page] = /^#kb\/rank(?:\/(\w+))?(?:\/(\w+))?(?:\/(\w+))?(?:\/(\d+))?(?:\/(\d+))?/.exec(hash) || [];
+  const [, s, by, metric, days, page] = /^#kb\/rank(?:\/(\w+))?(?:\/(\w+))?(?:\/(\w+))?(?:\/(\d+))?(?:\/(\d+))?/.exec(hash) || [];
+  const side = RANK_SIDES.some(([v]) => v === s) ? s : S.lb.side;
+  const pg = Math.max(1, Number(page) || 1);
+  if (side === 'members') {
+    return { side, by: 'alliance', metric: MEMBER_SORTS.some(([v]) => v === metric) ? metric : 'n', days: Number(days) === 30 ? 30 : 7, page: pg };
+  }
   return {
-    side: side === 'kills' ? 'kills' : side === 'losses' ? 'losses' : S.lb.side,
+    side,
     by: KIND_ZH[by] ? by : S.lb.by,
     metric: metric === 'count' ? 'count' : metric === 'value' ? 'value' : S.lb.metric,
     days: RANK_DAYS.some(([d]) => d === Number(days)) ? Number(days) : 30,
-    page: Math.max(1, Number(page) || 1)
+    page: pg
   };
 }
 
@@ -780,7 +800,8 @@ function renderRank(hash) {
 
 // 换条件 / 翻页：替换地址（不增加浏览记录），返回键直接回击杀首页
 function setRank(patch) {
-  const next = { ...S.rank, ...patch };
+  let next = { ...S.rank, ...patch };
+  if ('side' in patch) next = { ...next, ...parseRankHash(rankHash(next)) };   // 换榜：另一种榜用不上的参数换成它的默认值
   history.replaceState(null, '', rankHash(next));
   if ('side' in patch || 'by' in patch || 'metric' in patch || 'days' in patch) { renderRank(location.hash); return; }
   Object.assign(S.rank, patch, { seq: S.rank.seq + 1 });
@@ -793,19 +814,25 @@ function renderRankControls() {
   const r = S.rank;
   const seg = (key, options) => `<div class="segmented" role="group">` +
     options.map(([v, label]) => `<button type="button" data-rank="${key}:${v}" class="${String(r[key]) === String(v) ? 'active' : ''}">${label}</button>`).join('') + '</div>';
+  const members = r.side === 'members';
   $('kbRankControls').innerHTML =
-    seg('side', [['losses', '损失最多'], ['kills', '击杀最多']]) +
-    seg('by', [['character', '人物'], ['corporation', '军团'], ['alliance', '联盟']]) +
-    seg('metric', [['value', '按价值'], ['count', '按数量']]) +
-    seg('days', RANK_DAYS) +
+    seg('side', RANK_SIDES) +
+    (members ? seg('metric', MEMBER_SORTS) + (r.metric === 'n' ? '' : seg('days', MEMBER_DAYS)) :
+      seg('by', [['character', '人物'], ['corporation', '军团'], ['alliance', '联盟']]) +
+      seg('metric', [['value', '按价值'], ['count', '按数量']]) +
+      seg('days', RANK_DAYS)) +
     `<label class="search-box kb-rank-filter"><svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
-      <input type="search" id="kbRankFilter" placeholder="在全部${KIND_ZH[r.by]}里查找名称" autocomplete="off" aria-label="查找名称" value="${app.esc(r.filter)}"></label>`;
+      <input type="search" id="kbRankFilter" placeholder="${members ? '在全部联盟里查找名称或简称' : `在全部${KIND_ZH[r.by]}里查找名称`}" autocomplete="off" aria-label="查找名称" value="${app.esc(r.filter)}"></label>`;
   $('kbRankFilter').addEventListener('input', app.debounce((e) => {
     const v = e.target.value.trim();
     if (v.length === 1 || v === S.rank.filter) return;   // 服务端至少两个字才查
     S.rank.filter = v;
     setRank({ page: 1 });
   }, 300));
+  if (members) {
+    $('kbRankSub').textContent = r.metric === 'n' ? '联盟人数 · 每天记一次' : `联盟人数 · 最近 ${r.days} 天 · ${r.metric === 'up' ? '涨得最多' : '掉得最多'}`;
+    return;
+  }
   const period = RANK_DAYS.find(([d]) => d === r.days)[1];
   $('kbRankSub').textContent = `最近 ${period} · ${r.side === 'kills' ? '击杀' : '损失'}最多的${KIND_ZH[r.by]} · ${r.metric === 'value' ? '按价值' : '按数量'}排序`;
 }
@@ -851,11 +878,68 @@ function pagerHtml(page, pages) {
     </nav>`;
 }
 
+// 表格上方的条目信息、每页条数与导出
+function rankBarHtml(r, rows, paged, matched) {
+  const fmtN = app.formatNumber;
+  const from = (r.page - 1) * r.size + 1, to = from + rows.length - 1;
+  const info = paged
+    ? (matched ? `${r.filter ? `「${app.esc(r.filter)}」匹配 ${fmtN(matched)} 个 · ` : ''}第 ${fmtN(from)}–${fmtN(to)} 条，共 ${fmtN(matched)} 条` : '')
+    : '服务版本较旧，仅显示前几名';
+  const sizeSel = paged ? `<label class="kb-pager-size">每页 <select data-rank-size aria-label="每页条数">${RANK_SIZES.map((n) => `<option value="${n}"${n === r.size ? ' selected' : ''}>${n}</option>`).join('')}</select> 条</label>` : '';
+  const exportBtn = rows.length ? exportBtnHtml('data-kb-rank-export') : '';
+  return `<div class="kb-rank-bar"><span class="text-muted">${info}</span><span style="display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap">${sizeSel}${exportBtn}</span></div>`;
+}
+
+// 联盟人数排行：人数、成员军团数、近 7 / 30 天增减（和那天之前最近一次记录比，前后差几天的按实际那天算）
+const signedN = (v) => (v > 0 ? '+' : v < 0 ? '−' : '') + app.formatNumber(Math.abs(v));
+function memberDeltaCell(row, days) {
+  const v = row['d' + days];
+  if (v == null) return `<td class="num"><span class="text-muted" title="每天记一次，记满 ${days} 天才有">—</span></td>`;
+  const base = row.n - v;
+  const pct = base > 0 ? v / base * 100 : null;
+  return `<td class="num"><b class="${v > 0 ? 'up' : v < 0 ? 'down' : ''}">${signedN(v)}</b>${pct == null ? '' : `<small>${pct > 0 ? '+' : pct < 0 ? '−' : ''}${Math.abs(pct).toFixed(1)}%</small>`}</td>`;
+}
+
+function renderMemberTable(box, r) {
+  const d = r.data, rows = d.rows, fmtN = app.formatNumber;
+  const pages = Math.max(1, Math.ceil(d.matched / r.size));
+  const first = d.first;
+  const cards = `<div class="kb-summary-cards kb-rank-cards">
+      <div class="valuation-card"><span class="valuation-label">联盟</span>
+        <strong class="valuation-value">${fmtN(d.alliances)}<span class="unit">个</span></strong>
+        <span class="valuation-detail">${fmtN(d.corps_total)} 个成员军团</span></div>
+      <div class="valuation-card"><span class="valuation-label">联盟成员合计</span>
+        <strong class="valuation-value">${fmtN(d.members_total)}<span class="unit">人</span></strong>
+        <span class="valuation-detail">${d.day != null ? `记录日期 ${utcDate(d.day * 86400e3, true)}` : ''}</span></div>
+      ${first ? `<div class="valuation-card"><span class="valuation-label">第 1 名</span>
+        <strong class="valuation-value kb-rank-first"><a class="kb-link" href="#kb/alliance/${first.id}" data-entity="alliance:${first.id}" translate="no">${app.esc(first.name || partyName(first.id))}</a></strong>
+        <span class="valuation-detail">${r.metric === 'n' ? `${fmtN(first.n)} 人 · ${fmtN(first.corps)} 个军团` : `${signedN(first['d' + r.days])} 人 · 最近 ${r.days} 天`}</span></div>` : ''}
+    </div>`;
+  const body = rows.map((row) => `<tr>
+      <td class="kb-rank-no"><span class="kb-rank${row.rank <= 3 ? ' top' : ''}">${row.rank}</span></td>
+      <td><div class="kb-rank-who">
+        <img src="${avatar('alliance', row.id, 64)}" alt="" width="32" height="32" loading="lazy">
+        <span>${stKind('alliance', row.id)}<a class="kb-link" href="#kb/alliance/${row.id}" data-entity="alliance:${row.id}" translate="no">${app.esc(row.name || partyName(row.id))}</a>
+          ${row.ticker ? `<small translate="no">[${app.esc(row.ticker)}]</small>` : ''}</span></div></td>
+      <td class="num"><b>${fmtN(row.n)}</b></td>
+      <td class="num kb-hide-sm">${fmtN(row.corps)}</td>
+      ${memberDeltaCell(row, 7)}${memberDeltaCell(row, 30)}
+    </tr>`).join('');
+  const empty = r.filter ? `没有名称或简称包含「${app.esc(r.filter)}」的联盟` : r.metric === 'n' ? '暂无数据' : `每天记一次，记满 ${r.days} 天才有增减`;
+  box.innerHTML = cards + rankBarHtml(r, rows, true, d.matched) +
+    `<div class="table-scroll kb-rank-wrap"><table class="kb-rank-table">
+      <thead><tr><th class="kb-rank-no">#</th><th>联盟</th><th class="num">人数</th><th class="num kb-hide-sm">成员军团</th><th class="num">7 天增减</th><th class="num">30 天增减</th></tr></thead>
+      <tbody>${body || `<tr><td colspan="6" class="text-muted kb-empty">${empty}</td></tr>`}</tbody>
+    </table></div>
+    ${pagerHtml(r.page, pages)}`;
+}
+
 function renderRankTable() {
   const box = $('kbRankBody');
   const r = S.rank;
   if (!box || !r?.data) return;
   box.classList.remove('is-loading');
+  if (r.side === 'members') { renderMemberTable(box, r); return; }
   const { rows, total } = r.data;
   const paged = r.data.matched != null;   // 旧版服务不支持分页，只返回前几名
   const matched = paged ? r.data.matched : rows.length;
@@ -898,14 +982,7 @@ function renderRankTable() {
       <td class="num">${fmtN(row.count)}</td>`}
     </tr>`;
   }).join('');
-  const from = (r.page - 1) * r.size + 1, to = from + rows.length - 1;
-  const info = paged
-    ? (matched ? `${r.filter ? `「${app.esc(r.filter)}」匹配 ${fmtN(matched)} 个 · ` : ''}第 ${fmtN(from)}–${fmtN(to)} 条，共 ${fmtN(matched)} 条` : '')
-    : '服务版本较旧，仅显示前几名';
-  const sizeSel = paged ? `<label class="kb-pager-size">每页 <select data-rank-size aria-label="每页条数">${RANK_SIZES.map((n) => `<option value="${n}"${n === r.size ? ' selected' : ''}>${n}</option>`).join('')}</select> 条</label>` : '';
-  const exportBtn = rows.length ? exportBtnHtml('data-kb-rank-export') : '';
-  const bar = `<div class="kb-rank-bar"><span class="text-muted">${info}</span><span style="display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap">${sizeSel}${exportBtn}</span></div>`;
-  box.innerHTML = cards + bar +
+  box.innerHTML = cards + rankBarHtml(r, rows, paged, matched) +
     `<div class="table-scroll kb-rank-wrap"><table class="kb-rank-table">
       <thead><tr><th class="kb-rank-no">#</th><th>${kind}</th>
         ${detail ? `<th class="num">击杀</th><th class="num">损失</th><th class="num kb-hide-sm">效率</th><th class="num kb-hide-sm">占全服</th><th class="kb-hide-sm">${r.side === 'kills' ? '常驾舰船' : '常损舰船'}</th>`
@@ -944,6 +1021,14 @@ async function exportRank() {
   }
   exporting = false;
   if (!rows.length) return;
+  if (r.side === 'members') {
+    const n = exportCsv('联盟人数排行', [
+      ['#', (row) => row.rank], ['联盟', (row) => row.name || partyName(row.id)], ['简称', (row) => row.ticker], ['ID', (row) => row.id],
+      ['人数', (row) => row.n], ['成员军团', (row) => row.corps], ['7 天增减', (row) => row.d7], ['30 天增减', (row) => row.d30]
+    ], rows);
+    app.showToast(`已导出 ${n} 行`, 'success', 1800);
+    return;
+  }
   const total = r.data.total;
   const detail = rows[0].kills != null;
   const cols = [
@@ -1923,7 +2008,7 @@ function ensureReady() {
 export async function prefetchKbHome() {
   await ensureReady();
   const paths = ['summary?hours=24', 'status', 'top?days=7&limit=14', 'feed?' + feedQuery(),
-    `leaderboard?days=30&side=${S.lb.side}&by=${S.lb.by}&metric=${S.lb.metric}&limit=20`];
+    boardPath()];
   const at = Date.now();
   const jobs = paths.map((path) => {
     const promise = request(path);
@@ -2023,7 +2108,7 @@ export function initKbPage(context) {
     }
     if (e.target.closest('[data-pb-more]') && S.entity?.pb) { S.entity.pb.shown += PB_PAGE; drawPilotBattles(); return; }
     if (e.target.closest('[data-bh-more]') && S.bh) { S.bh.shown += BH_PAGE; drawBh(); return; }
-    if (e.target.closest('[data-kb-rank]')) { e.preventDefault(); navigate(rankHash({ ...S.lb, days: 30 })); return; }
+    if (e.target.closest('[data-kb-rank]')) { e.preventDefault(); navigate(rankHash(S.lb.side === 'members' ? MEMBER_BOARD : { ...S.lb, days: 30 })); return; }
     const rk = e.target.closest('[data-rank]');
     if (rk && S.rank) {
       const [key, value] = rk.dataset.rank.split(':');
