@@ -830,7 +830,7 @@ function renderRankControls() {
     setRank({ page: 1 });
   }, 300));
   if (members) {
-    $('kbRankSub').textContent = r.metric === 'n' ? '联盟人数 · 每天记一次' : `联盟人数 · 最近 ${r.days} 天 · ${r.metric === 'up' ? '涨得最多' : '掉得最多'}`;
+    $('kbRankSub').textContent = r.metric === 'n' ? '联盟人数' : `联盟人数 · 最近 ${r.days} 天 · ${r.metric === 'up' ? '涨得最多' : '掉得最多'}`;
     return;
   }
   const period = RANK_DAYS.find(([d]) => d === r.days)[1];
