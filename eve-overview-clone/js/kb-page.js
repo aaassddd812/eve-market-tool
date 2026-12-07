@@ -705,8 +705,11 @@ export function filterBySystem(id) {
 }
 
 // ---------- 排行榜 ----------
-// 「人数最多」：联盟人数排行（宁静，击杀服务每天记一次全部联盟），只有联盟，没有价值 / 数量和天数之分
-const RANK_SIDES = [['losses', '损失最多'], ['kills', '击杀最多'], ...(IS_TQ ? [['members', '人数最多']] : [])];
+// 「人数最多」：联盟人数排行（宁静，击杀服务每天记一次全部联盟），只有联盟，没有价值 / 数量和天数之分。
+// 国服网易 ESI 不给军团人数，改叫「活跃最多」，排的是活跃人数：近 30 天击杀记录里出现过的人物（击杀或被击毁），按当时所在联盟 / 军团算
+const MEMBER_WHAT = IS_TQ ? '联盟人数' : '联盟活跃人数';
+const ACTIVE_TIP = (who) => `最近 30 天击杀记录里出现过的人物（击杀或被击毁），按当时所在${who}算`;
+const RANK_SIDES = [['losses', '损失最多'], ['kills', '击杀最多'], ['members', IS_TQ ? '人数最多' : '活跃最多']];
 const boardPath = () => (S.lb.side === 'members' ? 'leaderboard?side=members&metric=n&limit=20'
   : `leaderboard?days=30&side=${S.lb.side}&by=${S.lb.by}&metric=${S.lb.metric}&limit=20`);
 
@@ -714,7 +717,7 @@ function renderBoardControls() {
   const seg = (key, options) => `<div class="segmented" role="group">` +
     options.map(([v, label]) => `<button data-lb="${key}:${v}" class="${S.lb[key] === v ? 'active' : ''}">${label}</button>`).join('') + '</div>';
   const members = S.lb.side === 'members';
-  if ($('kbBoardTitle')) $('kbBoardTitle').textContent = members ? '排行榜 · 联盟人数' : '排行榜 · 最近 30 天';
+  if ($('kbBoardTitle')) $('kbBoardTitle').textContent = members ? `排行榜 · ${MEMBER_WHAT}` : '排行榜 · 最近 30 天';
   $('kbBoardControls').innerHTML = seg('side', RANK_SIDES) + (members ? '' :
     seg('by', [['character', '人物'], ['corporation', '军团'], ['alliance', '联盟']]) +
     seg('metric', [['value', '按价值'], ['count', '按数量']]));
@@ -760,7 +763,7 @@ function rankSize() {
 }
 
 // 联盟人数排行：#kb/rank/members/alliance/{n|up|down}/{7|30}/{page}，天数只用于「涨得最多 / 掉得最多」
-const MEMBER_SORTS = [['n', '当前人数'], ['up', '涨得最多'], ['down', '掉得最多']];
+const MEMBER_SORTS = [['n', IS_TQ ? '当前人数' : '活跃人数'], ['up', '涨得最多'], ['down', '掉得最多']];
 const MEMBER_DAYS = [[7, '7 天'], [30, '30 天']];
 const MEMBER_BOARD = { side: 'members', by: 'alliance', metric: 'n', days: 7 };
 
@@ -822,7 +825,7 @@ function renderRankControls() {
       seg('metric', [['value', '按价值'], ['count', '按数量']]) +
       seg('days', RANK_DAYS)) +
     `<label class="search-box kb-rank-filter"><svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
-      <input type="search" id="kbRankFilter" placeholder="${members ? '在全部联盟里查找名称或简称' : `在全部${KIND_ZH[r.by]}里查找名称`}" autocomplete="off" aria-label="查找名称" value="${app.esc(r.filter)}"></label>`;
+      <input type="search" id="kbRankFilter" placeholder="${members ? (IS_TQ ? '在全部联盟里查找名称或简称' : '在全部联盟里查找名称') : `在全部${KIND_ZH[r.by]}里查找名称`}" autocomplete="off" aria-label="查找名称" value="${app.esc(r.filter)}"></label>`;
   $('kbRankFilter').addEventListener('input', app.debounce((e) => {
     const v = e.target.value.trim();
     if (v.length === 1 || v === S.rank.filter) return;   // 服务端至少两个字才查
@@ -830,7 +833,7 @@ function renderRankControls() {
     setRank({ page: 1 });
   }, 300));
   if (members) {
-    $('kbRankSub').textContent = r.metric === 'n' ? '联盟人数' : `联盟人数 · 最近 ${r.days} 天 · ${r.metric === 'up' ? '涨得最多' : '掉得最多'}`;
+    $('kbRankSub').textContent = r.metric === 'n' ? MEMBER_WHAT : `${MEMBER_WHAT} · 最近 ${r.days} 天 · ${r.metric === 'up' ? '涨得最多' : '掉得最多'}`;
     return;
   }
   const period = RANK_DAYS.find(([d]) => d === r.days)[1];
@@ -890,11 +893,14 @@ function rankBarHtml(r, rows, paged, matched) {
   return `<div class="kb-rank-bar"><span class="text-muted">${info}</span><span style="display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap">${sizeSel}${exportBtn}</span></div>`;
 }
 
-// 联盟人数排行：人数、成员军团数、近 7 / 30 天增减（和那天之前最近一次记录比，前后差几天的按实际那天算）
+// 联盟人数排行：人数、成员军团数、近 7 / 30 天增减（和那天之前最近一次记录比，前后差几天的按实际那天算）；
+// 国服是活跃人数、活跃军团数，增减 = 今天 − 7 / 30 天前（那天往前 30 天的击杀没收录全就没有）
 const signedN = (v) => (v > 0 ? '+' : v < 0 ? '−' : '') + app.formatNumber(Math.abs(v));
-function memberDeltaCell(row, days) {
+const memberNoDelta = (d, days) => (IS_TQ || d.since == null ? `每天记一次，记满 ${days} 天才有`
+  : `国服击杀记录 ${utcDate(d.since * 86400e3, true)} 起才全，还算不出 ${days} 天前的活跃人数`);
+function memberDeltaCell(row, days, d) {
   const v = row['d' + days];
-  if (v == null) return `<td class="num"><span class="text-muted" title="每天记一次，记满 ${days} 天才有">—</span></td>`;
+  if (v == null) return `<td class="num"><span class="text-muted" title="${memberNoDelta(d, days)}">—</span></td>`;
   const base = row.n - v;
   const pct = base > 0 ? v / base * 100 : null;
   return `<td class="num"><b class="${v > 0 ? 'up' : v < 0 ? 'down' : ''}">${signedN(v)}</b>${pct == null ? '' : `<small>${pct > 0 ? '+' : pct < 0 ? '−' : ''}${Math.abs(pct).toFixed(1)}%</small>`}</td>`;
@@ -907,10 +913,10 @@ function renderMemberTable(box, r) {
   const cards = `<div class="kb-summary-cards kb-rank-cards">
       <div class="valuation-card"><span class="valuation-label">联盟</span>
         <strong class="valuation-value">${fmtN(d.alliances)}<span class="unit">个</span></strong>
-        <span class="valuation-detail">${fmtN(d.corps_total)} 个成员军团</span></div>
-      <div class="valuation-card"><span class="valuation-label">联盟成员合计</span>
+        <span class="valuation-detail">${fmtN(d.corps_total)} 个${IS_TQ ? '成员' : '活跃'}军团</span></div>
+      <div class="valuation-card"><span class="valuation-label">${IS_TQ ? '联盟成员合计' : '活跃人数合计'}</span>
         <strong class="valuation-value">${fmtN(d.members_total)}<span class="unit">人</span></strong>
-        <span class="valuation-detail">${d.day != null ? `记录日期 ${utcDate(d.day * 86400e3, true)}` : ''}</span></div>
+        <span class="valuation-detail">${!IS_TQ ? '最近 30 天' : d.day != null ? `记录日期 ${utcDate(d.day * 86400e3, true)}` : ''}</span></div>
       ${first ? `<div class="valuation-card"><span class="valuation-label">第 1 名</span>
         <strong class="valuation-value kb-rank-first"><a class="kb-link" href="#kb/alliance/${first.id}" data-entity="alliance:${first.id}" translate="no">${app.esc(first.name || partyName(first.id))}</a></strong>
         <span class="valuation-detail">${r.metric === 'n' ? `${fmtN(first.n)} 人 · ${fmtN(first.corps)} 个军团` : `${signedN(first['d' + r.days])} 人 · 最近 ${r.days} 天`}</span></div>` : ''}
@@ -923,12 +929,14 @@ function renderMemberTable(box, r) {
           ${row.ticker ? `<small translate="no">[${app.esc(row.ticker)}]</small>` : ''}</span></div></td>
       <td class="num"><b>${fmtN(row.n)}</b></td>
       <td class="num kb-hide-sm">${fmtN(row.corps)}</td>
-      ${memberDeltaCell(row, 7)}${memberDeltaCell(row, 30)}
+      ${memberDeltaCell(row, 7, d)}${memberDeltaCell(row, 30, d)}
     </tr>`).join('');
-  const empty = r.filter ? `没有名称或简称包含「${app.esc(r.filter)}」的联盟` : r.metric === 'n' ? '暂无数据' : `每天记一次，记满 ${r.days} 天才有增减`;
+  const empty = r.filter ? (IS_TQ ? `没有名称或简称包含「${app.esc(r.filter)}」的联盟` : `没有名称包含「${app.esc(r.filter)}」的联盟`)
+    : r.metric === 'n' ? '暂无数据' : IS_TQ ? `每天记一次，记满 ${r.days} 天才有增减` : memberNoDelta(d, r.days);
   box.innerHTML = cards + rankBarHtml(r, rows, true, d.matched) +
     `<div class="table-scroll kb-rank-wrap"><table class="kb-rank-table">
-      <thead><tr><th class="kb-rank-no">#</th><th>联盟</th><th class="num">人数</th><th class="num kb-hide-sm">成员军团</th><th class="num">7 天增减</th><th class="num">30 天增减</th></tr></thead>
+      <thead><tr><th class="kb-rank-no">#</th><th>联盟</th>${IS_TQ ? '<th class="num">人数</th><th class="num kb-hide-sm">成员军团</th>'
+        : `<th class="num" title="${ACTIVE_TIP('联盟')}">活跃人数</th><th class="num kb-hide-sm">活跃军团</th>`}<th class="num">7 天增减</th><th class="num">30 天增减</th></tr></thead>
       <tbody>${body || `<tr><td colspan="6" class="text-muted kb-empty">${empty}</td></tr>`}</tbody>
     </table></div>
     ${pagerHtml(r.page, pages)}`;
@@ -1022,9 +1030,9 @@ async function exportRank() {
   exporting = false;
   if (!rows.length) return;
   if (r.side === 'members') {
-    const n = exportCsv('联盟人数排行', [
-      ['#', (row) => row.rank], ['联盟', (row) => row.name || partyName(row.id)], ['简称', (row) => row.ticker], ['ID', (row) => row.id],
-      ['人数', (row) => row.n], ['成员军团', (row) => row.corps], ['7 天增减', (row) => row.d7], ['30 天增减', (row) => row.d30]
+    const n = exportCsv(MEMBER_WHAT + '排行', [
+      ['#', (row) => row.rank], ['联盟', (row) => row.name || partyName(row.id)], ...(IS_TQ ? [['简称', (row) => row.ticker]] : []), ['ID', (row) => row.id],
+      [IS_TQ ? '人数' : '活跃人数', (row) => row.n], [IS_TQ ? '成员军团' : '活跃军团', (row) => row.corps], ['7 天增减', (row) => row.d7], ['30 天增减', (row) => row.d30]
     ], rows);
     app.showToast(`已导出 ${n} 行`, 'success', 1800);
     return;
@@ -1650,7 +1658,8 @@ function entityParts(kind, id, { stats, info, lifetime, history }) {
 // 星系 / 星座 / 星域统计页：zKillboard 只有在这里被击毁的，月度图只画一种柱子
 const isPlace = (kind) => kind === 'system' || kind === 'constellation' || kind === 'region';
 // 军团 / 联盟人数变化：击杀服务每天记一次（ESI 只给当前人数，从开始记的那天起才有），member_hist = [[UTC 天数, 人数]]。
-// 折线 + 每天增减柱（和资产估值的净值趋势同一张图），下面按月列月末人数和较上月
+// 折线 + 每天增减柱（和资产估值的净值趋势同一张图），下面按月列月末人数和较上月。
+// 国服（member_basis = active30）是每天的近 30 天活跃人数，按击杀记录算
 const memberPts = (stats) => (stats?.member_hist || []).map(([day, n]) => ({ t: day * 86400e3, total: n }));
 const utcDate = (t, long) => { const d = new Date(t); return long ? `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}` : `${d.getUTCMonth() + 1}/${d.getUTCDate()}`; };
 function memberHistHtml(kind, stats) {
@@ -1660,10 +1669,12 @@ function memberHistHtml(kind, stats) {
   for (const p of pts) { const d = new Date(p.t); months.set(`${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`, p.total); }   // 当月最后一次记录
   const list = [...months];
   const rows = list.map(([m, n], i) => { const v = i ? n - list[i - 1][1] : null; return `<tr><td>${m}</td><td class="num">${app.formatNumber(n)}</td><td class="num ${v > 0 ? 'up' : v < 0 ? 'down' : ''}">${v == null ? '—' : (v > 0 ? '+' : v < 0 ? '−' : '') + app.formatNumber(Math.abs(v))}</td></tr>`; }).reverse().join('');
-  return `<h4 class="info-section-title section-gap">人数变化<small>（每天记一次，${utcDate(pts[0].t, true)} 起）</small></h4>
+  const active = stats.member_basis === 'active30';
+  return `<h4 class="info-section-title section-gap"${active ? ` title="${ACTIVE_TIP(KIND_ZH[kind])}"` : ''}>${active
+      ? `活跃人数变化<small>（${utcDate(pts[0].t, true)} 起）</small>` : `人数变化<small>（每天记一次，${utcDate(pts[0].t, true)} 起）</small>`}</h4>
     <div class="nw-card kb-mh">
       ${pts.length > 1 ? '<div class="kb-br-plot nw-trend" data-mh-plot><svg></svg><div class="kb-br-tip" hidden></div></div>' : ''}
-      <table class="kb-mh-table"><thead><tr><th>月份</th><th class="num">人数（月末）</th><th class="num">较上月</th></tr></thead><tbody>${rows}</tbody></table>
+      <table class="kb-mh-table"><thead><tr><th>月份</th><th class="num">${active ? '活跃人数' : '人数'}（月末）</th><th class="num">较上月</th></tr></thead><tbody>${rows}</tbody></table>
     </div>`;
 }
 function mountMemberHist(root, stats) {

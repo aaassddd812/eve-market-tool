@@ -26,9 +26,9 @@
   GET /api/kb/top?days=7&limit=8              指定天数内价值最高的损失
   GET /api/kb/summary?hours=24                指定小时内的总损失（含每小时分布）
   GET /api/kb/leaderboard?days=30&side=losses|kills&by=character|corporation|alliance&metric=value|count
-  GET /api/kb/leaderboard?side=members&metric=n|up|down&days=7|30   联盟人数排行（宁静，每天记一次）：按人数 / 7 或 30 天涨得最多 / 掉得最多
+  GET /api/kb/leaderboard?side=members&metric=n|up|down&days=7|30   联盟人数排行（宁静每天记一次；国服没有人数，按击杀记录算近 30 天活跃人数）：按人数 / 7 或 30 天涨得最多 / 掉得最多
   GET /api/kb/search?q=                       搜索人物 / 军团 / 联盟
-  GET /api/kb/entity/<kind>/<id>?days=30      人物 / 军团 / 联盟统计（含成员明细；军团 / 联盟另带每天记的人数 member_hist：[[UTC 天数, 人数]]）
+  GET /api/kb/entity/<kind>/<id>?days=30      人物 / 军团 / 联盟统计（含成员明细；军团 / 联盟另带每天的人数 member_hist：[[UTC 天数, 人数]]，国服是近 30 天活跃人数，member_basis=active30）
   GET /api/kb/kill/<id>                       击杀邮件详情与逐项估价（原文按需取自 ESI，本地不保存）
   GET /api/kb/shipfits?ship=ID&days=7[&limit=N][&kills=ID,…] 某型舰船最近 N 天（≤ 保留期）阵亡时的装配，相同装配合并计数（入库时从原文提取存库；缺的按需取自 ESI）
   GET /api/kb/bazaar?page=&order=activity|created&q=   官方论坛角色交易版块（宁静服）帖子列表 / 搜索（代理，缓存 2 分钟）
@@ -2730,7 +2730,8 @@ class Api:
         return self.cached(("lb", days, side, by, metric, limit, detail), run, force)
 
     # GET /leaderboard?side=members：联盟人数排行（宁静，每天记一次）。metric = n（人数最多）/ up（涨得最多）/ down（掉得最多），
-    # days = 7 / 30（增减按几天算，只列有那天记录的联盟）；offset / limit 分页，q 按名称或简称筛选（排名不变）。国服没有人数记录，返回空表
+    # days = 7 / 30（增减按几天算，只列有那天记录的联盟）；offset / limit 分页，q 按名称或简称筛选（排名不变）。
+    # 国服没有人数，按击杀记录算近 30 天活跃人数（ActiveCounts，basis=active30，corps 是活跃军团数，since = 收录全的第一天）
     def member_board(self, q):
         sort = q.get("metric") if q.get("metric") in ("up", "down") else "n"
         days = 30 if str(q.get("days")) == "30" else 7
@@ -2757,6 +2758,7 @@ class Api:
         for x in both:
             x["name"] = x["name"] or names.get(x["id"])
         return {"side": "members", "by": "alliance", "metric": sort, "days": days, "offset": offset, "limit": limit, "q": text,
+                "basis": getattr(members, "basis", "count"), "since": getattr(members, "since", None),
                 "entities": len(rows), "matched": len(idx), "first": first, "day": day,
                 "alliances": alliances, "members_total": total, "corps_total": corps, "rows": out}
 
@@ -2947,7 +2949,7 @@ class Api:
         res = self.cached(("entity", kind, eid, days), run)
         if members:                                   # 军团 / 联盟：带上每天的人数（不进缓存，当天新记的马上看得到），并记下有人看过
             members.touch(kind, eid)
-            res = dict(res, member_hist=members.history(kind, eid))
+            res = dict(res, member_hist=members.history(kind, eid), member_basis=getattr(members, "basis", "count"))
         return res
 
     # 舰船 / 星系 / 星座 / 星域的统计页（击杀记录页顶部搜索打开）。
@@ -10523,6 +10525,107 @@ class MemberCounts:
         return rows, info
 
 
+class ActiveCounts:
+    """国服军团 / 联盟活跃人数：网易 ESI 不给军团人数（member_count 恒为 0），改按本站击杀记录算——
+    某天的活跃人数 = 那天往前 WINDOW 天（含当天，UTC）击杀记录里出现过的人物（击杀或被击毁），按当时所在军团 / 联盟算。
+    不查 ESI、不另外记库：排行榜和统计页曲线都直接从击杀记录算，接口形状同 MemberCounts（ranking / history / touch）。
+    国服从接入那天（meta created）起才收录，之后满 WINDOW 天的日子才算得全：曲线从那天画起，7 / 30 天增减要往前那天也算得全才有"""
+    WINDOW, HIST_DAYS = 30, 365
+    basis = "active30"
+
+    def __init__(self, store, names_for):
+        self.store = store
+        self.names_for = names_for
+        self.rank = (0, [], {})
+        self.hist = {}                       # (kind, id) -> (算的时间, 曲线)
+        created = store.meta("created")
+        day = int(dt.datetime.fromisoformat(created.replace("Z", "+00:00")).timestamp() // 86400) if created else 0
+        self.since = day + 1                 # 第一个收录全的 UTC 天（接入当天不全）
+
+    def full(self, day):
+        """这天往前 WINDOW 天都收录了"""
+        return day - self.WINDOW + 1 >= self.since
+
+    def touch(self, kind, eid):
+        pass
+
+    def ranking(self):
+        """联盟活跃人数排行：[(id, 活跃人数, 活跃军团数, 哪天, 7 天增减, 30 天增减)]，按人数从多到少（只列今天的窗口里有人的），
+        和 {id: (名称, None)}；CACHE_TTL 内用上次算的。增减 = 今天 − 7 / 30 天前（那天的窗口收录不全就是 None）"""
+        t, rows, info = self.rank
+        if t and time.time() - t < CACHE_TTL:
+            return rows, info
+        today, W = int(time.time() // 86400), self.WINDOW
+        ends = (today, today - 7, today - 30)
+        lo = ends[-1] - W + 1
+        chars = collections.defaultdict(lambda: (set(), set(), set()))
+        corps = collections.defaultdict(set)
+        for a, ch, corp, d in self.store.conn().execute(
+                "SELECT v_alliance, v_char, v_corp, time / 86400 FROM killmails WHERE time >= ? AND v_alliance IS NOT NULL AND v_char IS NOT NULL "
+                "UNION SELECT alliance, char, corp, time / 86400 FROM attackers WHERE time >= ? AND alliance IS NOT NULL AND char IS NOT NULL",
+                (lo * 86400, lo * 86400)):
+            sets = chars[a]
+            for k, end in enumerate(ends):
+                if end - W < d <= end:
+                    sets[k].add(ch)
+                    if k == 0 and corp:
+                        corps[a].add(corp)
+        ok7, ok30 = self.full(ends[1]), self.full(ends[2])
+        rows = []
+        for a, (now, b7, b30) in chars.items():
+            if now:
+                n = len(now)
+                rows.append((a, n, len(corps[a]), today, n - len(b7) if ok7 else None, n - len(b30) if ok30 else None))
+        rows.sort(key=lambda r: (-r[1], r[0]))
+        info = {i: (name, None) for i, name in self.names_for([r[0] for r in rows]).items()}
+        self.rank = (time.time(), rows, info)
+        return rows, info
+
+    def history(self, kind, eid):
+        """每天的活跃人数 [[UTC 天数, 人数]]：从收录全的第一天（最多 HIST_DAYS 天前）到今天；一直没人就是 []"""
+        hit = self.hist.get((kind, eid))
+        if hit and time.time() - hit[0] < CACHE_TTL:
+            return hit[1]
+        today, W = int(time.time() // 86400), self.WINDOW
+        start = max(self.since + W - 1, today - self.HIST_DAYS)
+        out = []
+        if start <= today:
+            vcol, acol = ENTITY_COL[kind]
+            lo = (start - W + 1) * 86400
+            days = collections.defaultdict(list)
+            for ch, d in self.store.conn().execute(
+                    f"SELECT v_char, time / 86400 FROM killmails WHERE {vcol} = ? AND time >= ? AND v_char IS NOT NULL "
+                    f"UNION SELECT char, time / 86400 FROM attackers WHERE {acol} = ? AND time >= ? AND char IS NOT NULL", (eid, lo, eid, lo)):
+                days[ch].append(d)
+            diff = [0] * (today - start + 2)
+
+            def add(a, b):                   # 这个人 a..b 这些天算活跃（裁到 start..today）
+                a, b = max(a, start), min(b, today)
+                if a <= b:
+                    diff[a - start] += 1
+                    diff[b - start + 1] -= 1
+            for ds in days.values():         # 出现那天起 W 天内算活跃，相连的合并，一个人一天只算一次
+                ds.sort()
+                a, b = ds[0], ds[0] + W - 1
+                for d in ds[1:]:
+                    if d <= b + 1:
+                        b = d + W - 1
+                    else:
+                        add(a, b)
+                        a, b = d, d + W - 1
+                add(a, b)
+            n = 0
+            for i in range(today - start + 1):
+                n += diff[i]
+                out.append([start + i, n])
+            if not any(v for _, v in out):
+                out = []
+        self.hist[(kind, eid)] = (time.time(), out)
+        if len(self.hist) > 2000:
+            self.hist = {k: v for k, v in self.hist.items() if time.time() - v[0] < CACHE_TTL}
+        return out
+
+
 class MemberBackfill:
     """军团 / 联盟以前的人数（宁静）：ESI 没有历史，按 EVE Who 记的成员进出时间倒推——
     某天人数 = 现在人数 − 那天之后进来的 + 那天之后离开的（EVE Who 收录新人晚几天，误差一般几个人）。
@@ -12221,6 +12324,7 @@ def main():
         cn_store = Store(os.path.join(cn_dir, f"kb-{name}.sqlite"), dict(system_regions), args.cn_days + 1 if args.cn_days else 0, server=name)
         cn_apis[name] = Api(cn_store)
         cn_apis[name].industry = industry
+        cn_apis[name].members = ActiveCounts(cn_store, cn_apis[name].names_for)   # 国服没有军团人数，按击杀记录算活跃人数
         # 国服公开合同存档（自己读网易 ESI）与该服的深渊估价模型（训练数据来自这份存档）
         cn_store.abyssal_model = AbyssalModel(cn_store, base=store.abyssal_model)
         cn_apis[name].pc = EsiContractArchive(cn_store, os.path.join(cn_dir, f"contracts-{name}.sqlite"), args.contract_keep,
