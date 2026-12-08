@@ -11,6 +11,9 @@
 //   按制造 / 反应产线数排出的时间轴（「自动拆分」：多流程的任务——成品和自制组件都算——按空闲产线自动拆成几批同时造），购物清单可复制；「库存可造」按现有材料反推能造什么（工业清库）；
 // 「建筑」：多选我的建筑（P.structs），每个任务（成品、组件、反应、发明、拷贝）从选中的里挑一座——省钱优先（材料按市价 + 安装费）或省时优先；
 //   启动清单「地点」列显示每个任务在哪座（多座时编号，时间轴任务条、购物清单「送到」用同一个编号），也可以给任务指定建筑，可按建筑分组看。
+// 「项目」：订单（产品）可以分成几个项目（P.groups / it.grp），产品表按项目分组、拖行首手柄换项目；「查看」选某个项目时
+//   购物清单、启动清单、时间轴、发明、蓝图统计和合计都只算这个项目（选「全部」时所有项目一起排产线、一起扣库存）。
+// 启动清单每一行可以展开，列出这一步（这个任务）要的材料，规划里自己造的组件标「上一步造」。
 // 「粘贴配装」：游戏装配窗口复制的 EFT 文本拆成舰船、装备、无人机 / 货舱物品，能造的按 件数 × 份数 ÷ 每流程产出（向上取整）加入规划，
 //   已在规划里的产品直接加流程；没有蓝图的（势力、官员装备等）列出来。
 // 产线时间轴可以拖动微调：任务条拖到同类的另一条产线、或前后挪动，记下指定的产线（P.assign，自动拆出的批按「任务键#批号」单独记）
@@ -33,12 +36,14 @@ const SK = { science: 3402, research: 3403, metallurgy: 3409, advIndustry: 3388 
 // fix：手动分批，任务键（成品「t编号:0」、组件「c产品」）→ 拆成几个任务，不管开没开自动拆分都照它拆
 // structs：规划用的建筑（多选，按选的先后编号）；facMode：挑建筑 'cost' 省钱优先 / 'time' 省时优先；fpin：成品 / 发明 / 拷贝指定的建筑（任务键 → 建筑 key）；
 // jobView：启动清单 'time' 按开工顺序 / 'fac' 按建筑分组
-const P = { items: [], build: [], slots: 10, rslots: 10, islots: 10, lanes: 'manual', auto: true, stock: 'none', stockLoc: 'all', running: true, copy: true, invConf: 'avg', paste: '', tab: 'plan', assign: {}, prio: {}, fix: {}, charOff: [], charMax: {}, structs: [], facMode: 'cost', fpin: {}, jobView: 'time' };
+// groups：「项目」，订单（产品）分组 [{ id, name, fold }]，it.grp = 所在项目 id（没有 / 项目删了 = 未分组）；
+// view：查看哪个，0 = 全部一起算，项目 id = 只算这个项目，-1 = 只算未分组的（不在查看范围的产品和停用的一样不进购物清单、产线和合计）
+const P = { items: [], build: [], slots: 10, rslots: 10, islots: 10, lanes: 'manual', auto: true, stock: 'none', stockLoc: 'all', running: true, copy: true, invConf: 'avg', paste: '', tab: 'plan', assign: {}, prio: {}, fix: {}, charOff: [], charMax: {}, structs: [], facMode: 'cost', fpin: {}, jobView: 'time', groups: [], view: 0 };
 const FOLD = {};   // 计算器里折叠卡片的展开状态（本次会话内）
 // 「产品」表分页：每页几个记在规划里（P.itemSize），当前第几页只在本次打开时记（S.itemPage）；
 // 每个产品可以写备注（it.note：买家、交期之类，只显示和保存，不参与计算）
 const ITEM_SIZES = [10, 20, 50, 100];
-const S = { gen: 0, assets: null, assetsErr: null, assetsBusy: false, owned: null, ownedLoading: null, chars: null, charsLoading: null, bpStock: null, bpStockLoading: null };   // bpStock：「蓝图」统计用的我有的蓝图   // chars：按人物分配产线时各角色的产线数与进行中的任务
+const S = { jobOpen: new Set(), gen: 0, assets: null, assetsErr: null, assetsBusy: false, owned: null, ownedLoading: null, chars: null, charsLoading: null, bpStock: null, bpStockLoading: null };   // bpStock：「蓝图」统计用的我有的蓝图   // chars：按人物分配产线时各角色的产线数与进行中的任务
 
 export function initPlan(api) {
   X = api;
@@ -53,6 +58,8 @@ export function initPlan(api) {
   if (P.facMode !== 'time') P.facMode = 'cost';
   if (P.jobView !== 'fac') P.jobView = 'time';
   if (!ITEM_SIZES.includes(P.itemSize)) P.itemSize = 20;
+  P.groups = (Array.isArray(P.groups) ? P.groups : []).filter((g) => g?.id > 0).map((g) => ({ id: g.id, name: String(g.name || '').slice(0, 40), ...(g.fold ? { fold: true } : {}) }));
+  if (!(P.view === -1 && P.groups.length) && !P.groups.some((g) => g.id === P.view)) P.view = 0;
   // 自定义买入价原来存在规划里（P.px），现在和计算器共用（industry.js）：搬过去一次
   if (P.px && typeof P.px === 'object') { for (const [k, v] of Object.entries(P.px)) if (Number(k) > 0 && Number.isFinite(v) && v >= 0 && X.pxGet(Number(k)) == null) X.setPx(Number(k), v); delete P.px; savePlan(); }
   X.setFacHook?.(facHook);
@@ -66,14 +73,26 @@ export function initPlan(api) {
   }
 }
 const nextUid = () => Math.max(0, ...P.items.map((it) => it.uid || 0)) + 1;
-const savePlan = () => X.ctx.store.setJSON(PLAN_KEY, { items: P.items, build: P.build, slots: P.slots, rslots: P.rslots, islots: P.islots, lanes: P.lanes, auto: P.auto, stock: P.stock, stockLoc: P.stockLoc, running: P.running, copy: P.copy, invConf: P.invConf, paste: P.paste, tab: P.tab, assign: P.assign, prio: P.prio, fix: P.fix, charOff: P.charOff, charMax: P.charMax, structs: P.structs, facMode: P.facMode, fpin: P.fpin, jobView: P.jobView, itemSize: P.itemSize });
+const savePlan = () => X.ctx.store.setJSON(PLAN_KEY, { items: P.items, build: P.build, slots: P.slots, rslots: P.rslots, islots: P.islots, lanes: P.lanes, auto: P.auto, stock: P.stock, stockLoc: P.stockLoc, running: P.running, copy: P.copy, invConf: P.invConf, paste: P.paste, tab: P.tab, assign: P.assign, prio: P.prio, fix: P.fix, charOff: P.charOff, charMax: P.charMax, structs: P.structs, facMode: P.facMode, fpin: P.fpin, jobView: P.jobView, itemSize: P.itemSize, groups: P.groups, view: P.view });
 export const planCount = () => P.items.length;
+const grpOf = (it) => (it.grp && P.groups.some((g) => g.id === it.grp) ? it.grp : 0);
+const inView = (it) => !P.view || grpOf(it) === Math.max(0, P.view);
+const counted = (it) => !it.off && inView(it);   // 计入购物清单、产线和合计
+// 项目名是玩家自己起的，显示时整段不翻译（translate="no"），没起名的和「未分组」照界面语言给
+const EN = () => window.I18N?.lang === 'en';
+// 「查看」下拉里的一项：名字（几单）；g 为 null = 全部
+const grpLabel = (g) => {
+  const n = g ? P.items.filter((it) => grpOf(it) === g.id).length : P.items.length;
+  const name = g ? grpName(g) : EN() ? 'All' : '全部';
+  return EN() ? `${name} (${n.toLocaleString('en-US')} ${n === 1 ? 'order' : 'orders'})` : `${name}（${n.toLocaleString('zh-CN')} 单）`;
+};
+const grpName = (g) => (!g?.id ? (EN() ? 'Ungrouped' : '未分组') : g.name || `${EN() ? 'Project' : '项目'} ${P.groups.indexOf(g) + 1}`);
 
 // bpMode：蓝图来源（计算器里选的买原图 / 买拷贝 / 自己的蓝图等，空 = 自动），和计算器同一个设置
 function newItem(pid, { runs = 1, me = null, te = null, invent = null, dec = 0, bpMode = null } = {}) {
   const b = X.BP(pid);
   const inv = b[5] === 'm' && X.invFor(pid);
-  return { uid: nextUid(), at: Date.now(), pid, runs: Math.max(1, runs), me: b[5] === 'r' ? 0 : me ?? (inv && invent !== false ? null : X.F.me), te: b[5] === 'r' ? 0 : te ?? (inv && invent !== false ? null : X.F.te), invent: inv ? invent !== false : false, dec, ...(bpMode ? { bpMode } : {}) };
+  return { uid: nextUid(), at: Date.now(), ...(P.view > 0 ? { grp: P.view } : {}), pid, runs: Math.max(1, runs), me: b[5] === 'r' ? 0 : me ?? (inv && invent !== false ? null : X.F.me), te: b[5] === 'r' ? 0 : te ?? (inv && invent !== false ? null : X.F.te), invent: inv ? invent !== false : false, dec, ...(bpMode ? { bpMode } : {}) };
 }
 // opts.build：从计算器加入时，这个产品用到的组件在计算器里自制（true）还是购买（false），照它改规划的自制清单（所有产品共用的一份）
 export function addToPlan(pid, opts = {}) {
@@ -368,7 +387,7 @@ function importFit(text, copies) {
     const b = X.BP(id);
     if (!b) { noBp.push(id); continue; }
     const runs = Math.ceil(n * copies / (b[1] || 1));
-    const it = P.items.find((x) => x.pid === id);
+    const it = P.items.find((x) => x.pid === id && grpOf(x) === Math.max(0, P.view));   // 只并进正在看的项目里的同一产品
     if (it) it.runs += runs; else P.items.push(newItem(id, { runs }));
     added++;
   }
@@ -474,9 +493,18 @@ function planCompute() {
         splits = got;
       }
       S.splitHint = splits;
+      for (const b of r.schedule.bars) b.use = jobUse(b);
       return r;
     });
   } finally { S.inPlan = false; S.cur = null; S.force = null; }
+}
+// 启动清单展开的「这一步要的材料」：每个任务（自动拆出的批、开了一部分的按剩下的流程）照游戏公式单独取整；发明按次数，拷贝不用材料
+function jobUse(b) {
+  if (b.copy) return [];
+  if (b.inv) return b.per.map(([id, c]) => ({ id, qty: c * b.runs }));
+  if (b.runs === b.r0 || !b.mk) return b.i0 || [];
+  S.cur = b.depth ? null : P.items[b.top] || null;   // 挑建筑同计算时（成品按那个产品指定的）
+  try { return b.mk(b.runs).items; } finally { S.cur = null; }
 }
 function planComputeImpl(splits) {
   const { BP, job } = X;
@@ -526,9 +554,9 @@ function planComputeImpl(splits) {
   const all = P.items.map((it, i) => {
     S.cur = it;
     const q = quote(it.pid, { runs: it.runs, me: it.me, te: it.te, invent: it.invent, dec: it.dec || 0, build: P.build, bpMode: it.bpMode || null });
-    if (it.off) return { it, q };
+    if (!counted(it)) return { it, q };
     // 分批（手动分批 P.fix 或自动拆分）由排产时拆：拆成几个任务放到不同产线同时造，时间与安装费按流程数等比例分摊
-    const fl = addJob({ key: `t${it.uid}:0`, pid: it.pid, fpid: it.pid, runs: q.runs, secs: q.j.secs, cost: q.j.cost, act: q.act, depth: 0, me: q.me, te: q.te, top: i, cap: q.act === 'r' ? formulas(it.pid) : 0, fac: q.j.fac, facId: q.j.facId, fk: q.j.fk, pin: Boolean(S.sts.length && pinOk(P.fpin[`t${it.uid}:0`], q.act)), mats: q.j.items.map((m) => m.id), per: q.j.items.map((m) => [m.id, m.qty / q.runs]) }, takeStarted('p' + it.pid, q.runs, after(it.at)));
+    const fl = addJob({ key: `t${it.uid}:0`, pid: it.pid, fpid: it.pid, runs: q.runs, secs: q.j.secs, cost: q.j.cost, act: q.act, depth: 0, me: q.me, te: q.te, top: i, cap: q.act === 'r' ? formulas(it.pid) : 0, fac: q.j.fac, facId: q.j.facId, fk: q.j.fk, pin: Boolean(S.sts.length && pinOk(P.fpin[`t${it.uid}:0`], q.act)), mats: q.j.items.map((m) => m.id), per: q.j.items.map((m) => [m.id, m.qty / q.runs]), r0: q.runs, i0: q.j.items, mk: (n) => job(it.pid, n, q.me, q.te) }, takeStarted('p' + it.pid, q.runs, after(it.at)));
     leftOf.set(it.uid, fl);
     const left = Math.round(q.runs * fl);
     topMats.set(it.uid, left ? batchItems(`t${it.uid}:0`, left, q.j, (r) => job(it.pid, r, q.me, q.te)) : []);
@@ -553,7 +581,7 @@ function planComputeImpl(splits) {
     return { it, q };
   });
   S.cur = null;
-  const items = all.filter(({ it }) => !it.off);   // 启用的产品
+  const items = all.filter(({ it }) => counted(it));   // 启用的、在查看范围里的产品
   const walk = (pid, d) => {
     for (const [id] of BP(pid)[3]) if (build.has(id) && BP(id)) { if ((depth.get(id) ?? -1) < d) { depth.set(id, d); walk(id, d + 1); } }
   };
@@ -578,7 +606,7 @@ function planComputeImpl(splits) {
     const own = b[5] === 'r' ? null : ownedBp(id);
     const me = b[5] === 'r' ? 0 : own?.me ?? X.F.subMe, te = b[5] === 'r' ? 0 : own?.te ?? 0;
     const j = job(id, runs, me, te, undefined, 'comp');
-    const f = addJob({ key: `c${id}`, pid: id, fpid: id, runs, secs: j.secs, cost: j.cost, act: b[5], depth: d, me, te, own: Boolean(own), cap: b[5] === 'r' ? formulas(id) : 0, extra: Math.floor(runs * b[1] - want), fac: j.fac, facId: j.facId, fk: j.fk, pin: Boolean(X.pfacOf(b[5], id)), mats: j.items.map((m) => m.id), per: j.items.map((m) => [m.id, m.qty / runs]) }, takeStarted('p' + id, runs, compOk));
+    const f = addJob({ key: `c${id}`, pid: id, fpid: id, runs, secs: j.secs, cost: j.cost, act: b[5], depth: d, me, te, own: Boolean(own), cap: b[5] === 'r' ? formulas(id) : 0, extra: Math.floor(runs * b[1] - want), fac: j.fac, facId: j.facId, fk: j.fk, pin: Boolean(X.pfacOf(b[5], id)), mats: j.items.map((m) => m.id), per: j.items.map((m) => [m.id, m.qty / runs]), r0: runs, i0: j.items, mk: (n) => job(id, n, me, te, undefined, 'comp') }, takeStarted('p' + id, runs, compOk));
     const left = Math.round(runs * f);
     if (left) for (const m of batchItems(`c${id}`, left, j, (r) => job(id, r, me, te, undefined, 'comp'))) addNeed(m.id, m.qty, j.fac);
   }
@@ -603,7 +631,7 @@ function planComputeImpl(splits) {
   S.cur = null;
   const sch = schedule(jobs);
   jobStatus(sch.bars, new Set(jobs.filter((j) => j.depth > 0).map((j) => j.pid)));
-  return { items: all, on: items, off: all.length - items.length, jobs, started, shop, fromStock, matCost, install, invCost, bpCost, revenue, total, profit: revenue - total, schedule: sch };
+  return { items: all, on: items, off: all.filter(({ it }) => it.off && inView(it)).length, jobs, started, shop, fromStock, matCost, install, invCost, bpCost, revenue, total, profit: revenue - total, schedule: sch };
 }
 // 读到的我有的反应配方张数（没读到 / 没有为 0）：配方不能拷贝，自动拆分同时开的反应任务不超过这个数
 const formulas = (pid) => (S.bpStock?.ready ? S.bpStock.map.get(X.BP(pid)[0])?.bpo || 0 : 0);
@@ -921,17 +949,40 @@ function drawPlan(body, tabs) {
   for (const j of r.jobs) if (j.depth > 0) for (const [id] of X.BP(j.pid)[3]) if (X.BP(id)) buildable.set(id, 'bp');
   // 「全自制」只管列出来的这一层里能用蓝图造的（和计算器材料表一样，下一层冒出来再点一次）
   S.buildBp = [...buildable].filter(([, k]) => k === 'bp').map(([id]) => id);
-  const itemPages = Math.max(1, Math.ceil(r.items.length / P.itemSize));
+  // 有项目时按项目分组（P.groups 的先后，未分组的在最后），每组一个标题行（改名、折叠、删除），拖行首的手柄换项目；
+  // 只看某个项目时，别的项目只留标题行（照样能把订单拖过去）。分页按显示出来的行算，翻到下一页时接着的项目再出一次标题
+  const grouped = P.groups.length > 0;
+  const vis = [], heads = [];
+  for (const g of grouped ? [...P.groups, { id: 0 }] : [{ id: 0 }]) {
+    const rows = r.items.map((x, i) => ({ ...x, i })).filter(({ it }) => grpOf(it) === g.id);
+    const out = Boolean(P.view) && P.view !== (g.id || -1);
+    const fold = out || Boolean(g.fold);
+    heads.push({ g, rows, at: vis.length, out, fold });
+    if (!fold) vis.push(...rows.map((x) => ({ ...x, g })));
+  }
+  const itemPages = Math.max(1, Math.ceil(vis.length / P.itemSize));
+  if (S.focusGrp) { const h = heads.find((x) => x.g.id === S.focusGrp); if (h) S.itemPage = Math.floor(h.at / P.itemSize) + 1; }   // 新建的项目：翻到它的标题行那页
   S.itemPage = Math.min(Math.max(1, S.itemPage || 1), itemPages);
   const itemOff = (S.itemPage - 1) * P.itemSize;
-  const pageItems = r.items.slice(itemOff, itemOff + P.itemSize);
+  const pageItems = vis.slice(itemOff, itemOff + P.itemSize);
+  const chev = '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M5 3l5 5-5 5"/></svg>';
+  const grip = '<svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"><circle cx="5.5" cy="3.5" r="1.3"/><circle cx="10.5" cy="3.5" r="1.3"/><circle cx="5.5" cy="8" r="1.3"/><circle cx="10.5" cy="8" r="1.3"/><circle cx="5.5" cy="12.5" r="1.3"/><circle cx="10.5" cy="12.5" r="1.3"/></svg>';
+  const grpHead = (h) => {
+    const { g } = h, on = h.rows.filter(({ it }) => !it.off);
+    const name = g.id ? `<input type="text" class="pi-input ind-grp-name" maxlength="40" value="${esc(g.name)}" placeholder="${esc(grpName(g))}" data-plan-gname="${g.id}" aria-label="${EN() ? 'Project name' : '项目名'}" autocomplete="off" translate="no">` : '<b>未分组</b>';
+    const tog = h.out ? '' : `<button type="button" class="ind-grp-fold${h.fold ? '' : ' open'}" data-plan-gfold="${g.id}" aria-expanded="${!h.fold}" aria-label="${EN() ? (h.fold ? 'Expand' : 'Collapse') : h.fold ? '展开' : '折叠'}">${chev}</button>`;
+    return `<tr class="ind-grp-row${h.out ? ' is-out' : ''}" data-plan-g="${g.id}"><td colspan="11"><div class="ind-grp">${tog}${name}<span class="ind-grp-n">${EN() ? `${num(h.rows.length)} ${h.rows.length === 1 ? 'order' : 'orders'}` : `${num(h.rows.length)} 单`}</span>${on.length ? `<span class="ind-grp-n">利润 <b class="${on.reduce((t, { q }) => t + q.profit, 0) >= 0 ? 'up' : 'down'}">${isk(on.reduce((t, { q }) => t + q.profit, 0))}</b></span>` : ''}${h.out ? `<button type="button" class="link-btn" data-plan-view-go="${g.id || -1}">只看这个</button>` : ''}${g.id ? `<button type="button" class="link-btn" data-plan-gdel="${g.id}" title="订单留在规划里，改成未分组">删除项目</button>` : ''}</div></td></tr>`;
+  };
+  // 标题行插在这一页里该出现的位置：组的第一行之前、页首接着上一页的组之前；空的组（或折叠的）在它排到的位置，排在最后的放最后一页
+  const shownHead = new Set();
+  const headsBefore = (k) => heads.filter((h) => !shownHead.has(h) && (h.at === k || (k === itemOff && h.at < k && vis[k]?.g === h.g))).map((h) => { shownHead.add(h); return grpHead(h); }).join('');
   // 备注框：宽屏单独一列，手机放在产品名下面（同一个备注，两个框只显示一个）
-  const itemRows = pageItems.map(({ it, q }, j) => {
-    const i = itemOff + j;
+  const itemRows = pageItems.map(({ it, q, i, g }, j) => {
+    const head = grouped ? headsBefore(itemOff + j) : '';
     const noteIn = (cls) => `<input type="text" class="pi-input ${cls}" maxlength="200" value="${esc(it.note || '')}" title="${esc(it.note || '')}" data-plan-note="${i}" aria-label="备注" autocomplete="off">`;
-    return `<tr class="${it.off ? 'is-done' : ''}">
+    return `${head}<tr class="${it.off ? 'is-done' : ''}"${grouped ? ` data-plan-g="${g.id}"` : ''}>
       <td class="ind-plan-on"><input type="checkbox" class="ka-switch" data-plan-on="${i}"${it.off ? '' : ' checked'} title="${it.off ? '已停用：不计入购物清单、产线和合计' : '启用：计入购物清单、产线和合计'}" aria-label="启用"></td>
-      <td><div class="pi-prod">${icon(it.pid)}<span>${esc(X.tName(it.pid))}${q.inv ? '<small>发明</small>' : ''}</span></div>${noteIn('ind-plan-note-m')}</td>
+      <td><div class="pi-prod">${grouped ? `<span class="ind-drag" data-plan-drag="${i}" title="拖到别的项目">${grip}</span>` : ''}${icon(it.pid)}<span>${esc(X.tName(it.pid))}${q.inv ? '<small>发明</small>' : ''}</span></div>${noteIn('ind-plan-note-m')}</td>
       <td class="ind-plan-note">${noteIn('')}</td>
       <td class="num"><input type="number" class="pi-input ind-plan-num" min="1" max="100000" value="${it.runs}" data-plan-item="${i}" data-k="runs"></td>
       <td class="num pi-hide-sm">${fixInput(`t${it.uid}:0`, r.schedule.bars.find((b) => b.key === `t${it.uid}:0`), q.runs)}</td>
@@ -940,7 +991,13 @@ function drawPlan(body, tabs) {
       <td class="num pi-hide-sm">${isk(q.total)}</td>
       <td class="num pi-hide-sm">${isk(q.revenue)}</td>
       <td class="num ${q.profit >= 0 ? 'up' : 'down'}">${isk(q.profit)}</td>
-      <td class="ind-plan-act"><button type="button" class="link-btn" data-plan-open="${i}">计算器</button><button type="button" class="link-btn" data-plan-del="${i}">移除</button></td></tr>`; }).join('');
+      <td class="ind-plan-act"><button type="button" class="link-btn" data-plan-open="${i}">计算器</button><button type="button" class="link-btn" data-plan-del="${i}">移除</button></td></tr>`; }).join('')
+    + (grouped && S.itemPage === itemPages ? heads.filter((h) => !shownHead.has(h) && h.at >= itemOff).map(grpHead).join('') : '');
+  // 查看哪个项目；拖动时屏幕底部浮出各项目（标题行不在这一页也能拖过去）
+  const viewOpts = grouped ? [[0, grpLabel(null)], ...heads.filter((h) => h.g.id || h.rows.length || P.view === -1).map((h) => [h.g.id || -1, grpLabel(h.g)])] : [];
+  const viewSel = grouped ? `<label class="pi-inline ind-grp-view"><span>查看</span><select class="pi-input" data-plan-view>${viewOpts.map(([v, l]) => `<option value="${v}"${P.view === v ? ' selected' : ''} translate="no">${esc(l)}</option>`).join('')}</select></label>` : '';
+  const dock = grouped ? `<div class="ind-grp-dock" aria-hidden="true" translate="no">${heads.map((h) => `<span data-plan-g="${h.g.id}">${esc(grpName(h.g))}</span>`).join('')}</div>` : '';
+  const viewName = P.view ? grpName(P.groups.find((g) => g.id === P.view) || null) : '';
   const buildChips = [...buildable.keys()].sort((a, b) => X.tName(a).localeCompare(X.tName(b), 'zh')).map((id) => `<button type="button" class="ind-build-btn${P.build.includes(id) ? ' on' : ''}" data-plan-build="${id}">${esc(X.tName(id))}<small>${P.build.includes(id) ? '自制' : '购买'}</small></button>`).join('');
   const STATUS = { ready: ['可开工', 'up'], part: ['可先开', 'warn'], lack: ['缺料', 'down'], wait: ['等组件', ''], invent: ['等发明', ''], copy: ['等拷贝', ''] };
   const tipOf = (j) => ({ ready: j.copy ? '拷贝不用材料' : '材料齐了（库存 / 在造已抵扣）', part: `库存够先开 ${j.can} 个流程，还缺：${(j.short || []).map((id) => X.tName(id)).join('、')}`,
@@ -956,11 +1013,20 @@ function drawPlan(body, tabs) {
   const jobCols = 9 + (showFac ? 1 : 0);
   let lastFac = null;
   // 产品、类型两格（启动清单和下面「游戏里已开工」的行共用）
-  const jobHead = (j) => `<td><div class="pi-prod">${j.inv || j.copy ? `<img src="${X.BP_ICON ? X.BP_ICON(j.bp, 32, true) : X.ICON(j.pid)}" alt="" width="20" height="20" loading="lazy">` : icon(j.pid, 20)}<span>${esc(j.inv || j.copy ? X.tName(j.bp) : X.tName(j.pid))}</span></div></td>
+  const jobHead = (j, tog = '') => `<td><div class="pi-prod">${tog}${j.inv || j.copy ? `<img src="${X.BP_ICON ? X.BP_ICON(j.bp, 32, true) : X.ICON(j.pid)}" alt="" width="20" height="20" loading="lazy">` : icon(j.pid, 20)}<span>${esc(j.inv || j.copy ? X.tName(j.bp) : X.tName(j.pid))}</span></div></td>
       <td>${j.copy ? `拷贝<small class="hc-sub">${esc(X.tName(j.pid))} 发明用 · 每份 ${num(j.copyRuns)} 流程${j.batch ? ` · 第 ${j.batch} / ${j.batches} 批` : ''}</small>` : j.inv ? `发明<small class="hc-sub">${esc(X.tName(j.pid))}${j.batch ? ` · 第 ${j.batch} / ${j.batches} 批` : ''}</small>` : `${j.act === 'r' ? '反应' : '制造'}${j.depth ? `<small class="hc-sub">组件 · 第 ${j.depth} 层${j.batch ? ` · 第 ${j.batch} / ${j.batches} 批` : ''}${j.extra > 0 ? ` · 多出 ${num(j.extra)} 个` : ''}</small>` : j.batch ? `<small class="hc-sub">第 ${j.batch} / ${j.batches} 批</small>` : ''}`}</td>`;
   // 游戏里已经全开了的任务（ESI 工业任务对上的）：不排产线、不算材料，列在最后
   const DONE = { run: ['已开工', 'up', '游戏里已经开工（按已绑定角色的工业任务对上的），不再排产线、不再算材料和安装费'], done: ['已完成', 'up', '游戏里已经完成（按已绑定角色的工业任务对上的）'] };
   const startedRows = (r.started || []).map((j) => `<tr class="is-done">${jobHead(j)}<td class="num">${num(j.runs)}${j.inv ? ' 次' : j.copy ? ' 份' : ''}</td><td class="pi-hide-sm"></td><td class="num pi-hide-sm">${j.act === 'r' || j.inv || j.copy ? '—' : `${j.me} / ${j.te}`}</td><td class="num">—</td><td class="num pi-hide-sm">—</td>${showFac ? `<td class="pi-hide-sm ind-fac-cell"><span${own(j.fk)}>${esc(j.fac || '')}</span></td>` : ''}<td class="pi-hide-sm"></td><td class="${DONE[j.status][1]}" title="${esc(DONE[j.status][2])}">${DONE[j.status][0]}</td></tr>`).join('');
+  // 展开的一行：这个任务要的材料；规划里自己造的组件标「上一步造」，按开工顺序分库存后还不够的标出来
+  const built = new Set(r.jobs.filter((j) => j.depth > 0).map((j) => j.pid));
+  const deduct = P.stock !== 'none' || (P.running && S.running?.size);   // 扣库存时（购物清单也多一列「库存抵扣」）
+  const jobMats = (j) => `<tr class="ind-job-mats"><td colspan="${jobCols}"><div class="ind-jm-list">${j.use.map((m) => {
+    const short = deduct && (j.short || []).includes(m.id) && !built.has(m.id);
+    return `<span class="ind-jm${built.has(m.id) ? ' is-built' : ''}${short ? ' is-short' : ''}"${short ? ' title="库存不够"' : ''}>${icon(m.id, 20)}<span>${esc(X.tName(m.id))}</span><b>${num(m.qty)}</b>${built.has(m.id) ? '<small>上一步造</small>' : ''}</span>`;
+  }).join('')}</div></td></tr>`;
+  const canOpen = ordered.filter((j) => j.use?.length).map((j) => j.bkey);
+  const allOpen = canOpen.length > 0 && canOpen.every((k) => S.jobOpen.has(k));
   const jobRows = ordered.map((j) => {
     let head = '';
     if (byFac && facIdent(j) !== lastFac) {
@@ -971,14 +1037,16 @@ function drawPlan(body, tabs) {
     }
     let [st, cls] = STATUS[j.status] || ['', ''];
     if (j.status === 'part') st = `可先开 ${num(j.can)}`;
-    return `${head}<tr>
-      ${jobHead(j)}
+    const open = j.use?.length && S.jobOpen.has(j.bkey);
+    const tog = j.use?.length ? `<button type="button" class="ind-job-tog${open ? ' open' : ''}" data-plan-jopen="${esc(j.bkey)}" aria-expanded="${Boolean(open)}" title="这一步要的材料">${chev}</button>` : '<span class="ind-job-tog" aria-hidden="true"></span>';
+    return `${head}<tr${open ? ' class="ind-job-open"' : ''}>
+      ${jobHead(j, tog)}
       <td class="num">${num(j.runs)}${j.inv ? ' 次' : j.copy ? ' 份' : ''}${j.started && !(j.batch > 1) ? `<small class="hc-sub" title="游戏里已经开了的流程，不再排产线、不再算材料">游戏里已开 ${num(j.started)}</small>` : ''}</td>
       <td class="num pi-hide-sm ind-fix">${j.batch > 1 ? '' : `${fixInput(j.key, j, j.all ?? j.runs)}<small class="hc-sub">${P.fix[j.key] ? (P.auto ? `<button type="button" class="link-btn" data-plan-unfix="${esc(j.key)}" title="清掉手动分批，按自动拆分">恢复自动</button>` : `<button type="button" class="link-btn" data-plan-unfix="${esc(j.key)}" title="清掉手动分批，这个任务不拆">改回不拆</button>`) : P.auto ? (j.cap ? `自动 · 有 ${num(j.cap)} 张配方` : '自动') : '不拆'}</small>`}</td><td class="num pi-hide-sm">${j.act === 'r' || j.inv || j.copy ? '—' : `${j.me} / ${j.te}${j.own ? '<small class="hc-sub">我的蓝图</small>' : ''}`}</td>
       <td class="num">${X.fmtTime(j.secs)}</td><td class="num pi-hide-sm">${isk(j.cost)}</td>
       ${showFac ? (facSelOn ? `<td class="ind-fac-cell">${jobFacSel(j, tagOf(j))}</td>` : `<td class="pi-hide-sm ind-fac-cell">${tagOf(j)}<span${own(j.fk)}>${esc(j.fac || '')}</span></td>`) : ''}
       <td class="pi-hide-sm ind-assign">${assignSel(j, r.schedule.lanes)}<small class="hc-sub${j.lost ? ' warn' : ''}">${j.lost ? '指定的产线已不可用，已自动安排 · ' : ''}${esc(j.laneLabel)} · ${j.start ? X.fmtTime(j.start) + ' 后' : '立即'}</small></td>
-      <td class="${cls}" title="${esc(tipOf(j))}">${st}</td></tr>`;
+      <td class="${cls}" title="${esc(tipOf(j))}">${st}</td></tr>${open ? jobMats(j) : ''}`;
   }).join('');
   const isPi = (id) => [42, 43].includes(X.D.data.groups[X.T(id)[2]]?.[1]);   // 行星资源 / 行星产品
   const piShop = r.shop.filter((s) => s.toBuy && isPi(s.id));
@@ -986,7 +1054,6 @@ function drawPlan(body, tabs) {
   const nameNo = new Map(), nameFk = new Map();
   for (const j of r.jobs) if (j.fac && !nameFk.has(j.fac)) { nameFk.set(j.fac, j.fk); if (facNo.size > 1) nameNo.set(j.fac, facNo.get(facIdent(j))); }
   const toHtml = (to) => to.map((n) => `<span class="ind-shop-fac">${nameNo.has(n) ? facTag(nameNo.get(n)) : ''}<span${own(nameFk.get(n))}>${esc(n)}</span></span>`).join('');
-  const deduct = P.stock !== 'none' || (P.running && S.running?.size);
   // 单价：默认按制造设置的买材料价（这里也能切换）；改成自己的价格就是自定义价格，按填的算、不加中介费，清空或点「用市场价」改回
   // 单价格子、表头切换和计算器共用（industry.js pxCell / pxSeg）
   const shopRows = r.shop.map((s) => `<tr class="${s.toBuy ? '' : 'is-done'}"><td><div class="pi-prod">${icon(s.id, 20)}<span>${esc(X.tName(s.id))}${s.inv ? '<small title="发明用，费用已算在发明成本里">发明</small>' : ''}${isPi(s.id) ? `<button type="button" class="ind-pi-link" data-plan-pi="${s.id}" title="在行星工业规划里算怎么自己产">行星工业</button>` : ''}</span></div></td>
@@ -999,7 +1066,7 @@ function drawPlan(body, tabs) {
     <div class="ind-result">
       <div class="stats-grid ind-cards ind-cards-4">
         <div class="stat-card tone-amber"><div class="stat-label">总成本</div><div class="stat-value">${unit(isk(r.total))}</div>
-          <div class="stat-meta">${r.on.length} 种产品</div></div>
+          <div class="stat-meta">${viewName ? `<span translate="no" data-plan-viewname>${esc(viewName)}</span> · ` : ''}${r.on.length} 种产品</div></div>
         <div class="stat-card"><div class="stat-label">卖出所得</div><div class="stat-value">${unit(isk(r.revenue))}</div>
           <div class="stat-meta">已扣卖出税${X.F.prod === 'sell' ? '和中介费' : ''}</div></div>
         <div class="stat-card ${r.profit >= 0 ? 'buy' : 'sell'}"><div class="stat-label">总利润</div><div class="stat-value">${unit(isk(r.profit))}</div>
@@ -1009,11 +1076,11 @@ function drawPlan(body, tabs) {
       </div>
       <div class="mk-ind ind-cost">${chip('材料（购买）', r.matCost)}${chip('安装费', r.install)}${r.invCost ? chip('发明', r.invCost) : ''}${r.bpCost ? chip('蓝图', r.bpCost) : ''}</div>
     </div>
-    <div class="pi-card pi-detail">
-      <div class="pi-card-head"><h3>产品</h3>${r.off ? `<span class="text-muted">已停用 ${r.off} 项，不计入购物清单、产线和合计</span>` : ''}<span class="toolbar-spacer"></span><button type="button" class="btn btn-ghost btn-sm" data-plan-fit title="把游戏里的配装拆成能造的舰船和装备加入规划">粘贴配装</button><button type="button" class="btn btn-ghost btn-sm" data-plan-clear>清空规划</button></div>
+    <div class="pi-card pi-detail ind-plan-items-card">
+      <div class="pi-card-head"><h3>产品</h3>${r.off ? `<span class="text-muted">已停用 ${r.off} 项，不计入购物清单、产线和合计</span>` : ''}<span class="toolbar-spacer"></span>${viewSel}<button type="button" class="btn btn-ghost btn-sm" data-plan-gnew title="把订单分成几个项目，可以单独看每个项目的材料、产线和合计">新建项目</button><button type="button" class="btn btn-ghost btn-sm" data-plan-fit title="把游戏里的配装拆成能造的舰船和装备加入规划">粘贴配装</button><button type="button" class="btn btn-ghost btn-sm" data-plan-clear>清空规划</button></div>
       ${fitPanel()}
       <div class="pi-table-wrap ind-plan-items-wrap"><table class="pi-table ind-plan-items"><thead><tr><th title="停用的产品照样显示成本和利润，但不计入购物清单、产线和合计">启用</th><th>产品</th><th class="ind-plan-note">备注</th><th class="num">流程</th><th class="num pi-hide-sm" title="拆成几个任务放到不同产线同时造。空着 = 自动（灰色数字是自动拆出的批数）；填了就照填的拆，清空恢复自动">分批</th><th class="num pi-hide-sm">ME / TE</th><th class="num">产出</th><th class="num pi-hide-sm">成本</th><th class="num pi-hide-sm">卖出</th><th class="num">利润</th><th></th></tr></thead><tbody>${itemRows}</tbody></table></div>
-      ${r.items.length > ITEM_SIZES[0] ? X.pager(S.itemPage, itemPages, r.items.length, itemOff + 1, itemOff + pageItems.length, P.itemSize, ITEM_SIZES, 'plan-i') : ''}
+      ${vis.length > ITEM_SIZES[0] ? X.pager(S.itemPage, itemPages, vis.length, itemOff + 1, itemOff + pageItems.length, P.itemSize, ITEM_SIZES, 'plan-i') : ''}${dock}
       ${buildChips ? `<div class="ind-plan-build"><div class="ind-plan-build-head"><span class="text-muted">组件（点击切换自制 / 购买）：</span><span class="ind-mat-bulk"><button type="button" class="btn btn-ghost btn-sm" data-plan-build-all>全自制</button><button type="button" class="btn btn-ghost btn-sm" data-plan-build-none>全购买</button></span></div><div>${buildChips}</div></div>` : ''}
     </div>
     ${facsHtml(r, facNo)}
@@ -1023,13 +1090,15 @@ function drawPlan(body, tabs) {
     <div class="pi-card"><div class="pi-card-head"><h3>产线时间轴</h3>${lanesHtml()}${unpinHtml(r.schedule)}</div>
       ${charsHtml()}
       ${ganttHtml(r.schedule, facNo)}</div>
-    <div class="pi-card"><div class="pi-card-head"><h3>产线启动清单</h3>${facNo.size > 1 ? `<div class="segmented">${[['time', '按开工顺序'], ['fac', '按建筑']].map(([k, l]) => `<button type="button" data-plan-jobview="${k}" class="${(byFac ? 'fac' : 'time') === k ? 'active' : ''}">${l}</button>`).join('')}</div>` : '<span class="text-muted">按开工顺序</span>'}<span class="toolbar-spacer"></span><button type="button" class="btn btn-ghost btn-sm" data-plan-copy="jobs">复制清单</button></div>
+    <div class="pi-card"><div class="pi-card-head"><h3>产线启动清单</h3>${facNo.size > 1 ? `<div class="segmented">${[['time', '按开工顺序'], ['fac', '按建筑']].map(([k, l]) => `<button type="button" data-plan-jobview="${k}" class="${(byFac ? 'fac' : 'time') === k ? 'active' : ''}">${l}</button>`).join('')}</div>` : '<span class="text-muted">按开工顺序</span>'}<span class="toolbar-spacer"></span>${canOpen.length ? `<button type="button" class="btn btn-ghost btn-sm" data-plan-jall="${allOpen ? 0 : 1}" title="每个任务下面列出这一步要的材料">${allOpen ? '收起材料' : '展开材料'}</button>` : ''}<button type="button" class="btn btn-ghost btn-sm" data-plan-copy="jobs">复制清单</button></div>
       <div class="pi-table-wrap"><table class="pi-table ind-jobs"><thead><tr><th>产品</th><th>类型</th><th class="num">流程</th><th class="num pi-hide-sm" title="这个任务拆成几个同时造。空着 = 自动（灰色数字是自动拆出的批数）；填了就照填的拆，清空恢复自动">分批</th><th class="num pi-hide-sm">ME / TE</th><th class="num">时间</th><th class="num pi-hide-sm">安装费</th>${showFac ? `<th${facSelOn ? '' : ' class="pi-hide-sm"'}>地点</th>` : ''}<th class="num pi-hide-sm">安排</th><th>状态</th></tr></thead><tbody>${jobRows}${startedRows}</tbody></table></div></div>
     <div class="pi-card"><div class="pi-card-head"><h3>购物清单</h3><span class="text-muted">${r.shop.filter((s) => s.toBuy).length} 种要买${piShop.length ? ` · 其中行星工业产品 ${piShop.length} 种共 ${isk(piShop.reduce((t, x) => t + x.toBuy * x.unit, 0))}` : ''}</span><span class="toolbar-spacer"></span>${X.pxSeg(r.shop.map((s) => s.id))}<button type="button" class="btn btn-ghost btn-sm" data-plan-copy="shop" title="可粘贴到游戏多重购买">复制清单</button><button type="button" class="btn btn-ghost btn-sm" data-plan-cart title="要买的材料加入购物车">加入购物车</button></div>
       <div class="pi-table-wrap"><table class="pi-table"><thead><tr><th>材料</th><th class="num">需要</th>${deduct ? '<th class="num">库存抵扣</th>' : ''}<th class="num">要买</th><th class="num" title="${esc(X.PX_TIP)}">单价</th><th class="num">费用</th>${shopFacs.size > 1 ? '<th class="pi-hide-sm">送到</th>' : ''}</tr></thead><tbody>${shopRows}</tbody></table></div>
       ${r.fromStock.size ? `<p class="pi-note">组件用库存${P.running && S.running?.size ? ' / 在造产出' : ''}抵掉：${[...r.fromStock].map(([id, q]) => `${esc(X.tName(id))} ×${num(q)}`).join('、')}</p>` : ''}</div>`;
   S.body = body;
   bindGantt(body);
+  bindGrpDrag(body);
+  if (S.focusGrp) { const el = body.querySelector(`[data-plan-gname="${S.focusGrp}"]`); S.focusGrp = 0; el?.focus(); }
   // 翻页后表头在屏幕上方看不到时，滚回产品表开头
   if (S.itemScroll) {
     S.itemScroll = false;
@@ -1140,7 +1209,7 @@ function charsHtml() {
 // 发明进度：已经发明了多少次、成功几张，估算还要再发明几次（按平均，或按二项分布 95% 把握）
 function inventHtml(r) {
   const { esc, formatISK: isk, formatNumber: num } = X.ctx;
-  const list = r.items.map(({ it, q }, i) => ({ it, q, i })).filter((x) => x.q.inv && !x.it.off);
+  const list = r.items.map(({ it, q }, i) => ({ it, q, i })).filter((x) => x.q.inv && counted(x.it));
   if (!list.length) return '';
   const rows = list.map(({ it, q, i }) => {
     const need = Math.ceil(q.runs / q.inv.runs);
@@ -1388,6 +1457,57 @@ function bindGantt(body) {
     redrawPlan();
   });
 }
+// 产品表拖行首手柄换项目：放到项目标题行、这个项目的任意一行，或拖动时屏幕底部浮出的项目名上（标题行不在这一页时用）
+function bindGrpDrag(body) {
+  if (body.__grpDrag) return;
+  body.__grpDrag = true;
+  let d = null;
+  const clear = () => body.querySelectorAll('.ind-plan-items-card .is-drop').forEach((el) => el.classList.remove('is-drop'));
+  body.addEventListener('pointerdown', (e) => {
+    const h = e.target.closest('[data-plan-drag]');
+    if (!h || e.button > 0 || d) return;
+    e.preventDefault();   // 不选中文字
+    d = { i: Number(h.dataset.planDrag), row: h.closest('tr'), id: e.pointerId, x0: e.clientX, y0: e.clientY, on: false, ghost: null, g: null };
+    try { h.setPointerCapture(e.pointerId); } catch { /* 忽略 */ }
+  });
+  body.addEventListener('pointermove', (e) => {
+    if (!d || e.pointerId !== d.id) return;
+    if (!d.on) {
+      if (Math.hypot(e.clientX - d.x0, e.clientY - d.y0) < 4) return;
+      const it = P.items[d.i];
+      if (!it) { d = null; return; }
+      d.on = true;
+      d.row?.classList.add('is-drag');
+      document.body.classList.add('ind-grp-dragging');
+      d.ghost = Object.assign(document.createElement('div'), { className: 'ind-drag-ghost', textContent: `${X.tName(it.pid)} ×${it.runs}` });
+      document.body.appendChild(d.ghost);
+    }
+    d.ghost.style.transform = `translate(${e.clientX + 14}px, ${e.clientY + 10}px)`;
+    const hit = document.elementFromPoint(e.clientX, e.clientY)?.closest('.ind-plan-items-card [data-plan-g]');
+    const g = hit ? Number(hit.dataset.planG) : null;
+    if (g === d.g) return;
+    clear();
+    if (g != null) body.querySelectorAll(`.ind-plan-items-card .ind-grp-row[data-plan-g="${g}"], .ind-grp-dock [data-plan-g="${g}"]`).forEach((el) => el.classList.add('is-drop'));
+    d.g = g;
+  });
+  const finish = (e, commit) => {
+    if (!d || e.pointerId !== d.id) return;
+    const x = d;
+    d = null;
+    if (!x.on) return;
+    x.ghost?.remove();
+    x.row?.classList.remove('is-drag');
+    document.body.classList.remove('ind-grp-dragging');
+    clear();
+    const it = P.items[x.i];
+    if (!commit || x.g == null || !it || grpOf(it) === x.g) return;
+    if (x.g) it.grp = x.g; else delete it.grp;
+    savePlan();
+    redrawPlan();
+  };
+  body.addEventListener('pointerup', (e) => finish(e, true));
+  body.addEventListener('pointercancel', (e) => finish(e, false));
+}
 // 只重画规划（不重读行情，页面不闪）
 function redrawPlan() {
   if (S.body?.isConnected && X.F.tab === 'plan' && P.tab === 'plan') drawPlan(S.body, planTabs());
@@ -1486,6 +1606,32 @@ export function onPlanEvent(e) {
       if (!S.fitOpen) S.fitText = '';
       return 'plan';
     }
+    // 项目：新建（起名框自动聚焦）、折叠、删除（订单改成未分组）、只看某个
+    if (t.closest('[data-plan-gnew]')) {
+      const id = Math.max(0, ...P.groups.map((g) => g.id)) + 1;
+      P.groups.push({ id, name: '' });
+      S.focusGrp = id;
+      savePlan();
+      return 'plan';
+    }
+    const gf = t.closest('[data-plan-gfold]');
+    if (gf) { const g = P.groups.find((x) => x.id === Number(gf.dataset.planGfold)); if (g) { if (g.fold) delete g.fold; else g.fold = true; savePlan(); redrawPlan(); } return 'none'; }
+    const gd = t.closest('[data-plan-gdel]');
+    if (gd) {
+      const id = Number(gd.dataset.planGdel);
+      P.groups = P.groups.filter((g) => g.id !== id);
+      for (const it of P.items) if (it.grp === id) delete it.grp;
+      if (P.view === id || (P.view === -1 && !P.groups.length)) P.view = 0;
+      savePlan();
+      return 'plan';
+    }
+    const vg = t.closest('[data-plan-view-go]');
+    if (vg) { P.view = Number(vg.dataset.planViewGo) || 0; S.itemPage = 1; savePlan(); return 'plan'; }
+    // 启动清单：展开 / 收起一个任务要的材料，或全部
+    const jo = t.closest('[data-plan-jopen]');
+    if (jo) { const k = jo.dataset.planJopen; if (S.jobOpen.has(k)) S.jobOpen.delete(k); else S.jobOpen.add(k); redrawPlan(); return 'none'; }
+    const ja = t.closest('[data-plan-jall]');
+    if (ja) { S.jobOpen = new Set(ja.dataset.planJall === '1' ? (S.lastPlan?.schedule.bars || []).filter((b) => b.use?.length).map((b) => b.bkey) : []); redrawPlan(); return 'none'; }
     const on = t.closest('[data-plan-on]');
     if (on) { const it = P.items[Number(on.dataset.planOn)]; if (on.checked) delete it.off; else it.off = true; savePlan(); return 'plan'; }
     const ip = t.closest('[data-plan-i-page]');
@@ -1556,6 +1702,22 @@ export function onPlanEvent(e) {
       return 'none';
     }
     if (e.type === 'input') return null;
+    if (t.matches('[data-plan-gname]')) {   // 改项目名：只改下拉、拖动浮条和合计上的名字，不重画（失焦时重画会吃掉接着的点击）
+      const g = P.groups.find((x) => x.id === Number(t.dataset.planGname));
+      if (!g) return 'none';
+      g.name = t.value.trim().slice(0, 40);
+      t.value = g.name;
+      t.placeholder = grpName(g);
+      savePlan();
+      const box = t.closest('.ind-plan-items-card');
+      const opt = box?.querySelector(`[data-plan-view] option[value="${g.id}"]`);
+      if (opt) opt.textContent = grpLabel(g);
+      const dk = box?.querySelector(`.ind-grp-dock [data-plan-g="${g.id}"]`);
+      if (dk) dk.textContent = grpName(g);
+      if (P.view === g.id) { const el = document.querySelector('[data-plan-viewname]'); if (el) el.textContent = grpName(g); }
+      return 'none';
+    }
+    if (t.matches('[data-plan-view]')) { P.view = Number(t.value) || 0; S.itemPage = 1; savePlan(); return 'plan'; }
     if (t.matches('[data-plan-i-size]')) { P.itemSize = ITEM_SIZES.includes(Number(t.value)) ? Number(t.value) : 20; S.itemPage = 1; savePlan(); return 'plan'; }
     if (t.matches('[data-plan-i-jump]')) { S.itemPage = Math.round(Number(t.value)) || 1; S.itemScroll = true; return 'plan'; }
     const item = t.closest('[data-plan-item]');

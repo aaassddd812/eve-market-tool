@@ -6440,6 +6440,49 @@ td .sov-auto-tag { margin-left: 4px; }
 .ind-jobs tr.ind-fac-group b { margin-right: 10px; color: var(--text-primary); }
 .ind-jobs tr.ind-fac-group span { color: var(--text-muted); font-size: 0.75rem; }
 .ind-shop-to .ind-shop-fac { display: inline-flex; align-items: center; margin-right: 10px; white-space: nowrap; }
+/* 制造规划「项目」：产品表按项目分组，标题行（折叠、改名、几单、利润）；行首手柄拖到别的项目，拖动时屏幕底部浮出各项目名 */
+.ind-plan-items tr.ind-grp-row td { padding-top: 8px; padding-bottom: 8px; background: var(--bg-tertiary); }
+.ind-plan-items tr.ind-grp-row.is-out td { opacity: 0.75; }
+.ind-plan-items tr.ind-grp-row.is-drop td { background: color-mix(in srgb, var(--accent-primary) 22%, var(--bg-tertiary)); }
+.ind-grp { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.ind-grp > b { color: var(--text-primary); }
+.ind-grp .ind-grp-name { width: 180px; height: 30px; font-weight: 600; }
+.ind-grp-n { color: var(--text-muted); font-size: 0.75rem; white-space: nowrap; }
+.ind-grp-n b { margin-left: 4px; font-weight: 600; }
+.ind-grp-n b.up { color: var(--buy-color); }
+.ind-grp-n b.down { color: var(--sell-color); }
+.ind-grp .link-btn { margin-left: 6px; white-space: nowrap; }
+.ind-grp-fold, .ind-job-tog { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 22px; height: 22px; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-muted); cursor: pointer; }
+.ind-grp-fold:hover, .ind-job-tog:hover { background: var(--bg-hover); color: var(--text-primary); }
+.ind-grp-fold svg, .ind-job-tog svg { transition: transform 0.15s; }
+.ind-grp-fold.open svg, .ind-job-tog.open svg { transform: rotate(90deg); }
+span.ind-job-tog { cursor: default; }
+.ind-grp-view select { min-width: 140px; max-width: 220px; }
+.pi-prod .ind-drag { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 18px; height: 24px; margin-left: -4px; color: var(--text-muted); cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; }
+.pi-prod .ind-drag:hover { color: var(--text-primary); }
+.ind-plan-items tr.is-drag td { opacity: 0.45; }
+.ind-grp-dragging, .ind-grp-dragging * { cursor: grabbing !important; user-select: none; -webkit-user-select: none; }
+.ind-drag-ghost { position: fixed; top: 0; left: 0; z-index: 1700; padding: 4px 10px; border-radius: var(--radius-sm); background: var(--accent-primary); color: #fff; font-size: 0.75rem; font-weight: 600; white-space: nowrap; pointer-events: none; box-shadow: 0 6px 16px rgba(0, 0, 0, 0.35); }
+.ind-grp-dock { display: none; position: fixed; left: 50%; bottom: 18px; z-index: 1650; transform: translateX(-50%); max-width: calc(100vw - 32px); flex-wrap: wrap; justify-content: center; gap: 8px; padding: 8px; border-radius: var(--radius-lg); background: var(--bg-elevated); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4); }
+.ind-grp-dragging .ind-grp-dock { display: flex; }
+.ind-grp-dock span { padding: 6px 14px; border-radius: var(--radius-sm); background: var(--bg-tertiary); color: var(--text-secondary); font-size: 0.8125rem; font-weight: 600; white-space: nowrap; }
+.ind-grp-dock span.is-drop { background: var(--accent-primary); color: #fff; }
+/* 启动清单：每行展开这一步要的材料（规划里自己造的组件标「上一步造」，库存不够的标红） */
+.ind-jobs tr.ind-job-open td { border-bottom-color: transparent; }
+.ind-jobs tr.ind-job-mats td { padding-top: 0; padding-bottom: 10px; }
+.ind-jm-list { display: flex; flex-wrap: wrap; gap: 6px; padding-left: 30px; }
+.ind-jm { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px 3px 4px; border-radius: var(--radius-sm); background: var(--bg-tertiary); font-size: 0.75rem; color: var(--text-secondary); }
+.ind-jm img { border-radius: 4px; background: #0d1219; }
+.ind-jm b { color: var(--text-primary); font-weight: 600; }
+.ind-jm small { color: var(--accent-primary); font-size: 0.6875rem; }
+.ind-jm.is-built { background: var(--accent-soft); }
+.ind-jm.is-short b { color: var(--sell-color); }
+@media (max-width: 640px) {
+  /* 表格比屏幕宽、要横着滑：标题行和展开的材料贴住左边，按屏幕宽度换行 */
+  .ind-grp { position: sticky; left: 0; width: calc(100vw - 72px); flex-wrap: wrap; gap: 6px 10px; }
+  .ind-grp .ind-grp-name { width: 140px; }
+  .ind-jm-list { position: sticky; left: 0; width: calc(100vw - 72px); padding-left: 0; }
+}
 /* 计算器：自制组件在哪造（材料表一列、生产链方块下面一行） */
 .ind-pfac { min-width: 120px; max-width: 220px; font-size: 0.75rem; }
 .ind-node-fac { margin-top: 4px; }
